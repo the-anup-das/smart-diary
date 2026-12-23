@@ -9,12 +9,25 @@ import models
 REVISION_MIN_GAP = timedelta(minutes=10)
 MAX_REVISIONS = 20
 SHRINK_RATIO = 0.5
+UNVERSIONED_LOSS = 20
 # These may hold the only copy of someone's words, so they are never trimmed.
 KEEP_ALWAYS = ("merge", "import", "conflict")
 
 
 def plain_text(content: str | None) -> str:
     return re.sub(r"<[^>]*>?", "", content or "")
+
+
+def lost_chars(old: str, new: str) -> int:
+    """How many characters of `old` go when `new` replaces it: what is left between their common start and end."""
+    shorter = min(len(old), len(new))
+    start = 0
+    while start < shorter and old[start] == new[start]:
+        start += 1
+    end = 0
+    while end < shorter - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    return len(old) - start - end
 
 
 def newest_first(db: Session, entry: models.JournalEntry):
@@ -26,21 +39,31 @@ def newest_first(db: Session, entry: models.JournalEntry):
 
 def snapshot_if_needed(
     db: Session, entry: models.JournalEntry, new_content: str, *,
-    force_reason: str | None = None, now: datetime | None = None,
+    force_reason: str | None = None, versioned: bool = True, restoring: models.EntryRevision | None = None,
+    now: datetime | None = None,
 ) -> bool:
-    """Keep the entry's current text if replacing it with `new_content` calls for it. Does not commit."""
+    """Keep the entry's current text if replacing it with `new_content` calls for it. Does not commit.
+
+    `versioned` is False for a save that did not name the version it was written on: its writer may never have
+    seen the text it replaces. `restoring` is the revision being brought back, which is not trimmed.
+    """
     if entry.content == new_content:
         return False
     now = now or datetime.utcnow()
     db.flush()
-    # The entry's own earlier text, which paces new snapshots and is trimmed; the rest came from elsewhere.
-    own = newest_first(db, entry).filter(models.EntryRevision.reason.notin_(KEEP_ALWAYS))
+    # Only these pace new snapshots and are trimmed.
+    ordinary = newest_first(db, entry).filter(models.EntryRevision.reason.notin_(KEEP_ALWAYS))
 
     reason = force_reason
-    if not reason and len(plain_text(new_content)) < SHRINK_RATIO * len(plain_text(entry.content)):
-        reason = "shrink"
     if not reason:
-        newest = own.first()
+        old = plain_text(entry.content)
+        lost = lost_chars(old, plain_text(new_content))
+        if not versioned and lost >= UNVERSIONED_LOSS:
+            reason = "conflict"
+        elif lost > SHRINK_RATIO * len(old):
+            reason = "shrink"
+    if not reason:
+        newest = ordinary.first()
         if newest and now - newest.created_at <= REVISION_MIN_GAP:
             return False
         reason = "autosave"
@@ -49,8 +72,9 @@ def snapshot_if_needed(
         entry_id=entry.id, content=entry.content, version=entry.version, reason=reason, created_at=now,
     ))
     db.flush()
-    for old in own.offset(MAX_REVISIONS).all():
-        db.delete(old)
+    for revision in ordinary.offset(MAX_REVISIONS).all():
+        if revision is not restoring:
+            db.delete(revision)
     return True
 
 

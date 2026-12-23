@@ -87,16 +87,15 @@ def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: 
         if data.base_version is not None and data.base_version != entry.version:
             raise _stale_entry(entry)
         if entry.content != data.content:
-            snapshot_if_needed(db, entry, data.content)
+            snapshot_if_needed(db, entry, data.content, versioned=data.base_version is not None)
             _replace_content(entry, data.content)
-        db.commit()
     else:
         entry = models.JournalEntry(
             user_id=user_id, content=data.content, entry_day=day, date=days.day_anchor(day), version=1,
         )
         db.add(entry)
         try:
-            db.commit()
+            db.flush()
         except IntegrityError:
             db.rollback()
             winner = _entry_for_day(db, user_id, day)
@@ -104,7 +103,10 @@ def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: 
                 raise
             raise _stale_entry(winner)
 
-    return {"success": True, "id": entry.id, "version": entry.version, "day": day}
+    # Read before the commit: after it another save can change the row, and its version is not the one saved here.
+    saved = {"success": True, "id": entry.id, "version": entry.version, "day": day}
+    db.commit()
+    return saved
 
 @router.get("/api/entries/history")
 def get_entry_history(skip: int = 0, limit: int = 50, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
@@ -363,12 +365,12 @@ def restore_revision(entry_id: str, revision_id: str, user_id: str = Depends(ver
     ).first()
     if not revision:
         raise HTTPException(status_code=404, detail="Version not found")
-    content = revision.content  # read first: keeping the current text can trim this revision
-    if entry.content != content:
-        snapshot_if_needed(db, entry, content, force_reason="restore")
-        _replace_content(entry, content)
+    if entry.content != revision.content:
+        snapshot_if_needed(db, entry, revision.content, force_reason="restore", restoring=revision)
+        _replace_content(entry, revision.content)
+    restored = {"success": True, "id": entry.id, "version": entry.version, "content": entry.content}  # as in upsert_entry
     db.commit()
-    return {"success": True, "id": entry.id, "version": entry.version, "content": entry.content}
+    return restored
 
 @router.delete("/api/entries/{id}")
 def soft_delete_entry(id: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):

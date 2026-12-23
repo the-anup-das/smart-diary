@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, update
+from sqlalchemy import create_engine, event, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -141,6 +141,52 @@ def test_an_entry_deleted_meanwhile_is_not_written_to(client, db_session):
     assert deleted.content == "<p>one</p>"
 
 
+@pytest.fixture()
+def write_right_after_commit(tmp_path):
+    """A client, and a way to have another connection change the entry the moment the client's save commits."""
+    engine = create_engine(f"sqlite:///{(tmp_path / 'diary.db').as_posix()}", connect_args={"check_same_thread": False})
+    models.Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    session = Session()
+    session.add(models.User(id="user-1", email="t@example.com", password="x", name="Test", preferences={}))
+    session.commit()
+
+    def arm():
+        def other_device(_session):
+            with Session() as other:
+                entry, = live_entries(other)
+                entry.content, entry.version = "<p>other device</p>", entry.version + 1
+                other.commit()
+        event.listen(session, "after_commit", other_device, once=True)
+
+    yield _client(session), arm
+    session.close()
+    engine.dispose()
+
+
+def test_a_save_reports_the_version_it_wrote(write_right_after_commit):
+    client, arm = write_right_after_commit
+    arm()
+    first = save(client, "<p>one</p>", base=0).json()                # creates the entry
+    assert first["version"] == 1
+    assert save(client, "<p>one two</p>", base=first["version"]).status_code == 409
+    arm()
+    second = save(client, "<p>other device, seen</p>", base=2).json()   # updates it
+    assert second["version"] == 3 and second["id"] == first["id"]
+    assert save(client, "<p>more</p>", base=second["version"]).status_code == 409
+
+
+def test_a_restore_reports_the_version_and_text_it_wrote(write_right_after_commit):
+    client, arm = write_right_after_commit
+    eid = save(client, "<p>the good version of the entry</p>", base=0).json()["id"]
+    save(client, "<p>oops</p>", base=1)
+    rev, = revisions_of(client, eid)
+    arm()
+    r = client.post(f"/api/entries/{eid}/revisions/{rev['id']}/restore").json()
+    assert (r["version"], r["content"]) == (3, "<p>the good version of the entry</p>")
+    assert save(client, "<p>more</p>", base=r["version"]).status_code == 409
+
+
 # ---------------------------------------------------------------- earlier versions
 
 def test_old_browser_without_base_version_still_saves_and_is_snapshotted(client):
@@ -148,7 +194,7 @@ def test_old_browser_without_base_version_still_saves_and_is_snapshotted(client)
     assert save(client, "<p>x</p>").status_code == 200
     revs = revisions_of(client, eid)
     assert revs and revs[0]["preview"].startswith("the original long entry")
-    assert revs[0]["words"] == 5 and revs[0]["version"] == 1 and revs[0]["reason"] == "shrink"
+    assert revs[0]["words"] == 5 and revs[0]["version"] == 1 and revs[0]["reason"] == "conflict"
     assert datetime.fromisoformat(revs[0]["created_at"])
 
 
@@ -166,6 +212,50 @@ def test_snapshot_rules(db_session):
     assert [(r.reason, r.created_at - t0) for r in rows] == [
         ("autosave", timedelta(0)), ("shrink", timedelta(minutes=3)), ("autosave", timedelta(minutes=14))]
     assert {r.content for r in rows} == {e.content}
+
+
+def test_an_old_browser_cannot_overwrite_another_devices_text_without_a_copy(client, db_session):
+    eid = save(client, "<p>start</p>", base=0).json()["id"]
+    text_a = "<p>start, then a walk by the river with Maya</p>"
+    assert save(client, text_a, base=1).status_code == 200               # keeps "start", which starts the gap
+    assert save(client, "<p>start, then lunch and a long call home</p>").status_code == 200
+    assert stored_revisions(db_session) == [(text_a, "conflict"), ("<p>start</p>", "autosave")]
+    assert (revisions_of(client, eid)[0]["reason"], revisions_of(client, eid)[0]["version"]) == ("conflict", 2)
+
+
+def test_ordinary_typing_in_an_old_browser_stores_nothing_extra(client, db_session):
+    save(client, "<p>we walked by the river</p>")
+    for content in (
+        "<p>we walked by the river until dark</p>",               # keeps the first text, which starts the gap
+        "<p>we walked by the river until dark, talking</p>",      # added at the end
+        "<p>we all walked slowly by the river until dark, talking</p>",   # added in the middle
+        "<p>we all walked slowly by the river until dark</p>",    # a few characters deleted
+        "<p>we all walked by the river until dark</p>",
+        "<p>we all walked by the <strong>river</strong> until dark</p>",
+    ):
+        assert save(client, content).status_code == 200
+    assert stored_revisions(db_session) == [("<p>we walked by the river</p>", "autosave")]
+
+
+@pytest.mark.parametrize("old, new, versioned, reason", [
+    ("a" * 100, "a" * 49, True, "shrink"),
+    ("a" * 100, "a" * 50, True, None),                                  # half survives
+    ("one short line", "pasted over it with something much longer", True, "shrink"),
+    ("a" * 100, "a" * 80, False, "conflict"),
+    ("a" * 100, "a" * 81, False, None),
+    ("a" * 30, "", False, "conflict"),                                   # both rules
+    ("ten chars.", "", False, "shrink"),
+    ("abab", "ab", True, None),                                          # start and end are not counted twice
+])
+def test_what_is_kept_depends_on_how_much_text_would_go(db_session, old, new, versioned, reason):
+    e = models.JournalEntry(user_id="user-1", content=f"<p>{old}</p>", entry_day=DAY)
+    db_session.add(e); db_session.flush()
+    now = datetime(2026, 12, 20, 10, 0)
+    db_session.add(models.EntryRevision(entry_id=e.id, content="", version=1, reason="autosave", created_at=now))
+    kept = snapshot_if_needed(db_session, e, f"<p>{new}</p>", versioned=versioned, now=now + timedelta(minutes=1))
+    db_session.commit()
+    assert kept is (reason is not None)
+    assert [r.reason for r in db_session.query(models.EntryRevision) if r.content == e.content] == ([reason] if reason else [])
 
 
 def test_ordinary_revisions_are_capped_and_irreplaceable_ones_are_kept(db_session):
@@ -212,6 +302,18 @@ def test_restore_brings_text_back_and_keeps_what_it_replaced(client):
     assert save(client, "<p>open in another tab</p>", base=2).status_code == 409
 
 
+def test_restoring_the_oldest_version_at_the_cap_does_not_drop_it(client, db_session):
+    eid = save(client, "<p>now</p>").json()["id"]
+    for i in range(MAX_REVISIONS):
+        db_session.add(models.EntryRevision(entry_id=eid, content=f"<p>{i}</p>", version=i, reason="autosave",
+                                            created_at=datetime(2026, 12, 20, 10, i)))
+    db_session.commit()
+    oldest = revisions_of(client, eid)[-1]
+    assert client.post(f"/api/entries/{eid}/revisions/{oldest['id']}/restore").json()["content"] == "<p>0</p>"
+    left = revisions_of(client, eid)
+    assert left[-1] == oldest and left[0]["preview"] == "now"
+
+
 def test_revisions_of_another_writers_entry_are_not_found(client, db_session):
     other = models.JournalEntry(user_id="user-2", content="<p>private</p>", entry_day=DAY)
     db_session.add(other); db_session.commit()
@@ -253,7 +355,7 @@ def test_an_import_does_not_pause_keeping_earlier_versions(import_client, db_ses
     import_entries(import_client, row("old-1", "<p>from the archive</p>"))
     entry, = live_entries(db_session)
     imported_at = db_session.query(models.EntryRevision).one().created_at
-    longer = "<p>rewritten at the same length or more</p>"
+    longer = "<p>already here, and a little more</p>"
     assert snapshot_if_needed(db_session, entry, longer, now=imported_at + timedelta(minutes=1)) is True
     db_session.commit()
     assert stored_revisions(db_session) == [("<p>already here</p>", "autosave"), ("<p>from the archive</p>", "import")]
