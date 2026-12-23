@@ -14,18 +14,22 @@ down_revision = '0004_wellbeing_fields'
 branch_labels = None
 depends_on = None
 
+INDEXES = (
+    ('ix_journal_entries_user_id', 'journal_entries', ['user_id']),
+    ('ix_journal_entries_is_deleted', 'journal_entries', ['is_deleted']),
+    ('ix_journal_entries_user_is_deleted_date', 'journal_entries', ['user_id', 'is_deleted', 'date']),
+    ('ix_open_loops_user_id', 'open_loops', ['user_id']),
+    ('ix_open_loops_status', 'open_loops', ['status']),
+    ('ix_decisions_user_id', 'decisions', ['user_id']),
+)
+
 def upgrade():
-    # JournalEntry indexes
-    op.create_index(op.f('ix_journal_entries_user_id'), 'journal_entries', ['user_id'], unique=False)
-    op.create_index(op.f('ix_journal_entries_is_deleted'), 'journal_entries', ['is_deleted'], unique=False)
-    op.create_index('ix_journal_entries_user_is_deleted_date', 'journal_entries', ['user_id', 'is_deleted', 'date'], unique=False)
-    
-    # OpenLoop indexes
-    op.create_index(op.f('ix_open_loops_user_id'), 'open_loops', ['user_id'], unique=False)
-    op.create_index(op.f('ix_open_loops_status'), 'open_loops', ['status'], unique=False)
-    
-    # Decision indexes
-    op.create_index(op.f('ix_decisions_user_id'), 'decisions', ['user_id'], unique=False)
+    # Tables made by create_all() may have the indexes already. A table that is not there yet gets
+    # them from create_all() after the upgrade.
+    inspector = sa.inspect(op.get_bind())
+    for name, table, columns in INDEXES:
+        if inspector.has_table(table) and name not in {i["name"] for i in inspector.get_indexes(table)}:
+            op.create_index(name, table, columns, unique=False)
 
 
 def downgrade():

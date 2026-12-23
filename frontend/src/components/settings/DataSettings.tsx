@@ -4,6 +4,10 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { Download, AlertTriangle, Upload } from "lucide-react"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
+import { eraseDrafts } from "@/lib/accountDrafts"
+import { importMessage } from "@/lib/importMessage"
+import { clearOfflineCache } from "@/lib/offlineCache"
+import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 export function DataSettings() {
   const [exporting, setExporting] = React.useState(false)
@@ -13,6 +17,7 @@ export function DataSettings() {
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
+  const hideMessageRef = React.useRef<ReturnType<typeof setTimeout>>(undefined)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
 
   React.useEffect(() => {
@@ -28,24 +33,20 @@ export function DataSettings() {
   }, [])
 
   const handleUpdateDeletionPref = async (val: boolean) => {
+    // One save at a time, so that a failed one knows which position to go back to.
+    if (saving) return
     const newPrefs = { ...prefs, enable_deletion: val }
     setPrefs(newPrefs)
     setSaving(true)
+    clearTimeout(hideMessageRef.current)
     setSaveMessage("")
-    try {
-      const res = await fetch("/api/users/me", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preferences: newPrefs })
-      })
-      if (res.ok) {
-        setSaveMessage("Saved")
-        setTimeout(() => setSaveMessage(""), 2000)
-      } else {
-        setSaveMessage("Error saving")
-      }
-    } catch (e) {
-      setSaveMessage("Error")
+    // Against what the switch showed before, not what was loaded: each flip saves at once.
+    if (await patchPreferences(diffPreferences(prefs ?? {}, newPrefs))) {
+      setSaveMessage("Saved")
+      hideMessageRef.current = setTimeout(() => setSaveMessage(""), 2000)
+    } else {
+      setPrefs(prefs)
+      setSaveMessage("Error saving")
     }
     setSaving(false)
   }
@@ -84,12 +85,7 @@ export function DataSettings() {
       
       if (res.ok) {
         const result = await res.json()
-        const extras = [
-          result.calm_sessions_imported ? `${result.calm_sessions_imported} reset sessions` : "",
-          result.focus_plans_imported ? `${result.focus_plans_imported} focus plans` : "",
-          result.mind_logs_imported ? `${result.mind_logs_imported} builder ticks` : "",
-        ].filter(Boolean)
-        alert(`Successfully imported ${result.entries_imported} entries and ${result.loops_imported} open loops${extras.length ? `, plus ${extras.join(", ")}` : ""}!`)
+        alert(importMessage(result))
         window.location.reload()
       } else {
         alert("Failed to import data. Please check the file format.")
@@ -113,8 +109,12 @@ export function DataSettings() {
 
     setDeleting(true)
     try {
+      // Asked now: someone else may have signed in since this page was loaded.
+      const me = await fetch("/api/users/me", { cache: "no-store" }).then(r => (r.ok ? r.json() : null)).catch(() => null)
       const res = await fetch("/api/users/me", { method: "DELETE" })
       if(res.ok) {
+         if (me?.id) eraseDrafts(me.id)
+         await clearOfflineCache()
          window.location.href = "/login"
       } else {
          alert("Failed to delete account")

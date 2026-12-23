@@ -4,6 +4,8 @@ const BACKEND_URL = process.env.INTERNAL_BACKEND_URL || process.env.NEXT_PUBLIC_
 
 export async function POST(request: NextRequest) {
   try {
+    // Browsers with an older copy of the app send no body.
+    const body = await request.text();
     const sessionCookie = request.cookies.get('session')?.value;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (sessionCookie) {
@@ -13,6 +15,7 @@ export async function POST(request: NextRequest) {
     const res = await fetch(`${BACKEND_URL}/api/analyze`, {
       method: 'POST',
       headers,
+      body: body || undefined,
       cache: 'no-store',
     });
 

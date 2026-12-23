@@ -10,7 +10,7 @@ export async function GET(request: NextRequest) {
       headers['Cookie'] = `session=${sessionCookie}`;
     }
 
-    const res = await fetch(`${BACKEND_URL}/api/entries/today`, {
+    const res = await fetch(`${BACKEND_URL}/api/entries/today${request.nextUrl.search}`, {
       method: 'GET',
       headers,
       cache: 'no-store',

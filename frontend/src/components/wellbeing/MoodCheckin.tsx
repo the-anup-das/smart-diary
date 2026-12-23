@@ -1,5 +1,6 @@
 "use client"
 import * as React from "react"
+import { localDay } from "@/lib/day"
 
 const LEVELS = [
   { value: 2, emoji: "🌧️", label: "Struggling" },
@@ -20,7 +21,7 @@ export function MoodCheckin({ onCheckin }: { onCheckin: (mood: number) => void }
     fetch("/api/users/checkin", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mood: value }),
+      body: JSON.stringify({ mood: value, date: localDay() }),
     }).catch(() => {})
     onCheckin(value)
   }

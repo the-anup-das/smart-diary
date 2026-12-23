@@ -1,9 +1,11 @@
 "use client"
 import * as React from "react"
 import { useRouter } from "next/navigation"
+import { mutate } from "swr"
 import { Button } from "@/components/ui/Button"
 import { Input } from "@/components/ui/Input"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
+import { rememberUser } from "@/lib/currentUser"
 
 export default function LoginPage() {
   const [email, setEmail] = React.useState("")
@@ -63,6 +65,10 @@ export default function LoginPage() {
     })
     
     if (res.ok) {
+      const data = await res.json().catch(() => null)
+      await rememberUser(typeof data?.userId === "string" ? data.userId : null)
+      // Answers this window still holds are the previous person's.
+      await mutate(() => true, undefined, { revalidate: false })
       router.push('/')
       router.refresh()
     } else {

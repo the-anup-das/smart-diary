@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from database import get_db
 import models
+import days
+from preferences_store import prune_daily_keys
 from .auth import verify_session
 import os
 import re
@@ -114,11 +116,14 @@ def _build_response(feedback, cached: bool = False, fallback_used: bool = False)
     }
 
 
+class AnalyzeRequest(BaseModel):
+    date: str | None = None  # the writer's local day
+
+
 @router.post("/api/analyze")
-def analyze_entry(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    today_end = datetime.utcnow().replace(hour=23, minute=59, second=59, microsecond=999999)
-    
+def analyze_entry(payload: AnalyzeRequest | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    day = days.resolve_day(payload.date if payload else None)
+
     user = db.query(models.User).filter(models.User.id == user_id).first()
     preferences = user.preferences or {} if user else {}
     
@@ -127,8 +132,7 @@ def analyze_entry(user_id: str = Depends(verify_session), db: Session = Depends(
     
     entry = db.query(models.JournalEntry).filter(
         models.JournalEntry.user_id == user_id,
-        models.JournalEntry.date >= today_start,
-        models.JournalEntry.date <= today_end,
+        models.JournalEntry.entry_day == day,
         models.JournalEntry.is_deleted == False
     ).first()
     
@@ -167,9 +171,11 @@ def analyze_entry(user_id: str = Depends(verify_session), db: Session = Depends(
         print(f"Parsed analysis successfully: {parsed.sentiment} (Tokens: {usage['total_tokens']}, {meta['provider']}/{meta['model']})", flush=True)
         
         # Process Micro-actions persistence
-        date_str = datetime.utcnow().strftime("%Y-%m-%d")
-        micro_actions_cache_key = f"energy_micro_actions_{date_str}"
-        cached_actions_data = preferences.get(micro_actions_cache_key, {})
+        # The model call can take minutes: reread so that changes made meanwhile are kept.
+        db.refresh(user, with_for_update=True)
+        current_prefs = user.preferences or {}
+        micro_actions_cache_key = f"energy_micro_actions_{day}"
+        cached_actions_data = current_prefs.get(micro_actions_cache_key, {})
         
         existing_actions = cached_actions_data.get("actions", [])
         completed_actions = [a for a in existing_actions if a.get("completed")]
@@ -183,9 +189,9 @@ def analyze_entry(user_id: str = Depends(verify_session), db: Session = Depends(
         final_actions = completed_actions + new_actions
         
         # Update preferences with merged actions
-        new_prefs = dict(preferences)
+        new_prefs = dict(current_prefs)
         new_prefs[micro_actions_cache_key] = {"actions": final_actions}
-        user.preferences = new_prefs
+        user.preferences = prune_daily_keys(new_prefs, day)
         
         # Battery Formula
         num_chargers = len(parsed.energyAnalysis.chargers)
@@ -296,23 +302,22 @@ def analyze_entry(user_id: str = Depends(verify_session), db: Session = Depends(
         db.commit()
         
         # Trigger background memory ingestion
-        entry_date_str = str(entry.created_at.date()) if entry.created_at else "unknown"
         threading.Thread(
             target=ingest_diary_entry,
-            args=(user_id, raw_text, entry_date_str, preferences),
+            args=(user_id, raw_text, entry.entry_day, preferences),
             daemon=True
         ).start()
 
         return _build_response(feedback, fallback_used=bool(meta.get("fallbackUsed")))
     except LLMUnavailable as e:
         print(f"Analysis unavailable: {e}", flush=True)
-        raise HTTPException(status_code=503, detail=f"The AI model is not available right now ({e}). Your entry is saved; try Save & Reflect again in a moment.")
+        raise HTTPException(status_code=503, detail="The AI model is not available right now. Your entry is saved; try again in a moment.")
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         import traceback
         print("Analysis Error Traceback:", traceback.format_exc(), flush=True)
-        raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="The reflection could not be finished. Your entry is saved; try again in a moment.")
 
 class DailyIntentionsSchema(BaseModel):
     intentions: list[str] = Field(description="List of 3 journaling prompts.")
@@ -339,6 +344,7 @@ TIME_OF_DAY_CONFIG = {
 @router.get("/api/analyze/intentions")
 def get_intentions(
     time_of_day: str = "morning",
+    date: str | None = None,
     user_id: str = Depends(verify_session),
     db: Session = Depends(get_db)
 ):
@@ -350,13 +356,13 @@ def get_intentions(
     tod = time_of_day.lower() if time_of_day.lower() in TIME_OF_DAY_CONFIG else "morning"
     config = TIME_OF_DAY_CONFIG[tod]
 
-    date_str = datetime.utcnow().strftime("%Y-%m-%d")
+    day = days.resolve_day(date)
     prefs = user.preferences or {}
 
     # Cache key is per-slot-per-day e.g. "daily_intentions_evening"
     cache_field = f"daily_intentions_{config['cache_key']}"
     cached = prefs.get(cache_field, {})
-    if cached.get("date") == date_str and "prompts" in cached:
+    if cached.get("date") == day and "prompts" in cached:
         return {"intentions": cached["prompts"], "cached": True, "time_of_day": tod}
 
     # Fetch Open Loops for personalisation
@@ -384,8 +390,9 @@ def get_intentions(
         if not prompts:
             raise ValueError("no prompts returned")
 
-        new_prefs = dict(prefs)
-        new_prefs[cache_field] = {"date": date_str, "prompts": prompts}
+        db.refresh(user, with_for_update=True)
+        new_prefs = dict(user.preferences or {})
+        new_prefs[cache_field] = {"date": day, "prompts": prompts}
         user.preferences = new_prefs
         db.commit()
 
@@ -414,17 +421,20 @@ def get_intentions(
                 "What gentle intention do I want to carry into tomorrow?",
             ],
         }
-        return {"intentions": fallbacks[tod], "cached": False, "time_of_day": tod, "error": str(e)}
+        return {"intentions": fallbacks[tod], "cached": False, "time_of_day": tod, "error": "The AI model is not available right now."}
 
 @router.get("/api/energy/today")
-def get_energy_today(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    today_end = datetime.utcnow().replace(hour=23, minute=59, second=59, microsecond=999999)
-    
+def get_energy_today(
+    date: str | None = None,
+    tz_offset: int | None = Query(default=None, ge=-840, le=840, description="Minutes east of UTC for the viewer"),
+    user_id: str = Depends(verify_session),
+    db: Session = Depends(get_db),
+):
+    day = days.resolve_day(date)
+
     entry = db.query(models.JournalEntry).filter(
         models.JournalEntry.user_id == user_id,
-        models.JournalEntry.date >= today_start,
-        models.JournalEntry.date <= today_end,
+        models.JournalEntry.entry_day == day,
         models.JournalEntry.is_deleted == False
     ).first()
     
@@ -443,8 +453,7 @@ def get_energy_today(user_id: str = Depends(verify_session), db: Session = Depen
     # Sync micro-actions from cache to maintain completion state across reloads
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if user and user.preferences:
-        date_str = datetime.utcnow().strftime("%Y-%m-%d")
-        cache_key = f"energy_micro_actions_{date_str}"
+        cache_key = f"energy_micro_actions_{day}"
         if cache_key in user.preferences:
             cached_actions = user.preferences[cache_key].get("actions", [])
             if cached_actions:
@@ -458,7 +467,7 @@ def get_energy_today(user_id: str = Depends(verify_session), db: Session = Depen
                 
     # A completed 3-Minute Reset today tops up the battery, the same way completed micro-actions do.
     from .calm import completed_resets_today, CALM_ENERGY_BONUS
-    resets_today = completed_resets_today(user_id, db)
+    resets_today = completed_resets_today(user_id, db, day, tz_offset)
     if resets_today:
         energy_data["battery_level"] = min(100, round(energy_data.get("battery_level", 0) + CALM_ENERGY_BONUS, 1))
     energy_data["calm_resets_today"] = resets_today
@@ -466,14 +475,14 @@ def get_energy_today(user_id: str = Depends(verify_session), db: Session = Depen
     return {"success": True, "energy_data": energy_data}
 
 @router.patch("/api/energy/actions/{action_id}")
-def toggle_micro_action(action_id: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+def toggle_micro_action(action_id: str, date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    day = days.resolve_day(date)
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
         
     preferences = user.preferences or {}
-    date_str = datetime.utcnow().strftime("%Y-%m-%d")
-    cache_key = f"energy_micro_actions_{date_str}"
+    cache_key = f"energy_micro_actions_{day}"
     
     actions_data = preferences.get(cache_key, {})
     actions = actions_data.get("actions", [])

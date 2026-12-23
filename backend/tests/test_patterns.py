@@ -97,22 +97,15 @@ def test_weekday_rhythm_buckets_by_local_weekday(client, db_session):
     assert sum(w["entries"] for w in p["weekday"]) == 14
 
 
-def test_tz_offset_shifts_days_and_streak(client, db_session):
-    # 23:30 UTC yesterday is already "today" in IST (UTC+5:30)
-    offset = timedelta(minutes=330)
-    ist_today = (datetime.utcnow() + offset).date()
-    when = datetime.combine(ist_today, datetime.min.time()) - offset + timedelta(minutes=1)
-    _entry(db_session, when, mood=7, rumination="low")
+def test_tz_offset_sets_the_viewers_today(client, db_session):
+    # Late in the UTC day it is already tomorrow in IST (UTC+5:30), and that is the day the writer wrote on.
+    ist_today = (datetime.utcnow() + timedelta(minutes=330)).date()
+    _entry(db_session, datetime.combine(ist_today, datetime.min.time()) + timedelta(hours=12), mood=7, rumination="low")
 
     ist = client.get("/api/insights?range=week&tz_offset=330").json()
     assert ist["patterns"]["today"] == ist_today.isoformat()
     assert ist["patterns"]["last28"][-1]["hasEntry"] is True
     assert ist["summary"]["currentStreak"] == 1
-
-    if when.date() != datetime.utcnow().date():
-        utc = client.get("/api/insights?range=week").json()
-        assert utc["patterns"]["last28"][-1]["hasEntry"] is False
-        assert utc["patterns"]["last28"][-2]["hasEntry"] is True
 
     assert client.get("/api/insights?range=week&tz_offset=5000").status_code == 422
 

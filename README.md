@@ -321,6 +321,108 @@ Notebook provides a built-in JSON archive system located in **Settings > Data & 
 - **Export:** Downloads a complete JSON file containing all your entries, AI feedback, and open loops.
 - **Import:** Allows you to restore your library from a JSON archive. This is useful for moving to a new server or recovering from a data loss. *Note: Importing will merge data with your current entries.*
 
+### Back Up Before You Upgrade
+The version that adds "Earlier versions" to History changes your database the first time it starts. Make a backup first.
+
+The commands below are for `docker-compose.yml`. With another file, replace the two container names:
+
+| You use | Database | Backend |
+|---|---|---|
+| `docker-compose.yml` | `diary-postgres` | `diary-backend` |
+| `docker-compose.nas.yml` or Portainer | `diary-db` | `diary-backend` |
+| OpenMediaVault | `notebook-db` | `notebook-backend` |
+
+If you changed the database user or name, replace `diary_user` and `diary_db` too.
+
+```bash
+docker exec diary-postgres sh -c "rm -f notebook.dump check.dump; pg_dump -U diary_user -d diary_db -Fc -f notebook.dump"
+docker cp diary-postgres:notebook.dump .
+docker cp notebook.dump diary-postgres:check.dump
+docker exec diary-postgres sh -c "cmp notebook.dump check.dump && pg_restore -f /dev/null check.dump && echo The backup is good."
+```
+
+**Go on only if the last line says `The backup is good.`** The backup is the file `notebook.dump` in the folder you are in. Copy it somewhere safe. It holds your whole diary, and anyone who has it can read it.
+
+### Upgrade
+**Set your time zone first.** Until now the app counted days in UTC, so something you wrote at 2 in the morning could sit on the day before. The upgrade gives every old entry its day once, and this cannot be changed later. To use your own days, add a line such as `DIARY_TIMEZONE=Asia/Kolkata`:
+- in `.env`, next to the compose file, with `docker-compose.yml` or `docker-compose.nas.yml`
+- in `notebook.env` on OpenMediaVault
+- under the environment variables of the stack in Portainer
+
+Without it, days stay in UTC. If the name is misspelled, the app does not start and says so in its log, and nothing has changed. Correct the name and start the app the same way again.
+
+**If you use `docker-compose.yml`,** keep this order. The app runs from the downloaded folder, so `git pull` alone can already start the upgrade.
+
+1. Make the backup described above.
+2. Stop the backend: `docker compose stop backend`
+3. Add `DIARY_TIMEZONE` to `.env`.
+4. Get the new version: `git pull`
+5. Start it: `docker compose up --build -d`
+
+**With the other setups,** make the backup, set the time zone, then update both images as you usually do.
+
+Afterwards **each day has one entry**. If a day had several, the one saved last stays. If they were saved within a minute of each other, the longest stays. The others are not lost: in **History**, open the entry and look under **Earlier versions**.
+
+### Go Back to the Previous Version
+Go back to `v0.1.6`, with **both** the backend and the frontend. Some other releases do not exist for both.
+
+- **`docker-compose.yml`:** run these three commands. To return to the new version later, use `git checkout main` in place of the second one.
+  ```bash
+  docker compose stop backend
+  git checkout v0.1.6
+  docker compose up --build -d
+  ```
+  Git answers with a long note about a "detached HEAD". That is normal here.
+- **`docker-compose.nas.yml`:** replace `latest` with `v0.1.6` in both `smart-diary` image names, then start again.
+- **OpenMediaVault:** set `VERSION=v0.1.6` in `notebook.env`, then start again.
+
+Then reload every open page of the app.
+
+Your entries stay, and the earlier versions are there again when you upgrade. While you are on `v0.1.6`, write only the current day's entry. **Do not fill in past days or import an archive:** that version would file those entries under today, and saving today's entry can then fail.
+
+### Restore a Backup
+You only need this if the diary itself is wrong. It puts back the diary as it was when you made the backup. What you wrote since then is not in it, but it is kept too: nothing below deletes your current diary.
+
+Run this in the folder that holds `notebook.dump`:
+
+```bash
+docker stop diary-backend
+docker cp notebook.dump diary-postgres:restore.dump
+docker exec diary-postgres sh -c "
+  set -e
+  trap 'rm -f restore.dump' EXIT
+  rm -f before-restore.dump
+  pg_restore -f /dev/null restore.dump
+  pg_dump -U diary_user -d diary_db -Fc -f before-restore.dump
+  pg_restore -f /dev/null before-restore.dump
+  dropdb -U diary_user --if-exists diary_db_new
+  createdb -U diary_user diary_db_new
+  pg_restore -U diary_user -d diary_db_new --exit-on-error restore.dump
+  psql -U diary_user -d diary_db_new -c 'select count(*) as entries_in_the_backup from journal_entries'
+  psql -U diary_user -d postgres -v ON_ERROR_STOP=1 -1 -c 'alter database diary_db rename to diary_db_old' -c 'alter database diary_db_new rename to diary_db'
+  echo The backup is restored.
+"
+docker cp diary-postgres:before-restore.dump .
+```
+
+It checks the backup, makes a second one of the diary as it is now (`before-restore.dump`), and only then switches. **If you do not see `The backup is restored.`, nothing was switched** and your diary is as it was. Start the backend again with `docker start diary-backend`.
+
+If you do see it, start the version you want: `v0.1.6` as described above, or the new version, which upgrades the restored diary again. Open the app and check your entries.
+
+**Something is wrong?** The diary from before is still there, under the name `diary_db_old`. Stop the backend and switch back:
+
+```bash
+docker stop diary-backend
+docker exec diary-postgres psql -U diary_user -d postgres -v ON_ERROR_STOP=1 -1 -c "alter database diary_db rename to diary_db_restored" -c "alter database diary_db_old rename to diary_db"
+docker start diary-backend
+```
+
+**Everything is right?** Once you are sure, remove the old one. You cannot restore a second time before this:
+
+```bash
+docker exec diary-postgres dropdb -U diary_user diary_db_old
+```
+
 ---
 
 ## 📁 Project Structure

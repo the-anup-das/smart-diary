@@ -2,6 +2,7 @@
 import * as React from "react"
 import Link from "next/link"
 import { MessageCircle, Send, Sparkles, CalendarDays, Plus, History, Trash2, ThumbsUp, ThumbsDown } from "lucide-react"
+import { localDay } from "@/lib/day"
 import { renderMarkdown } from "@/lib/markdown"
 
 interface Source {
@@ -123,7 +124,7 @@ export default function ChatPage() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, conversation_id: conversationId }),
+        body: JSON.stringify({ question, conversation_id: conversationId, date: localDay() }),
       })
       if (!res.ok || !res.body) {
         if (res.status === 429) {

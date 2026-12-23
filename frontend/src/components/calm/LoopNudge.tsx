@@ -1,6 +1,7 @@
 "use client"
 import * as React from "react"
 import { Wind, X, Timer } from "lucide-react"
+import { localDay } from "@/lib/day"
 
 /**
  * LoopNudge - a quiet, dismissible hint shown while an entry is being written,
@@ -40,7 +41,7 @@ export function detectLoopScore(text: string): number {
 }
 
 function dismissKey() {
-  return `loop_nudge_dismissed_${new Date().toISOString().slice(0, 10)}`
+  return `loop_nudge_dismissed_${localDay()}`
 }
 
 export function LoopNudge({

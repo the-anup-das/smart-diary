@@ -1,0 +1,367 @@
+import { identifyUser, rememberedUser, USER_KEY } from "./currentUser"
+import { adoptUnownedDrafts, draftsOf, readDrafts, type KeyValueStore } from "./drafts"
+import { createEntrySaver, type EntrySaver, type Page, type ServerEntry } from "./entrySaver"
+import { loadEntry, type LoadResult } from "./loadEntry"
+import { saveEntry, type SaveInput, type SaveResult } from "./saveEntry"
+
+const RETRY_EVERY_MS = 20_000
+
+/** Unsaved text of days other than the page's own. `unstored`: some of it exists only in this window. */
+export type OtherDays = { count: number; unstored: boolean }
+
+export type DayPage = Page & { onOtherDays: (days: OtherDays) => void }
+
+export type OpenDay = {
+  /** Null until the day is on the page. */
+  saver: () => EntrySaver | null
+  close: () => void
+}
+
+type View = { day: string; page: DayPage; entry: Entry | null; sentAway: boolean }
+type Entry = {
+  owner: string | null
+  day: string
+  saver: EntrySaver
+  /** The number of doubts about the server when its text for this day was last known here. */
+  comparedAt: number | null
+  /** True while the page is being left, which it may not survive. */
+  leaving: boolean
+  /** Ends the comparison before a save, and sends the text without it. */
+  stopComparing: (() => void) | null
+}
+
+/**
+ * Every day with unsaved text has one saver here, whether a page shows it or not, so a day is
+ * never saved along two paths. A saver works only while the person it was made for is signed in.
+ */
+export function createSavers(opts: {
+  save?: (input: SaveInput) => Promise<SaveResult>
+  load?: (day: string) => Promise<LoadResult>
+  identify?: () => Promise<string | null>
+  remembered?: () => string | null
+  store?: KeyValueStore
+} = {}) {
+  const { save = saveEntry, store } = opts
+  const remembered = opts.remembered ?? (() => rememberedUser(store))
+  const askServer = opts.identify ?? (() => identifyUser(undefined, store))
+
+  let entries: Entry[] = []
+  const pages = new Set<View>()
+  // Days that got another version added while closed, until the writer sees them.
+  const mergedAway: { owner: string | null; day: string }[] = []
+  let identifying: Promise<string | null> | null = null
+  let running: Promise<void> | null = null
+  let started = false
+  // A server from before entries had versions changes a day without raising its version. So a day is
+  // compared with the server before it is first sent, and again after anything that could mean that
+  // the server was replaced meanwhile.
+  let doubts = 0
+  let outdated = false
+  let signedOut = false
+
+  async function load(day: string): Promise<LoadResult> {
+    const result = await (opts.load ?? loadEntry)(day)
+    if (result.status !== "failed") signedOut = result.status === "unauthorized"
+    if (result.status === "loaded") outdated = false
+    else if (result.status === "outdated") tellOutdated()
+    else if (result.status === "failed") doubts++
+    return result
+  }
+
+  function tellOutdated() {
+    doubts++
+    if (outdated) return
+    outdated = true
+    for (const { page, entry } of pages) if (entry) page.onEvent({ status: "outdated" })
+  }
+
+  const asEntry = (result: LoadResult): ServerEntry | null =>
+    result.status === "loaded" ? result : result.status === "outdated" ? { ...result, version: null } : null
+
+  const find = (owner: string | null, day: string) => entries.find((e) => e.owner === owner && e.day === day)
+
+  function add(owner: string | null, day: string): Entry {
+    const entry: Entry = {
+      owner,
+      day,
+      comparedAt: null,
+      leaving: false,
+      stopComparing: null,
+      saver: createEntrySaver({
+        day,
+        store: draftsOf(() => entry.owner, store),
+        // A version belongs to one person's entry, so nothing is sent before it is known whose it is.
+        prepare: () => (entry.owner === null ? identify() : undefined),
+        save: async (input) => {
+          if (entry.owner === null) return { status: "failed", reason: "unknown_user" }
+          if (entry.owner !== remembered()) return { status: "unauthorized" }
+          let { baseVersion } = input
+          const now = doubts
+          // A page that is being left has no time for two requests, and an older server refuses this one.
+          const mayGoAtOnce = () => entry.comparedAt !== null && !outdated && !signedOut
+          let leaving = entry.leaving
+          if (entry.comparedAt !== now && !(leaving && mayGoAtOnce())) {
+            const left = new Promise<null>((done) => (entry.stopComparing = () => mayGoAtOnce() && done(null)))
+            const answer = await Promise.race([load(entry.day), left])
+            entry.stopComparing = null
+            if (answer === null) leaving = true
+            else {
+              const { status } = answer
+              if (status === "unauthorized") void identify()
+              if (status === "outdated") return { status: "failed", reason: "outdated_server" }
+              if (status !== "loaded") return status === "failed" ? { status, reason: "network" } : { status }
+              entry.comparedAt = now
+              if (!entry.saver.isServerText(answer.content)) {
+                // No entry has version 0, so the server answers with its text and refuses if someone else has signed in.
+                // The loaded text is not used, because it may be theirs. Until that answer, the day counts as not compared.
+                baseVersion = 0
+                entry.comparedAt = null
+              }
+            }
+          }
+          const result = await save({ ...input, baseVersion, userId: entry.owner, leaving })
+          if (result.status !== "failed") signedOut = result.status === "unauthorized"
+          if (result.status === "saved" || result.status === "conflict") entry.comparedAt = now
+          if (result.status === "failed") {
+            if (result.reason === "outdated_server") tellOutdated()
+            else doubts++
+          }
+          // The session ended, or someone else has signed in.
+          if (result.status === "unauthorized") {
+            doubts++
+            void identify()
+          }
+          return result
+        },
+        onSettled: () => settle(entry),
+      }),
+    }
+    entries.push(entry)
+    return entry
+  }
+
+  function settle(entry: Entry) {
+    const { saver } = entry
+    // Someone else's text waits in their drafts.
+    const handedOver = () => entry.owner !== remembered() && !saver.isAttached() && saver.isDirty() && saver.stash()
+    if (entries.includes(entry) && (saver.isDone() || handedOver())) {
+      entries = entries.filter((e) => e !== entry)
+      if (saver.wasMergedAway()) mergedAway.push({ owner: entry.owner, day: entry.day })
+    }
+    tellPages()
+  }
+
+  function otherDays(day: string): OtherDays {
+    const owner = remembered()
+    const waiting = entries.filter((e) => !e.saver.isAttached() && e.saver.isDirty())
+    const days = new Set([
+      ...Object.keys(readDrafts(draftsOf(() => owner, store))),
+      ...waiting.filter((e) => e.owner === owner).map((e) => e.day),
+    ])
+    days.delete(day)
+    return { count: days.size, unstored: waiting.some((e) => e.saver.isUnstored()) }
+  }
+
+  function tellPages() {
+    for (const { day, page } of pages) page.onOtherDays(otherDays(day))
+  }
+
+  /** Closes the pages of a person who is no longer the one signed in, once their text is stored for them. */
+  function sendAway() {
+    const user = remembered()
+    if (user === null) return
+    for (const view of pages) {
+      const { entry, page } = view
+      if (!entry || entry.owner === null || entry.owner === user || view.sentAway) continue
+      if (entry.saver.isDirty()) entry.saver.stash()
+      // The page is loaded again, which would lose any text that exists only in this window.
+      if (entries.some((e) => e.saver.isUnstored())) {
+        page.onEvent({ status: "unauthorized", stored: false })
+        continue
+      }
+      view.sentAway = true
+      page.onEvent({ status: "replaced" })
+    }
+  }
+
+  /** Finds out who is signed in, and gives them what was written before anybody was known. */
+  function identify(): Promise<string | null> {
+    identifying ??= askServer()
+      .then((owner) => {
+        if (owner !== null) {
+          for (const entry of entries) {
+            if (entry.owner !== null || find(owner, entry.day)) continue
+            entry.owner = owner
+            entry.saver.forgetServer()
+          }
+          adoptUnownedDrafts(owner, store)
+        }
+        sendAway()
+        return owner
+      })
+      .finally(() => {
+        identifying = null
+      })
+    return identifying
+  }
+
+  function hasWork() {
+    const owner = remembered()
+    return (
+      entries.some((e) => e.owner !== owner || e.saver.needsRetry() || e.saver.needsLoad()) ||
+      Object.keys(readDrafts(draftsOf(() => owner, store))).some((day) => !find(owner, day)) ||
+      Object.keys(readDrafts(store)).length > 0
+    )
+  }
+
+  async function round() {
+    if (!hasWork()) return
+    const owner = await identify()
+    const work = entries.map(async (entry) => {
+      const { saver } = entry
+      if (entry.owner !== owner) {
+        settle(entry)
+      } else if (saver.needsLoad()) {
+        if (owner === null) return
+        const now = doubts
+        const answer = asEntry(await load(entry.day))
+        const open = [...pages].find((p) => p.entry === entry)
+        if (!answer || !open || !saver.needsLoad()) return
+        if (answer.version !== null) {
+          entry.comparedAt = now
+          saver.open(open.page, answer)
+        } else if (!saver.isServerText(answer.content)) {
+          saver.open(open.page, answer)
+          open.page.onEvent({ status: "outdated" })
+        }
+      } else if (saver.needsRetry()) {
+        await saver.flush({ quiet: true })
+      }
+    })
+    for (const [day, draft] of Object.entries(readDrafts(draftsOf(() => owner, store)))) {
+      // A page that is being opened takes the draft itself.
+      if (find(owner, day) || [...pages].some((p) => p.day === day && !p.entry)) continue
+      const { saver } = add(owner, day)
+      saver.resume(draft)
+      work.push(saver.flush({ quiet: true }).then(() => {}))
+    }
+    await Promise.all(work)
+    tellPages()
+  }
+
+  /** Tries everything unsaved again. One round at a time. */
+  function retry(): Promise<void> {
+    running ??= round().finally(() => {
+      running = null
+    })
+    return running
+  }
+
+  /** Runs `send`, which stores and saves the day's text, without anything that could hold the save back. */
+  function sendAtOnce(entry: Entry, send: () => void) {
+    entry.leaving = true
+    send()
+    entry.leaving = false
+    entry.stopComparing?.()
+  }
+
+  /** Stores and sends unsaved text before the window can go away. */
+  function leave() {
+    for (const entry of entries) {
+      const { saver } = entry
+      if (!saver.isDirty()) continue
+      sendAtOnce(entry, () => {
+        saver.stash()
+        // Browsers say twice that a page is left: when it is hidden and when it goes.
+        if (!saver.isSending()) void saver.flush({ quiet: true })
+      })
+    }
+  }
+
+  return {
+    /** Puts a day on a page. The page can be written on once it gets the `opened` event. */
+    open(day: string, page: DayPage): OpenDay {
+      const view: View = { day, page, entry: null, sentAway: false }
+      let closed = false
+      pages.add(view)
+
+      const attach = (entry: Entry) => {
+        view.entry = entry
+        entry.saver.attach(page)
+        if (outdated) page.onEvent({ status: "outdated" })
+        tellPages()
+      }
+      const show = async (): Promise<void> => {
+        const before = remembered()
+        const now = doubts
+        const [owner, answer] = await Promise.all([identify(), load(day)])
+        // The day may have been loaded for the person who was signed in before.
+        const result = before === null || before === owner ? answer : await load(day)
+        if (closed) return
+        // Someone else signed in during the load, in this window or in another tab.
+        if (owner !== remembered()) return show()
+        const waiting = find(owner, day)
+        if (waiting) return attach(waiting)
+        view.entry = add(owner, day)
+        const seen = mergedAway.findIndex((m) => m.owner === owner && m.day === day)
+        if (seen >= 0) mergedAway.splice(seen, 1)
+        if (result.status === "loaded" && owner !== null) view.entry.comparedAt = now
+        // Text is not shown before it is known whose it is. The page is loaded again once it is.
+        view.entry.saver.open(page, owner !== null ? asEntry(result) : null, seen >= 0)
+        if (result.status === "outdated") page.onEvent({ status: "outdated" })
+        if (result.status === "unauthorized" && !view.entry.saver.isDirty()) {
+          page.onEvent({ status: "unauthorized", stored: true })
+        }
+        tellPages()
+      }
+      const existing = find(remembered(), day)
+      if (existing) attach(existing)
+      else void show()
+
+      return {
+        saver: () => view.entry?.saver ?? null,
+        close() {
+          closed = true
+          pages.delete(view)
+          const { entry } = view
+          if (entry) sendAtOnce(entry, () => entry.saver.detach(page))
+        },
+      }
+    },
+
+    retry,
+
+    /** True while some text exists only in this window. */
+    hasUnstored: () => entries.some((e) => e.saver.isUnstored()),
+
+    /** Keeps trying to save for as long as the app is open, whichever page is shown. */
+    start() {
+      if (started) return
+      started = true
+      void retry()
+      setInterval(() => {
+        // The server can also be replaced, and replaced again, while this window asks for nothing.
+        doubts++
+        void retry()
+      }, RETRY_EVERY_MS)
+      window.addEventListener("online", () => {
+        doubts++
+        void retry()
+      })
+      window.addEventListener("pagehide", leave)
+      // Another tab signed somebody in.
+      window.addEventListener("storage", (event) => {
+        if (event.key === USER_KEY) sendAway()
+      })
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") leave()
+        else {
+          doubts++
+          void retry()
+        }
+      })
+    },
+  }
+}
+
+export const savers = createSavers()

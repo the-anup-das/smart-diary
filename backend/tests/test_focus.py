@@ -4,7 +4,8 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -254,6 +255,30 @@ def test_builder_backfill_for_a_past_day(client, db_session):
     assert mind["builders"]["nature"]["weekDays"] == 1
     too_old = (datetime.utcnow().date() - timedelta(days=28)).isoformat()
     assert client.post("/api/focus/mind/builders", json={"date": too_old, "builder": "nature"}).status_code == 422
+
+
+def test_guide_locks_and_rereads_the_user_before_changing_preferences(client, db_session):
+    user = db_session.get(models.User, TEST_USER)
+    assert user.preferences == {}
+    issued = []
+
+    def record(state):
+        """Note each statement as PostgreSQL would receive it; after the first, another request saves a preference."""
+        issued.append(str(state.statement.compile(dialect=postgresql.dialect())))
+        if len(issued) == 1:
+            db_session.connection().execute(
+                update(models.User).where(models.User.id == TEST_USER).values(preferences={"theme": "dark"}))
+
+    event.listen(db_session, "do_orm_execute", record)
+    try:
+        assert client.post("/api/focus/mind/guide", json={"action": "start"}).status_code == 200
+    finally:
+        event.remove(db_session, "do_orm_execute", record)
+
+    assert any("FROM users" in sql and "FOR UPDATE" in sql for sql in issued)
+    db_session.expire_all()
+    preferences = db_session.get(models.User, TEST_USER).preferences
+    assert preferences["theme"] == "dark" and "mind_guide" in preferences
 
 
 def test_week_blocks_and_guide_weeks(client, db_session):

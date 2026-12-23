@@ -20,8 +20,19 @@ const withPWA = withPWAInit({
       {
         // Read-only API data: serve fresh when online, fall back to the last
         // good response when the backend is unreachable (offline journaling).
-        urlPattern: ({ url, request }: { url: URL; request: Request }) =>
-          url.pathname.startsWith("/api/") && request.method === "GET",
+        // The day being written, the preferences and the session are never kept: a slow
+        // server would make the page load an old copy and save against it. The list sits
+        // inside the function because the function is copied into the service worker as text.
+        // An entry's earlier versions are not kept either: a restore changes them.
+        urlPattern: ({ url, request }: { url: URL; request: Request }) => {
+          const neverCached = ["/api/entries/by-date", "/api/entries/today", "/api/users/me", "/api/auth/"];
+          return (
+            request.method === "GET" &&
+            url.pathname.startsWith("/api/") &&
+            !neverCached.some((path) => url.pathname.startsWith(path)) &&
+            !url.pathname.endsWith("/revisions")
+          );
+        },
         handler: "NetworkFirst",
         options: {
           cacheName: "api-cache",

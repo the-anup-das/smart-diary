@@ -1,84 +1,99 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from datetime import datetime
 from pydantic import BaseModel
 from database import get_db
+from day_entries import entry_for_day, locked, next_version, replace_content
+import days
 import models
+from revisions import newest_first, plain_text, snapshot_if_needed
 from .auth import verify_session
+import os
 import re as _re
 
 router = APIRouter()
 
+MAX_ENTRY_CHARS = int(os.getenv("MAX_ENTRY_CHARS", "500000"))
+
 class EntryUpdate(BaseModel):
     content: str
-    date: str | None = None  # YYYY-MM-DD; omitted = today. Past dates allowed (backfill).
+    date: str | None = None  # the writer's local day, YYYY-MM-DD; omitted = today in UTC
+    base_version: int | None = None  # the version this text was written on (0 = no entry yet); omitted = overwrite
+    user_id: str | None = None  # whose text it is; refused when someone else is signed in by now
 
 
-def _parse_entry_date(value: str) -> datetime:
-    """Validate a backdate: well-formed and not in the future (UTC days)."""
-    try:
-        parsed = datetime.strptime(value, "%Y-%m-%d")
-    except ValueError:
-        raise HTTPException(status_code=422, detail="date must be a YYYY-MM-DD date.")
-    if parsed.date() > datetime.utcnow().date():
-        raise HTTPException(status_code=422, detail="Cannot write an entry for a future date.")
-    return parsed
-
-
-def _day_bounds(day: datetime):
-    start = day.replace(hour=0, minute=0, second=0, microsecond=0)
-    return start, day.replace(hour=23, minute=59, second=59, microsecond=999999)
-
-
-def _entry_for_day(db: Session, user_id: str, day: datetime):
-    start, end = _day_bounds(day)
-    return db.query(models.JournalEntry).filter(
+def _own_entry(db: Session, user_id: str, entry_id: str, lock: bool = False):
+    query = db.query(models.JournalEntry).filter(
+        models.JournalEntry.id == entry_id,
         models.JournalEntry.user_id == user_id,
-        models.JournalEntry.date >= start,
-        models.JournalEntry.date <= end,
         models.JournalEntry.is_deleted == False
-    ).first()
+    )
+    entry = (locked(query) if lock else query).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    return entry
+
+
+def _stale_entry(entry: models.JournalEntry) -> HTTPException:
+    return HTTPException(status_code=409, detail={
+        "code": "stale_entry", "id": entry.id, "version": entry.version, "content": entry.content,
+    })
+
+
+def _day_response(db: Session, user_id: str, day: str) -> dict:
+    entry = entry_for_day(db, user_id, day)
+    if not entry:
+        return {"content": "", "id": None, "version": 0, "day": day}
+    return {"content": entry.content, "id": entry.id, "version": entry.version, "day": day}
 
 
 @router.get("/api/entries/today")
-def get_today_entry(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    entry = _entry_for_day(db, user_id, datetime.utcnow())
-    if not entry:
-        return {"content": "", "id": None}
-    return {"content": entry.content, "id": entry.id}
+def get_today_entry(date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    return _day_response(db, user_id, days.resolve_day(date))
 
 @router.get("/api/entries/by-date")
 def get_entry_by_date(date: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     """Load the entry for a specific past day (backfill editing)."""
-    entry = _entry_for_day(db, user_id, _parse_entry_date(date))
-    if not entry:
-        return {"content": "", "id": None}
-    return {"content": entry.content, "id": entry.id}
+    return _day_response(db, user_id, days.resolve_day(date))
 
+# Pages save to the second address: releases that ignore the version do not have it, so they cannot replace a day.
 @router.post("/api/entries")
+@router.post("/api/entries/versioned")
 def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    if data.date:
-        target_day = _parse_entry_date(data.date)
-        # Anchor mid-day so the timestamp stays inside the day window in UTC
-        create_stamp = target_day.replace(hour=12)
-    else:
-        target_day = datetime.utcnow()
-        create_stamp = None  # model default (now)
+    if data.user_id is not None and data.user_id != user_id:
+        raise HTTPException(status_code=401, detail="Someone else is signed in.")
+    if len(data.content) > MAX_ENTRY_CHARS:
+        raise HTTPException(status_code=422, detail="Entry is too long to save.")
+    day = days.resolve_day(data.date)
 
-    entry = _entry_for_day(db, user_id, target_day)
+    # Locked, so two saves at once cannot both start from the same version.
+    entry = entry_for_day(db, user_id, day, lock=True)
     if entry:
-        entry.content = data.content
-        entry.updated_at = datetime.utcnow()
-        db.commit()
+        if data.base_version is not None and data.base_version != entry.version:
+            raise _stale_entry(entry)
+        if entry.content != data.content:
+            snapshot_if_needed(db, entry, data.content, versioned=data.base_version is not None)
+            replace_content(entry, data.content)
     else:
-        new_entry = models.JournalEntry(user_id=user_id, content=data.content)
-        if create_stamp:
-            new_entry.date = create_stamp
-        db.add(new_entry)
-        db.commit()
-        entry = new_entry
+        entry = models.JournalEntry(
+            user_id=user_id, content=data.content, entry_day=day, date=days.day_anchor(day),
+            version=next_version(db, user_id, day),
+        )
+        db.add(entry)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            winner = entry_for_day(db, user_id, day)
+            if not winner:
+                raise
+            raise _stale_entry(winner)
 
-    return {"success": True, "id": entry.id}
+    # Read before the commit: after it another save can change the row, and its version is not the one saved here.
+    saved = {"success": True, "id": entry.id, "version": entry.version, "day": day}
+    db.commit()
+    return saved
 
 @router.get("/api/entries/history")
 def get_entry_history(skip: int = 0, limit: int = 50, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
@@ -104,7 +119,7 @@ def get_entry_history(skip: int = 0, limit: int = 50, user_id: str = Depends(ver
         fb = entry.feedback
         result.append({
             "id": entry.id,
-            "date": entry.date.strftime("%Y-%m-%d"),
+            "date": entry.entry_day,
             "preview": preview,
             "wordCount": word_count,
             "content": entry.content,
@@ -188,7 +203,7 @@ def get_entry_echoes(user_id: str = Depends(verify_session), db: Session = Depen
     return {
         "echo": {
             "id": echo_entry.id,
-            "date": echo_entry.date.strftime("%B %d, %Y"),
+            "date": days.day_anchor(echo_entry.entry_day).strftime("%B %d, %Y"),
             "content": preview,
             "sentiment": dominant_sentiment,
             "similarity_reason": f"You also felt '{dominant_sentiment}' on this day."
@@ -221,16 +236,16 @@ def search_entries(
         escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         query = query.filter(models.JournalEntry.content.ilike(f"%{escaped}%", escape="\\"))
 
-    def _parse_date(value: str, label: str) -> datetime:
+    def _parse_date(value: str, label: str) -> str:
         try:
-            return datetime.strptime(value, "%Y-%m-%d")
+            return datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
         except ValueError:
             raise HTTPException(status_code=422, detail=f"{label} must be a YYYY-MM-DD date.")
 
     if date_from:
-        query = query.filter(models.JournalEntry.date >= _parse_date(date_from, "date_from"))
+        query = query.filter(models.JournalEntry.entry_day >= _parse_date(date_from, "date_from"))
     if date_to:
-        query = query.filter(models.JournalEntry.date <= _parse_date(date_to, "date_to").replace(hour=23, minute=59, second=59))
+        query = query.filter(models.JournalEntry.entry_day <= _parse_date(date_to, "date_to"))
 
     entries = query.order_by(models.JournalEntry.date.desc()).limit(500).all()
 
@@ -260,8 +275,8 @@ def search_entries(
 
         results.append({
             "id": entry.id,
-            "date": entry.date.strftime("%Y-%m-%d"),
-            "displayDate": entry.date.strftime("%B %d, %Y"),
+            "date": entry.entry_day,
+            "displayDate": days.day_anchor(entry.entry_day).strftime("%B %d, %Y"),
             "snippet": snippet,
             "content": entry.content,
             "moodScore": fb.mood_score if fb else None,
@@ -274,10 +289,10 @@ def search_entries(
     return {"results": results, "total": len(results)}
 
 @router.get("/api/entries/on-this-day")
-def get_on_this_day(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    """Resurface entries written exactly 1 week / 1 month / 6 months / 1 year ago."""
+def get_on_this_day(date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    """Resurface entries written exactly 1 week / 1 month / 6 months / 1 year before the viewer's day."""
     import re
-    today = datetime.utcnow().date()
+    today = days.day_anchor(days.resolve_day(date)).date()
     lookbacks = [
         ("1 week ago", today - timedelta(days=7)),
         ("1 month ago", today - timedelta(days=30)),
@@ -287,15 +302,12 @@ def get_on_this_day(user_id: str = Depends(verify_session), db: Session = Depend
 
     memories = []
     for label, target in lookbacks:
-        day_start = datetime(target.year, target.month, target.day)
-        day_end = day_start + timedelta(days=1)
         entry = (
             db.query(models.JournalEntry)
             .filter(
                 models.JournalEntry.user_id == user_id,
                 models.JournalEntry.is_deleted == False,
-                models.JournalEntry.date >= day_start,
-                models.JournalEntry.date < day_end,
+                models.JournalEntry.entry_day == target.isoformat(),
             )
             .first()
         )
@@ -304,12 +316,45 @@ def get_on_this_day(user_id: str = Depends(verify_session), db: Session = Depend
             memories.append({
                 "id": entry.id,
                 "label": label,
-                "date": entry.date.strftime("%B %d, %Y"),
+                "date": days.day_anchor(entry.entry_day).strftime("%B %d, %Y"),
                 "preview": raw[:280].strip() + ("…" if len(raw) > 280 else ""),
                 "moodScore": entry.feedback.mood_score if entry.feedback else None,
             })
 
     return {"memories": memories}
+
+@router.get("/api/entries/{entry_id}/revisions")
+def list_revisions(entry_id: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    """Earlier versions of an entry, newest first."""
+    entry = _own_entry(db, user_id, entry_id)
+    revisions = []
+    for revision in newest_first(db, entry).all():
+        text = plain_text(revision.content)
+        revisions.append({
+            "id": revision.id,
+            "version": revision.version,
+            "reason": revision.reason,
+            "created_at": revision.created_at.isoformat(),
+            "words": len(_re.findall(r"[a-zA-Z]{2,}", text)),  # counted as in the history list
+            "preview": text[:160].strip(),
+        })
+    return {"revisions": revisions}
+
+@router.post("/api/entries/{entry_id}/revisions/{revision_id}/restore")
+def restore_revision(entry_id: str, revision_id: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    """Make an earlier version the current text. The text it replaces becomes a revision itself."""
+    entry = _own_entry(db, user_id, entry_id, lock=True)
+    revision = db.query(models.EntryRevision).filter(
+        models.EntryRevision.id == revision_id, models.EntryRevision.entry_id == entry.id
+    ).first()
+    if not revision:
+        raise HTTPException(status_code=404, detail="Version not found")
+    if entry.content != revision.content:
+        snapshot_if_needed(db, entry, revision.content, force_reason="restore", restoring=revision)
+        replace_content(entry, revision.content)
+    restored = {"success": True, "id": entry.id, "version": entry.version, "content": entry.content}  # as in upsert_entry
+    db.commit()
+    return restored
 
 @router.delete("/api/entries/{id}")
 def soft_delete_entry(id: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
@@ -323,13 +368,13 @@ def soft_delete_entry(id: str, user_id: str = Depends(verify_session), db: Sessi
     return {"success": True}
 
 @router.get("/api/entries/bright-spot")
-def get_bright_spot(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+def get_bright_spot(date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     """A randomly chosen past high-mood entry — surfaced on heavy days as a
     savoring exercise ('a good day worth revisiting')."""
     from sqlalchemy import func as sa_func
     import re as _re
 
-    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    today = days.resolve_day(date)
     for threshold in (8, 7):
         row = (
             db.query(models.JournalEntry, models.FeedbackReport)
@@ -337,7 +382,7 @@ def get_bright_spot(user_id: str = Depends(verify_session), db: Session = Depend
             .filter(
                 models.JournalEntry.user_id == user_id,
                 models.JournalEntry.is_deleted == False,
-                models.JournalEntry.date < today_start,
+                models.JournalEntry.entry_day < today,
                 models.FeedbackReport.mood_score >= threshold,
             )
             .order_by(sa_func.random())
@@ -348,8 +393,8 @@ def get_bright_spot(user_id: str = Depends(verify_session), db: Session = Depend
             text = _re.sub(r"<[^>]*>?", "", entry.content or "")
             return {
                 "found": True,
-                "date": entry.date.strftime("%Y-%m-%d"),
-                "displayDate": entry.date.strftime("%B %d, %Y"),
+                "date": entry.entry_day,
+                "displayDate": days.day_anchor(entry.entry_day).strftime("%B %d, %Y"),
                 "moodScore": fb.mood_score,
                 "snippet": text[:220].strip(),
             }
@@ -390,20 +435,18 @@ def get_streak(
 ):
     """Consecutive days with an entry, in the viewer's local days, and whether today has one yet."""
     from datetime import timedelta as _timedelta
-    offset = _timedelta(minutes=tz_offset)
-    today = (datetime.utcnow() + offset).date()
-    days = {
-        (d + offset).date()
-        for (d,) in db.query(models.JournalEntry.date).filter(
+    today = (datetime.utcnow() + _timedelta(minutes=tz_offset)).date()
+    written_days = {
+        day
+        for (day,) in db.query(models.JournalEntry.entry_day).filter(
             models.JournalEntry.user_id == user_id,
             models.JournalEntry.is_deleted == False,
         ).all()
-        if d
     }
-    wrote_today = today in days
+    wrote_today = today.isoformat() in written_days
     streak = 0
     cursor = today if wrote_today else today - _timedelta(days=1)
-    while cursor in days:
+    while cursor.isoformat() in written_days:
         streak += 1
         cursor -= _timedelta(days=1)
     return {"streak": streak, "wroteToday": wrote_today}

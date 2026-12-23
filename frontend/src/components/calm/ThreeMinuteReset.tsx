@@ -2,6 +2,7 @@
 import * as React from "react"
 import { createPortal } from "react-dom"
 import { X, Wind, Check, PenLine, ChevronRight, Timer, Volume2, VolumeX, WifiOff } from "lucide-react"
+import { localDay } from "@/lib/day"
 
 /**
  * ThreeMinuteReset - a full-screen, timed antidote to overthinking.
@@ -515,7 +516,7 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
     startedAtRef.current = Date.now()
     setPlanPending(true)
 
-    fetch("/api/calm/sessions", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ source }) })
+    fetch("/api/calm/sessions", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ source, date: localDay() }) })
       .then(res => (res.ok ? res.json() : Promise.reject(new Error(`Server error ${res.status}`))))
       .then(data => {
         if (cancelled || !data?.session) return

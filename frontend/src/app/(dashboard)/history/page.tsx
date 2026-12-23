@@ -8,6 +8,9 @@ import { getMoodTier, getSentimentStyle } from "@/lib/mood"
 import dynamic from "next/dynamic"
 import useSWR from "swr"
 import { fetcher } from "@/lib/fetcher"
+import { localDay } from "@/lib/day"
+import { EntryRevisions } from "@/components/diary/EntryRevisions"
+import { entrySummary } from "@/lib/revisions"
 
 const ReadOnlyEditor = dynamic(
   () => import("@/components/diary/ReadOnlyEditor").then((mod) => mod.ReadOnlyEditor),
@@ -133,6 +136,14 @@ export default function HistoryPage() {
     }
   }
 
+  const showRestored = (id: string, content: string) => {
+    const restored = (e: EntryData) => (e.id === id ? { ...e, content, ...entrySummary(content) } : e)
+    setEntries(prev => prev.map(restored))
+    setSelectedEntry(prev => prev && restored(prev))
+    // A search hit's snippet was cut from the replaced text; without it the card shows the new preview.
+    setSearchResults(prev => prev && prev.map(hit => (hit.id === id ? { ...hit, snippet: "" } : hit)))
+  }
+
   // Build lookup: date string -> entry
   const entryMap = React.useMemo(() => {
     const map = new Map<string, EntryData>()
@@ -168,7 +179,7 @@ export default function HistoryPage() {
     const entry = entryMap.get(date)
     if (!entry) {
       // Empty past day → open the editor in backfill mode for that date
-      const todayStr = new Date().toISOString().slice(0, 10)
+      const todayStr = localDay()
       if (date < todayStr) router.push(`/?date=${date}`)
       else if (date === todayStr) router.push('/')
       return
@@ -406,6 +417,7 @@ export default function HistoryPage() {
           entry={selectedEntry} 
           onClose={() => setSelectedEntry(null)} 
           preferences={preferences}
+          onRestored={(content) => showRestored(selectedEntry.id, content)}
         />
       )}
 
@@ -438,7 +450,7 @@ function MonthCalendar({ year, month, entryMap, onDayClick, onPrev, onNext }: {
 }) {
   const firstDay = new Date(year, month, 1).getDay()
   const daysInMonth = new Date(year, month + 1, 0).getDate()
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localDay()
   const monthLabel = new Date(year, month).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
 
   const cells: (number | null)[] = []
@@ -480,7 +492,7 @@ function MonthCalendar({ year, month, entryMap, onDayClick, onPrev, onNext }: {
           let bgStyle = "bg-black/[0.03] dark:bg-white/[0.03]"
           let textColor = "text-gray-400"
           let ring = "border border-transparent"
-          let hoverScale = "hover:scale-[1.03]"
+          const hoverScale = "hover:scale-[1.03]"
 
           if (entry && fb) {
             const tier = getMoodTier(fb.moodScore)
@@ -766,10 +778,11 @@ function GlassCard({ children }: { children: React.ReactNode }) {
 // ============================
 // FULL ENTRY MODAL
 // ============================
-function FullEntryModal({ entry, onClose, preferences }: { 
+function FullEntryModal({ entry, onClose, preferences, onRestored }: { 
   entry: EntryData; 
   onClose: () => void; 
   preferences: any;
+  onRestored: (content: string) => void;
 }) {
   const dateLabel = new Date(entry.date + 'T00:00:00').toLocaleDateString('en-US', {
     weekday: 'long', month: 'long', day: 'numeric', year: 'numeric'
@@ -812,8 +825,9 @@ function FullEntryModal({ entry, onClose, preferences }: {
 
       {/* Editor Content - Matches JournalEditor structure */}
       <div className="flex-1 overflow-y-auto custom-scrollbar">
-        <div className="max-w-5xl mx-auto h-full pb-32">
+        <div className="max-w-5xl mx-auto pb-32">
           <ReadOnlyEditor content={entry.content} typography={preferences?.typography} />
+          <EntryRevisions entryId={entry.id} onRestored={onRestored} />
         </div>
       </div>
       

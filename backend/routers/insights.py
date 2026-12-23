@@ -2,9 +2,10 @@ from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func
 from sqlalchemy.orm.attributes import flag_modified
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pydantic import BaseModel, Field
 from database import get_db
+import days
 import models
 from .auth import verify_session
 import openai
@@ -21,9 +22,7 @@ router = APIRouter()
 def _get_date_range(range_str: str):
     """Compute start date based on the range filter."""
     now = datetime.utcnow()
-    if range_str == "day":
-        return now.replace(hour=0, minute=0, second=0, microsecond=0)
-    elif range_str == "week":
+    if range_str == "week":
         return now - timedelta(days=7)
     elif range_str == "month":
         return now - timedelta(days=30)
@@ -35,10 +34,7 @@ def _get_date_range(range_str: str):
 def _get_previous_range(range_str: str):
     """Compute start/end date for the PREVIOUS period (for trend comparison)."""
     now = datetime.utcnow()
-    if range_str == "day":
-        start = (now - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-        end = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    elif range_str == "week":
+    if range_str == "week":
         start = now - timedelta(days=14)
         end = now - timedelta(days=7)
     elif range_str == "month":
@@ -51,6 +47,23 @@ def _get_previous_range(range_str: str):
         return None, None
     return start, end
 
+
+def _current_period(range_str: str, local_today: date) -> list:
+    """Conditions selecting the entries of the chosen range. A day is the viewer's own; longer ranges go by timestamp."""
+    if range_str == "day":
+        return [models.JournalEntry.entry_day == local_today.isoformat()]
+    return [models.JournalEntry.date >= _get_date_range(range_str)]
+
+
+def _previous_period(range_str: str, local_today: date) -> list:
+    """Conditions selecting the period before the chosen range; empty when there is none."""
+    if range_str == "day":
+        return [models.JournalEntry.entry_day == (local_today - timedelta(days=1)).isoformat()]
+    start, end = _get_previous_range(range_str)
+    if not start:
+        return []
+    return [models.JournalEntry.date >= start, models.JournalEntry.date < end]
+
 @router.get("/api/insights")
 def get_insights(
     range: str = Query(default="week", pattern="^(day|week|month|year|all)$"),
@@ -58,7 +71,6 @@ def get_insights(
     user_id: str = Depends(verify_session),
     db: Session = Depends(get_db)
 ):
-    start_date = _get_date_range(range)
     offset = timedelta(minutes=tz_offset)
     local_today = (datetime.utcnow() + offset).date()
     
@@ -80,10 +92,10 @@ def get_insights(
         .options(joinedload(models.JournalEntry.feedback))
         .filter(
             models.JournalEntry.user_id == user_id,
-            models.JournalEntry.date >= start_date,
+            *_current_period(range, local_today),
             models.JournalEntry.is_deleted == False
         )
-        .order_by(models.JournalEntry.date.asc())
+        .order_by(models.JournalEntry.entry_day.asc(), models.JournalEntry.date.asc())
         .all()
     )
     
@@ -130,14 +142,14 @@ def get_insights(
         
         if fb.repetitive_wording and fb.repetitive_wording.get("words"):
             writing_style_highlights.append({
-                "date": entry.date.strftime("%Y-%m-%d"),
+                "date": entry.entry_day,
                 "words": fb.repetitive_wording["words"],
                 "feedback": fb.repetitive_wording.get("feedback", ""),
                 "self_focus_feedback": fb.self_focus_feedback
             })
         
         timeline.append({
-            "date": entry.date.strftime("%Y-%m-%d"),
+            "date": entry.entry_day,
             "moodScore": fb.mood_score,
             "grammarScore": fb.grammar_score,
             "sentiment": fb.sentiment,
@@ -158,8 +170,8 @@ def get_insights(
     ).all()
     if all_user_entries:
         check_date = local_today
-        entry_dates = set((e.date + offset).date() for e in all_user_entries)
-        while check_date in entry_dates:
+        entry_dates = {e.entry_day for e in all_user_entries}
+        while check_date.isoformat() in entry_dates:
             streak += 1
             check_date -= timedelta(days=1)
     
@@ -171,14 +183,14 @@ def get_insights(
     
     # --- Mood trend vs. previous period ---
     mood_trend = None
-    prev_start, prev_end = _get_previous_range(range)
-    if prev_start and prev_end and analyzed_count > 0:
+    previous_period = _previous_period(range, local_today)
+    if previous_period and analyzed_count > 0:
         prev_entries = (
             db.query(models.JournalEntry)
             .filter(
                 models.JournalEntry.user_id == user_id,
-                models.JournalEntry.date >= prev_start,
-                models.JournalEntry.date < prev_end
+                *previous_period,
+                models.JournalEntry.is_deleted == False
             )
             .all()
         )
@@ -242,14 +254,13 @@ def get_insights(
     # --- Wellbeing profile: six capacities on one 0-100 scale, this period vs. the previous one ---
     current_feedbacks = [e.feedback for e in entries if e.feedback]
     previous_feedbacks = []
-    if prev_start and prev_end:
+    if previous_period:
         previous_feedbacks = [
             pe.feedback for pe in (
                 db.query(models.JournalEntry)
                 .filter(
                     models.JournalEntry.user_id == user_id,
-                    models.JournalEntry.date >= prev_start,
-                    models.JournalEntry.date < prev_end,
+                    *previous_period,
                     models.JournalEntry.is_deleted == False,
                 )
                 .all()
@@ -275,7 +286,7 @@ def get_insights(
     # --- Patterns: 28-day heatmap, weekday rhythm and overthinking trend, in the viewer's local days ---
     by_local_day: dict = {}
     for e in all_user_entries:
-        d = (e.date + offset).date()
+        d = date.fromisoformat(e.entry_day)
         info = by_local_day.setdefault(d, {"mood": None, "battery": None, "rumination": None})
         fb = e.feedback
         if fb:
@@ -401,7 +412,7 @@ def get_insights(
             "totalResolved": total_resolved,
         },
         "targets": {
-            "daily_words": { "current": sum(e["wordCount"] for e in timeline if e["date"] == datetime.utcnow().strftime("%Y-%m-%d")), "target": targets["daily_words"] },
+            "daily_words": { "current": sum(e["wordCount"] for e in timeline if e["date"] == local_today.isoformat()), "target": targets["daily_words"] },
             "target_mood": { "current": round(total_mood / analyzed_count, 1) if analyzed_count else 0, "target": targets["target_mood"] },
             "weekly_vocab": { "current": len(set(all_new_words)), "target": targets["weekly_vocab"] },
             "consistency_streak": { "current": streak, "target": targets["consistency_streak"] },
@@ -444,7 +455,7 @@ def get_weekly_review(
             models.JournalEntry.date >= week_start,
             models.JournalEntry.is_deleted == False,
         )
-        .order_by(models.JournalEntry.date.asc())
+        .order_by(models.JournalEntry.entry_day.asc(), models.JournalEntry.date.asc())
         .all()
     )
 
@@ -463,7 +474,7 @@ def get_weekly_review(
     digest_lines = []
     for entry in entries:
         fb = entry.feedback
-        day = entry.date.strftime("%A %b %d")
+        day = days.day_anchor(entry.entry_day).strftime("%A %b %d")
         mood = f"mood {fb.mood_score}/10, {fb.sentiment}" if fb and fb.mood_score else "not analyzed"
         topics = ", ".join(sorted(fb.topics, key=fb.topics.get, reverse=True)[:3]) if fb and fb.topics else ""
         text = re.sub(r"<[^>]*>?", "", entry.content or "")[:400]
@@ -484,10 +495,14 @@ def get_weekly_review(
             max_tokens=1500,
         )
     except LLMUnavailable as e:
-        raise HTTPException(status_code=503, detail=f"The AI model is not available right now ({e}).")
+        print(f"Weekly review unavailable: {e}", flush=True)
+        raise HTTPException(status_code=503, detail="The AI model is not available right now. Try again in a moment.")
     review = result.parsed.model_dump()
     review["model"] = result.provenance
 
+    # The model call can take minutes: reread so that changes made meanwhile are kept.
+    db.refresh(user, with_for_update=True)
+    prefs = dict(user.preferences or {})
     prefs["weekly_review_cache"] = {"key": cache_key, "data": review}
     user.preferences = prefs
     flag_modified(user, "preferences")

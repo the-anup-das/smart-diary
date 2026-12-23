@@ -1,7 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Response
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
+from day_entries import entry_for_day, next_version, replace_content
 import models
+import days
+from preferences_store import apply_preference_patch, merge_client_preferences
+from revisions import KEEP_ALWAYS, is_blank, keep_imported_text
 from .auth import verify_session
 from pydantic import BaseModel
 from typing import Dict, Any, Optional, List
@@ -24,10 +29,17 @@ class FeedbackImport(BaseModel):
     stimulationData: Optional[Any] = None
     cognitionData: Optional[Any] = None
 
+class EarlierVersionImport(BaseModel):
+    content: str
+    created_at: Optional[Any] = None  # a value that is not a date does not stop the import
+
 class EntryImport(BaseModel):
     id: str
     date: Optional[str] = None
+    entryDay: Optional[Any] = None  # the writer's local day; without a usable one, the date decides
     content: str
+    isDeleted: Optional[bool] = None
+    earlierVersions: Optional[List[EarlierVersionImport]] = None
     feedback: Optional[FeedbackImport] = None
 
 class OpenLoopImport(BaseModel):
@@ -112,7 +124,7 @@ def get_me(user_id: str = Depends(verify_session), db: Session = Depends(get_db)
 
 @router.put("/api/users/me")
 def update_me(data: UserUpdate, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
@@ -125,11 +137,29 @@ def update_me(data: UserUpdate, user_id: str = Depends(verify_session), db: Sess
                 raise HTTPException(status_code=400, detail="Email already in use")
         user.email = data.email
     if data.preferences is not None:
-        user.preferences = data.preferences
+        user.preferences = merge_client_preferences(user.preferences or {}, data.preferences)
+        flag_modified(user, "preferences")
     
     db.commit()
     db.refresh(user)
     return {"success": True}
+
+class PreferencesPatch(BaseModel):
+    set: Optional[Dict[str, Any]] = None
+    unset: Optional[List[str]] = None
+
+@router.patch("/api/users/me/preferences")
+def patch_preferences(data: PreferencesPatch, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    try:
+        user.preferences = apply_preference_patch(user.preferences or {}, data.set or {}, data.unset or [])
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    flag_modified(user, "preferences")
+    db.commit()
+    return {"success": True, "preferences": user.preferences}
 
 @router.delete("/api/users/me")
 def delete_me(response: Response, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
@@ -161,14 +191,28 @@ def export_data(user_id: str = Depends(verify_session), db: Session = Depends(ge
         "mindLogs": [],
     }
     
+    # Text that may exist nowhere else, by entry, newest first. Ordinary earlier versions are not exported.
+    earlier_versions: Dict[str, list] = {}
+    for r in db.query(models.EntryRevision).join(models.JournalEntry, models.JournalEntry.id == models.EntryRevision.entry_id).filter(
+        models.JournalEntry.user_id == user_id, models.EntryRevision.reason.in_(KEEP_ALWAYS)
+    ).order_by(models.EntryRevision.created_at.desc(), models.EntryRevision.version.desc()).all():
+        earlier_versions.setdefault(r.entry_id, []).append({
+            "content": r.content, "reason": r.reason, "created_at": r.created_at.isoformat(),
+        })
+
     for entry in entries:
         fb = entry.feedback
         entry_data = {
             "id": entry.id,
             "date": entry.date.isoformat() if entry.date else None,
+            "entryDay": entry.entry_day,
             "content": entry.content,
             "feedback": None
         }
+        if entry.is_deleted:
+            entry_data["isDeleted"] = True
+        if entry.id in earlier_versions:
+            entry_data["earlierVersions"] = earlier_versions[entry.id]
         if fb:
             entry_data["feedback"] = {
                 "moodScore": fb.mood_score,
@@ -238,32 +282,61 @@ def export_data(user_id: str = Depends(verify_session), db: Session = Depends(ge
 def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     # Map old IDs to new objects to maintain relations
     entry_id_map = {}
+    entries_imported = 0
+    earlier_versions_imported = 0
     
-    from datetime import datetime
+    from datetime import datetime, timezone
+
+    def _parse(ts):
+        try:
+            return datetime.fromisoformat(ts) if ts else None
+        except Exception:
+            return None
 
     for entry_data in payload.entries:
-        # Check if entry already exists (by content and date roughly, or skip for now)
-        # For simplicity, we just create new ones.
-        
         try:
-            entry_date = datetime.fromisoformat(entry_data.date) if entry_data.date else datetime.utcnow()
-        except Exception:
-            entry_date = datetime.utcnow()
-            
-        new_entry = models.JournalEntry(
-            user_id=user_id,
-            content=entry_data.content,
-            date=entry_date
-        )
-        db.add(new_entry)
-        db.flush() # Get the new ID
+            own_day = days.day_anchor(entry_data.entryDay)
+        except (TypeError, ValueError):
+            own_day = None
+        entry_date = _parse(entry_data.date) or own_day or datetime.utcnow()
+        entry_day = (own_day or entry_date).strftime("%Y-%m-%d")
+        # A day holds one live entry. If it has one, the imported text is kept as an earlier version of it,
+        # or takes its place when it is blank.
+        # An entry that was deleted when it was exported stays deleted and has no say in who holds the day.
+        entry = None if entry_data.isDeleted else entry_for_day(db, user_id, entry_day, lock=True)
+        if entry and is_blank(entry.content) and not is_blank(entry_data.content):
+            replace_content(entry, entry_data.content)
+            stored = True
+        elif entry:
+            stored = keep_imported_text(db, entry, entry_data.content)
+            earlier_versions_imported += stored
+        else:
+            entry = models.JournalEntry(
+                user_id=user_id,
+                content=entry_data.content,
+                date=entry_date,
+                entry_day=entry_day,
+                version=next_version(db, user_id, entry_day),
+                is_deleted=bool(entry_data.isDeleted),
+                deleted_at=datetime.utcnow() if entry_data.isDeleted else None,
+            )
+            db.add(entry)
+            stored = True
+        db.flush() # Get the new ID, and let later rows for this day find what this one added
         
-        entry_id_map[entry_data.id] = new_entry.id
+        entry_id_map[entry_data.id] = entry.id
+        entries_imported += stored
+        for earlier in (entry_data.earlierVersions or []):
+            created_at = _parse(earlier.created_at)
+            if created_at and created_at.tzinfo:
+                created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)  # stored as UTC without an offset
+            earlier_versions_imported += keep_imported_text(db, entry, earlier.content, created_at)
         
-        if entry_data.feedback:
+        has_feedback = db.query(models.FeedbackReport.id).filter(models.FeedbackReport.journal_entry_id == entry.id).first()
+        if entry_data.feedback and not has_feedback:
             fb = entry_data.feedback
             new_fb = models.FeedbackReport(
-                journal_entry_id=new_entry.id,
+                journal_entry_id=entry.id,
                 mood_score=fb.moodScore,
                 sentiment=fb.sentiment,
                 topics=fb.topics,
@@ -293,12 +366,6 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
             detected_at=detected_at
         )
         db.add(new_loop)
-
-    def _parse(ts):
-        try:
-            return datetime.fromisoformat(ts) if ts else None
-        except Exception:
-            return None
 
     for s in (payload.calmSessions or []):
         db.add(models.CalmSession(
@@ -370,7 +437,8 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
     db.commit()
     return {
         "success": True,
-        "entries_imported": len(payload.entries),
+        "entries_imported": entries_imported,
+        "earlier_versions_imported": earlier_versions_imported,
         "loops_imported": len(payload.openLoops),
         "calm_sessions_imported": len(payload.calmSessions or []),
         "focus_plans_imported": len(payload.focusPlans or []),
@@ -380,6 +448,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
 
 class MoodCheckin(BaseModel):
     mood: int  # 1-10, how the user feels *before* writing
+    date: Optional[str] = None  # the writer's local day
 
 @router.post("/api/users/checkin")
 def mood_checkin(payload: MoodCheckin, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
@@ -387,14 +456,14 @@ def mood_checkin(payload: MoodCheckin, user_id: str = Depends(verify_session), d
     mood score to show whether journaling actually lifts the writer."""
     if not 1 <= payload.mood <= 10:
         raise HTTPException(status_code=422, detail="mood must be between 1 and 10")
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    day = days.resolve_day(payload.date)
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    from datetime import datetime
     prefs = dict(user.preferences or {})
     moods = dict(prefs.get("arrival_moods", {}))
-    moods[datetime.utcnow().strftime("%Y-%m-%d")] = payload.mood
+    moods[day] = payload.mood
     # Keep only the most recent 30 days
     prefs["arrival_moods"] = dict(sorted(moods.items())[-30:])
     user.preferences = prefs

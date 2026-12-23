@@ -1,6 +1,7 @@
 "use client"
 import * as React from "react"
 import { PenSquare, BatteryCharging, MessageCircle, GitMerge, ChevronRight, ChevronLeft } from "lucide-react"
+import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 const SLIDES = [
   {
@@ -44,11 +45,7 @@ export function Onboarding() {
 
   const finish = React.useCallback(() => {
     setVisible(false)
-    fetch("/api/users/me", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preferences: { ...prefsRef.current, onboarded: true } }),
-    }).catch(() => {})
+    void patchPreferences(diffPreferences(prefsRef.current, { ...prefsRef.current, onboarded: true }))
   }, [])
 
   if (!visible) return null

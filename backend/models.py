@@ -1,11 +1,32 @@
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Text, JSON, Boolean, Index
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Text, JSON, Boolean, Index, text
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import relationship
+from sqlalchemy.sql.functions import FunctionElement
 from datetime import datetime
 import uuid
 from database import Base
+import days
 
 def generate_uuid():
     return str(uuid.uuid4())
+
+def _entry_day_default(context):
+    """The UTC date of the row's timestamp, for code that does not set the day itself."""
+    stamp = context.get_current_parameters().get("date")
+    return stamp.strftime("%Y-%m-%d") if stamp else days.utc_today()
+
+class utc_day(FunctionElement):
+    """The current UTC date as YYYY-MM-DD, worked out by the database."""
+    type = String()
+    inherit_cache = True
+
+@compiles(utc_day, "postgresql")
+def _utc_day_postgresql(element, compiler, **kw):
+    return "to_char(timezone('utc', now()), 'YYYY-MM-DD')"
+
+@compiles(utc_day, "sqlite")
+def _utc_day_sqlite(element, compiler, **kw):
+    return "strftime('%Y-%m-%d', 'now')"
 
 class User(Base):
     __tablename__ = "users"
@@ -23,6 +44,10 @@ class JournalEntry(Base):
     user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     content = Column(Text, nullable=False)
     date = Column(DateTime, default=datetime.utcnow, index=True)
+    # The database defaults are for the previous version of the app, which can run on this schema but
+    # does not know these two columns.
+    entry_day = Column(String(10), nullable=False, index=True, default=_entry_day_default, server_default=utc_day())  # the writer's local day
+    version = Column(Integer, nullable=False, default=1, server_default=text("1"))  # goes up with each change to the content
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     is_deleted = Column(Boolean, default=False, index=True)
@@ -30,10 +55,22 @@ class JournalEntry(Base):
     
     __table_args__ = (
         Index('ix_journal_entries_user_is_deleted_date', 'user_id', 'is_deleted', 'date'),
+        Index('uq_journal_entries_user_day_live', 'user_id', 'entry_day', unique=True,
+              postgresql_where=text("is_deleted = false"), sqlite_where=text("is_deleted = 0")),
     )
     
     user = relationship("User", back_populates="entries")
     feedback = relationship("FeedbackReport", back_populates="entry", uselist=False, cascade="all, delete-orphan")
+
+class EntryRevision(Base):
+    """Text an entry held before, or text that arrived for a day that already had an entry (see revisions.py)."""
+    __tablename__ = "entry_revisions"
+    id = Column(String, primary_key=True, default=generate_uuid)
+    entry_id = Column(String, ForeignKey("journal_entries.id", ondelete="CASCADE"), nullable=False, index=True)
+    content = Column(Text, nullable=False)
+    version = Column(Integer, nullable=False)  # the entry's version when it held this text; 0 if it never did
+    reason = Column(String, nullable=False)    # autosave | shrink | conflict | restore | merge | import
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 class FeedbackReport(Base):
     __tablename__ = "feedback_reports"

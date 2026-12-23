@@ -11,6 +11,8 @@
 *.p12
 *.pfx
 secrets/
+# Database backups: they hold a whole diary
+*.dump
 
 # ============================================================
 # Python

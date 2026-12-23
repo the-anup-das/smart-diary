@@ -11,6 +11,11 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   backend:
     build:
@@ -29,6 +34,8 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
       - CHAT_MODEL=${CHAT_MODEL:-gpt-4o-mini}
+      - ALLOW_STALE_SCHEMA=${ALLOW_STALE_SCHEMA:-false}
+      - DIARY_TIMEZONE=${DIARY_TIMEZONE:-}
       # Local AI: server-wide defaults. Each person can override them in Settings (Cloud or Local,
       # server URL, model, cloud fallback). The llm-server profiles below match these defaults.
       - USE_LOCAL_LLM=${USE_LOCAL_LLM:-false}
@@ -44,9 +51,12 @@ services:
       - STT_API_KEY=not-needed
       - STT_MODEL=${STT_MODEL:-Systran/faster-whisper-base.en}
     depends_on:
-      - db
-      - qdrant
-      - stt-server
+      db:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      stt-server:
+        condition: service_started
 
   # Local model, CPU: llama.cpp's OpenAI-compatible server on the fine-tuned GGUF.
   #   docker compose --profile local-ai up -d

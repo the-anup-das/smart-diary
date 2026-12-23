@@ -10,9 +10,16 @@ import { EchoesWidget } from "./EchoesWidget"
 import { MorningIntentions } from "./MorningIntentions"
 import { OnThisDay } from "./OnThisDay"
 import { DecisionNudge } from "./DecisionNudge"
-import { CheckCircle2, Trash, WifiOff, Maximize2, Minimize2 } from "lucide-react"
+import { CheckCircle2, Trash, Maximize2, Minimize2 } from "lucide-react"
 import { DeleteConfirmationModal } from "./DeleteConfirmationModal"
+import { SaveStatus } from "./SaveStatus"
+import { showText } from "./showText"
+import Link from "next/link"
 import { useNetworkStatus } from "@/lib/useNetworkStatus"
+import { localDay, shouldOpenNewDay } from "@/lib/day"
+import type { SaverEvent, SaveState } from "@/lib/entrySaver"
+import { loadEntry } from "@/lib/loadEntry"
+import { savers, type OpenDay, type OtherDays } from "@/lib/savers"
 import { VoiceRecorder } from "./VoiceRecorder"
 import { TemplatePicker, TEMPLATES } from "./TemplatePicker"
 import { MoodCheckin } from "@/components/wellbeing/MoodCheckin"
@@ -24,6 +31,7 @@ import { TaskList, TaskItem } from '@tiptap/extension-list'
 import { WordCompletion } from './extensions/WordCompletion'
 import { loadVocabulary, type CompletionIndex } from '@/lib/wordCompletion'
 import { WritingGoalChip } from './WritingGoalChip'
+import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 // Inside a list, Tab must ALWAYS stay in the editor: indent when possible,
 // otherwise do nothing. Without this, an impossible indent (e.g. the first
@@ -53,43 +61,38 @@ const REFLECTING_MESSAGES = [
   "Writing your reflection…",
 ]
 
-// Offline drafts are queued per day: { "2026-07-21": "<p>…</p>", … }
-const DRAFTS_KEY = 'offline_drafts'
-const LEGACY_DRAFT_KEY = 'offline_draft'
-
-function readDraftQueue(): Record<string, string> {
-  try {
-    const legacy = localStorage.getItem(LEGACY_DRAFT_KEY)
-    const queue = JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}')
-    if (legacy) {
-      queue[new Date().toISOString().slice(0, 10)] = legacy
-      localStorage.removeItem(LEGACY_DRAFT_KEY)
-      localStorage.setItem(DRAFTS_KEY, JSON.stringify(queue))
-    }
-    return queue
-  } catch {
-    return {}
-  }
+const NOTICES = {
+  conflict: "This day was also edited on another device. Both versions are on the page, the other one first.",
+  restored: "Unsaved text from this device was restored.",
+  outdated: "This page is newer than the server. Reload it. What you write is kept on this device.",
+  loadFailed: "Could not load this day from the server. Anything you write is kept on this device.",
 }
 
-function writeDraftQueue(queue: Record<string, string>) {
-  if (Object.keys(queue).length === 0) localStorage.removeItem(DRAFTS_KEY)
-  else localStorage.setItem(DRAFTS_KEY, JSON.stringify(queue))
-}
+type Notice = keyof typeof NOTICES
+const withoutServerNotice = (notice: Notice | null) => (notice === "loadFailed" || notice === "outdated" ? null : notice)
 
-export function JournalEditor({ initialContent = "", initialId = null, entryDate = null }: { initialContent?: string, initialId?: string | null, entryDate?: string | null }) {
+export function JournalEditor({ entryDate = null }: { entryDate?: string | null }) {
   const isOnline = useNetworkStatus()
-  const isBackdate = !!entryDate
-  const dayKey = entryDate || new Date().toISOString().slice(0, 10)
-  const [isSaving, setIsSaving] = React.useState(false)
+  // Fixed while the page is open, so an entry written past midnight stays on the day it was started.
+  // A day that has not come yet opens today.
+  const [openedDate] = React.useState(() => (entryDate && entryDate <= localDay() ? entryDate : null))
+  const [day] = React.useState(() => openedDate ?? localDay())
+  const [isBackdate] = React.useState(() => day !== localDay())
+  const [loading, setLoading] = React.useState(true)
+  const [saveState, setSaveState] = React.useState<SaveState | null>(null)
+  const [notice, setNotice] = React.useState<Notice | null>(null)
+  const [otherDays, setOtherDays] = React.useState<OtherDays>({ count: 0, unstored: false })
+  const openDayRef = React.useRef<OpenDay | null>(null)
+  const textKeptRef = React.useRef(true)
+  // Set when another version was added to the page, for a delete that must not remove it unseen.
+  const mergedRef = React.useRef(false)
+  const lastTypedRef = React.useRef<number | null>(null)
   const [isProcessing, setIsProcessing] = React.useState(false)
   const [processStage, setProcessStage] = React.useState<string>("")
   const [feedbackData, setFeedbackData] = React.useState<any>(null)
   const [aiError, setAiError] = React.useState<string | null>(null)
-  const [lastSaved, setLastSaved] = React.useState<Date | null>(null)
-  const [currentEntryId, setCurrentEntryId] = React.useState<string | null>(initialId)
-  const [showIntentions, setShowIntentions] = React.useState(initialContent.length < 15 && !entryDate)
-  const [pendingDrafts, setPendingDrafts] = React.useState(0)
+  const [currentEntryId, setCurrentEntryId] = React.useState<string | null>(null)
+  const [showIntentions, setShowIntentions] = React.useState(false)
   const [prefsLoaded, setPrefsLoaded] = React.useState(false)
   const [arrivalMood, setArrivalMood] = React.useState<number | null>(null)
   const [preferences, setPreferences] = React.useState<any>({})
@@ -99,10 +102,9 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
   const [sttEnabled, setSttEnabled] = React.useState(false)
   const [sttModel, setSttModel] = React.useState<string>("")
   // Live overthinking nudge: a cheap phrase heuristic on the text being written (see LoopNudge).
-  const [loopScore, setLoopScore] = React.useState(() => detectLoopScore(initialContent.replace(/<[^>]*>/g, " ")))
+  const [loopScore, setLoopScore] = React.useState(0)
   const [nudgeResetOpen, setNudgeResetOpen] = React.useState(false)
   const [resetDoneToday, setResetDoneToday] = React.useState(false)
-  const timeoutRef = React.useRef<NodeJS.Timeout | null>(null)
   // Writing experience: readable width, typewriter scrolling and Tab word completion (see AppearanceSettings).
   const preferencesRef = React.useRef<any>({})
   const completionIndexRef = React.useRef<CompletionIndex | null>(null)
@@ -122,7 +124,7 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
       .then(data => {
         if (!data.detail && data.preferences) {
           setPreferences(data.preferences)
-          const today = new Date().toISOString().slice(0, 10)
+          const today = localDay()
           setArrivalMood(data.preferences.arrival_moods?.[today] ?? null)
         }
         setPrefsLoaded(true)
@@ -167,18 +169,14 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
   const programDay = expressiveDaysDone.length < 4 ? expressiveDaysDone.length + 1 : null
 
   const markProgramDay = React.useCallback(() => {
-    const today = new Date().toISOString().slice(0, 10)
+    const today = localDay()
     if (expressiveDaysDone.includes(today)) return
     const newPrefs = {
       ...preferences,
       expressive: { days_done: [...expressiveDaysDone, today] },
     }
     setPreferences(newPrefs)
-    fetch("/api/users/me", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preferences: newPrefs }),
-    }).catch(() => {})
+    void patchPreferences(diffPreferences(preferences, newPrefs))
   }, [preferences, expressiveDaysDone])
 
   // Check if STT is configured and kick off a background model warm-up
@@ -195,40 +193,10 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
       .catch(() => {})
   }, [])
 
-  // Sync the whole offline queue (any number of days) when we come back online
-  React.useEffect(() => {
-    const queue = readDraftQueue()
-    setPendingDrafts(Object.keys(queue).length)
-    if (!isOnline || Object.keys(queue).length === 0) return
-
-    let cancelled = false
-    ;(async () => {
-      setIsSaving(true)
-      const remaining = { ...queue }
-      for (const [date, content] of Object.entries(queue)) {
-        try {
-          const res = await fetch('/api/entries', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ content, date }),
-          })
-          if (!res.ok) continue // keep in queue, retried on next online event
-          const resData = await res.json()
-          delete remaining[date]
-          if (date === dayKey && resData.id) setCurrentEntryId(resData.id)
-        } catch {
-          // network flaked again — keep the draft
-        }
-      }
-      if (!cancelled) {
-        writeDraftQueue(remaining)
-        setPendingDrafts(Object.keys(remaining).length)
-        setLastSaved(new Date())
-        setIsSaving(false)
-      }
-    })()
-    return () => { cancelled = true }
-  }, [isOnline, dayKey]);
+  const refreshCounts = React.useCallback((text: string) => {
+    setLoopScore(detectLoopScore(text))
+    setLiveWords(text.trim().split(/\s+/).filter(w => w.length > 0).length)
+  }, [])
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -249,7 +217,8 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
         emptyEditorClass: 'cursor-text before:content-[attr(data-placeholder)] before:absolute before:text-gray-600 before:opacity-50 before:pointer-events-none',
       }),
     ],
-    content: initialContent,
+    content: "",
+    editable: !loading,
     editorProps: {
       attributes: {
         class: 'prose dark:prose-invert prose-lg md:prose-xl max-w-none focus:outline-none min-h-[400px]',
@@ -258,55 +227,106 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
       scrollMargin: 200,
     },
     onUpdate: ({ editor }) => {
+      const saver = openDayRef.current?.saver()
+      if (!saver) return
+      lastTypedRef.current = Date.now()
       // Clear transient AI engine errors when the user resumes typing
       if (aiError) setAiError(null);
-      const liveText = editor.getText()
-      setLoopScore(detectLoopScore(liveText))
-      setLiveWords(liveText.trim().split(/\s+/).filter(w => w.length > 0).length)
+      refreshCounts(editor.getText())
       typewriterScroll(editor)
       setStuck(false)
       if (idleRef.current) clearTimeout(idleRef.current)
       idleRef.current = setTimeout(() => setStuck(true), 30000)
 
-      // Trigger debounce save
-      if (timeoutRef.current) clearTimeout(timeoutRef.current)
-      
-      setIsSaving(true)
-      timeoutRef.current = setTimeout(async () => {
-        completionIndexRef.current?.learn(editor.getText())
-        try {
-          const htmlContent = editor.getHTML()
-
-          if (!navigator.onLine) {
-            const queue = readDraftQueue()
-            queue[dayKey] = htmlContent
-            writeDraftQueue(queue)
-            setPendingDrafts(Object.keys(queue).length)
-            setLastSaved(new Date());
-            setIsSaving(false);
-            return;
-          }
-
-          const res = await fetch('/api/entries', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(entryDate ? { content: htmlContent, date: entryDate } : { content: htmlContent })
-          });
-          if (res.ok) {
-            const resData = await res.json();
-            setCurrentEntryId(resData.id);
-            setIsSaving(false);
-            setLastSaved(new Date());
-          } else {
-            setIsSaving(false);
-          }
-        } catch (err) {
-          console.error('Save failed:', err);
-          setIsSaving(false);
-        }
-      }, 1500) 
+      setSaveState({ status: "saving" })
+      saver.changed()
     }
   })
+
+  // A recording or a reflection must not be cut off by moving to a new day.
+  const busyRef = React.useRef(false)
+  React.useEffect(() => { busyRef.current = isVoiceRecording || isProcessing }, [isVoiceRecording, isProcessing])
+
+  // The day's saver outlives this page: it takes over the last text when the page closes.
+  React.useEffect(() => {
+    if (!editor) return
+
+    const onEvent = (event: SaverEvent) => {
+      if (event.status === "opened") {
+        setCurrentEntryId(event.id)
+        setShowIntentions(editor.getHTML().length < 15 && !isBackdate)
+        setNotice(event.merged ? "conflict" : !event.loaded ? "loadFailed" : event.restored ? "restored" : null)
+        setSaveState(null)
+        editor.setEditable(true, false)
+        setLoading(false)
+        return
+      }
+      if (event.status === "conflict") {
+        mergedRef.current = true
+        if (event.kind === "both") setNotice("conflict")
+        return
+      }
+      if (event.status === "replaced") {
+        window.location.assign("/")
+        return
+      }
+      if (event.status === "outdated") {
+        setNotice("outdated")
+        return
+      }
+      if ("stored" in event) {
+        textKeptRef.current = event.stored
+        // They say that the text is kept on this device.
+        if (!event.stored) setNotice(withoutServerNotice)
+      }
+      if (event.status === "saving") completionIndexRef.current?.learn(editor.getText())
+      if (event.status === "saved") {
+        setCurrentEntryId(event.id)
+        setNotice(withoutServerNotice)
+        // Text typed during the save has its own save coming.
+        if (openDayRef.current?.saver()?.isDirty()) return
+      }
+      setSaveState(event)
+    }
+
+    const openDay = savers.open(day, {
+      getContent: () => editor.getHTML(),
+      showText: (html) => {
+        showText(editor, html)
+        refreshCounts(editor.getText())
+      },
+      onEvent,
+      onOtherDays: setOtherDays,
+    })
+    openDayRef.current = openDay
+    return () => {
+      openDayRef.current = null
+      openDay.close()
+    }
+  }, [editor, day, isBackdate, refreshCounts])
+
+  // A page left open overnight opens the new day when the writer comes back to it.
+  React.useEffect(() => {
+    const followDay = async () => {
+      const saver = openDayRef.current?.saver()
+      const due = (unsaved: boolean) => shouldOpenNewDay({
+        entryDate: openedDate, day, lastTypedAt: lastTypedRef.current, unsaved, busy: busyRef.current, now: Date.now(),
+      })
+      if (!saver || !due(false)) return
+      if (saver.isDirty()) await saver.flush()
+      // A full load would also drop text of other days that exists only in this window.
+      const mayGo = () => due(saver.isDirty() || savers.hasUnstored())
+      if (!mayGo()) return
+      // Without a server the new page could not open, so this one stays.
+      const today = await loadEntry(localDay())
+      if (today.status === "loaded" && mayGo()) window.location.assign("/")
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void followDay()
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange)
+  }, [day, openedDate])
 
   const insertTemplateByKey = React.useCallback((key: string) => {
     const template = TEMPLATES.find(t => t.key === key)
@@ -316,33 +336,18 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
   }, [editor])
 
   async function handleSaveAndReflect() {
-    if (!editor) return;
-    
-    if (!isOnline) {
-      setAiError("You are currently offline. AI reflection requires a network connection. Your draft is securely saved locally.");
-      return;
-    }
-    
+    const saver = openDayRef.current?.saver();
+    if (!saver) return;
+
     setIsProcessing(true);
     setFeedbackData(null);
     setAiError(null);
 
     // Step 1: Force-save the current draft immediately (bypass debounce)
     setProcessStage("Saving entry...");
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    try {
-      const htmlContent = editor.getHTML();
-      const saveRes = await fetch('/api/entries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(entryDate ? { content: htmlContent, date: entryDate } : { content: htmlContent })
-      });
-      if (saveRes.ok) {
-        setLastSaved(new Date());
-        setIsSaving(false);
-      }
-    } catch (err) {
-      setAiError("Failed to save entry before analysis.");
+    const saved = await saver.flush();
+    if (saved.status !== "saved") {
+      setAiError(`Could not save, so nothing was analysed. ${textKeptRef.current ? "Your text is kept on this device." : "Keep this page open."}`);
       setIsProcessing(false);
       setProcessStage("");
       return;
@@ -351,7 +356,11 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
     // Step 2: Trigger AI analysis
     setProcessStage("Reflecting with AI...");
     try {
-      const res = await fetch('/api/analyze', { method: 'POST' });
+      const res = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: day }),
+      });
       const rawText = await res.text();
       
       if (!res.ok) {
@@ -389,22 +398,27 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
 
   async function confirmDelete() {
     if (!currentEntryId) return;
+    // A save that is still running would bring the entry back.
+    const saver = openDayRef.current?.saver();
+    mergedRef.current = false;
+    if (saver?.isDirty()) await saver.flush();
+    if (mergedRef.current) {
+      // The writer has not seen the text that would be deleted with it.
+      setShowDeleteModal(false);
+      return;
+    }
     const res = await fetch(`/api/entries/${currentEntryId}`, { method: 'DELETE' });
     if (res.ok) {
-      editor?.commands.setContent("");
+      editor?.commands.setContent("", { emitUpdate: false });
+      refreshCounts("");
+      saver?.deleted();
       setCurrentEntryId(null);
       setFeedbackData(null);
-      setLastSaved(null);
+      setSaveState(null);
+      setNotice(null);
       setShowDeleteModal(false);
     }
   }
-
-  // Cleanup timeout on unmount
-  React.useEffect(() => {
-    return () => {
-      if (timeoutRef.current) clearTimeout(timeoutRef.current)
-    }
-  }, [])
 
   // Escape exits focus mode
   React.useEffect(() => {
@@ -454,9 +468,6 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
     processTypeQueue()
   }, [editor, processTypeQueue])
 
-  React.useEffect(() => {
-    if (editor) setLiveWords(editor.getText().trim().split(/\s+/).filter(w => w.length > 0).length)
-  }, [editor])
   const wordCount = liveWords
   const writingStarted = wordCount >= 20 || !!feedbackData
   const readableWidth = preferences?.readable_width !== false
@@ -471,14 +482,14 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
       <div className={`flex flex-wrap gap-x-6 gap-y-3 justify-between items-center px-2 lg:px-6 relative z-30 ${zenMode ? "mb-6 max-w-3xl mx-auto w-full" : "mb-10"}`}>
         <div className="flex items-center gap-3 flex-shrink-0">
           <h1 className="text-2xl sm:text-3xl font-serif font-bold tracking-tight text-gray-900 dark:text-gray-100 whitespace-nowrap">
-            {(entryDate ? new Date(entryDate + 'T00:00:00') : new Date()).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
+            {new Date(day + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
           </h1>
           {isBackdate && (
             <span className="flex items-center gap-2 flex-shrink-0">
               <span className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 text-[10px] font-bold uppercase tracking-wider">
                 Backfill
               </span>
-              <a href="/" className="text-xs font-medium text-primary hover:underline whitespace-nowrap">→ Today</a>
+              <Link href="/" className="text-xs font-medium text-primary hover:underline whitespace-nowrap">→ Today</Link>
             </span>
           )}
         </div>
@@ -495,7 +506,7 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
           )}
           <TemplatePicker
             onInsert={(html) => {
-              if (!editor) return
+              if (!editor || loading) return
               editor.commands.insertContentAt(editor.state.doc.content.size, html)
               editor.commands.focus('end')
               setShowIntentions(false)
@@ -517,7 +528,7 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
             <VoiceRecorder
               onTranscript={handleTranscript}
               onRecordingChange={setIsVoiceRecording}
-              disabled={!isOnline}
+              disabled={!isOnline || loading}
               modelName={sttModel}
             />
           )}
@@ -526,27 +537,19 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
           ) : (
             <span className="text-sm text-gray-400 font-mono tracking-wide">{wordCount} words</span>
           )}
-          {pendingDrafts > 0 && isOnline === false && (
+          {otherDays.count > 0 && (
             <span className="text-xs font-semibold text-orange-500 bg-orange-500/10 border border-orange-500/20 px-3 py-1 rounded-full whitespace-nowrap">
-              {pendingDrafts} draft{pendingDrafts > 1 ? 's' : ''} queued
+              {otherDays.count} draft{otherDays.count > 1 ? 's' : ''} queued
             </span>
           )}
-          <div className="flex items-center space-x-2 text-sm text-gray-500 font-medium bg-black/5 dark:bg-white/5 px-4 py-1.5 rounded-full border border-black/10 dark:border-white/10">
-            {isSaving ? (
-              <>
-                <span className="w-2 h-2 rounded-full bg-success animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]"></span>
-                <span>Saving...</span>
-              </>
-            ) : lastSaved ? (
-              !isOnline ? (
-                <span className="flex items-center text-orange-500 gap-1.5 font-semibold"><WifiOff className="w-3.5 h-3.5" /> Saved locally</span>
-              ) : (
-                <span>Saved {lastSaved.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
-              )
-            ) : (
-              <span>Draft</span>
-            )}
-          </div>
+          <SaveStatus
+            state={otherDays.unstored ? { status: "failed", stored: false } : saveState}
+            onRetry={() => {
+              const saver = openDayRef.current?.saver()
+              if (saver?.isDirty()) void saver.flush()
+              void savers.retry()
+            }}
+          />
         </div>
       </div>
       
@@ -630,11 +633,25 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
          </button>
       </div>}
 
+      {notice && (
+        <div role="status" className="mb-6 mx-2 lg:mx-6 p-4 pr-20 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 rounded-xl flex items-start justify-between fade-in shadow-sm">
+          <span className="text-amber-700 dark:text-amber-400 text-sm font-medium">{NOTICES[notice]}</span>
+          <button
+            onClick={() => setNotice(null)}
+            className="ml-4 text-amber-600/70 hover:text-amber-700 dark:hover:text-amber-300 transition-colors cursor-pointer text-lg leading-none"
+            title="Dismiss"
+            aria-label="Dismiss"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+
       {aiError && (
         <div className="mb-6 mx-2 lg:mx-6 p-4 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-xl flex items-start justify-between fade-in shadow-sm">
           <div className="flex items-center text-red-600 dark:text-red-400 text-sm font-medium">
             <span className="mr-2">⚠️</span>
-            <span>AI Engine Trace: {aiError}</span>
+            <span>{aiError}</span>
           </div>
           <button 
             onClick={() => setAiError(null)} 
@@ -660,7 +677,7 @@ export function JournalEditor({ initialContent = "", initialId = null, entryDate
         <DeleteConfirmationModal
           entry={{ 
             id: currentEntryId || "", 
-            date: new Date().toISOString().split('T')[0] 
+            date: day
           }}
           onCancel={() => setShowDeleteModal(false)}
           onConfirm={confirmDelete}
