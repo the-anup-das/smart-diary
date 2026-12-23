@@ -15,12 +15,28 @@ import models
 import server_settings
 from database import get_db
 from egress import egress_report, is_private_host
+from llm_router import provider_summary
 from routers import ai_config, voice
 from routers.auth import verify_session
 
 STT = "http://stt-server:8000/v1"
 EMBEDDER = "http://embed-server:8081/v1"
 LOCAL = {"ai_mode": "local", "local_llm_fallback": False}
+
+
+@pytest.mark.parametrize("address, key, available", [
+    ("", "sk-1", True), ("", "", False), ("https://openrouter.ai/api/v1", "", True),
+    ("http://box:808O/v1", "sk-1", False), ("not a url", "sk-1", False), ("http://spa ced/v1", "sk-1", False),
+])
+def test_the_page_and_the_list_agree_on_whether_there_is_a_cloud_model(monkeypatch, address, key, available):
+    monkeypatch.setenv("OPENAI_BASE_URL", address)
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://nas:8080/v1")
+    listed = [flow["id"] for flow in egress_report({"ai_mode": "cloud"}, None)["flows"]]
+    fallback = provider_summary({"ai_mode": "local", "local_llm_fallback": True})
+    assert provider_summary({"ai_mode": "cloud"})["cloud_available"] is available is ("reflection" in listed)
+    assert fallback["fallback_to_cloud"] is available
+    assert ("fallback" in [flow["id"] for flow in egress_report({"ai_mode": "local", "local_llm_fallback": True}, None)["flows"]]) is available
 
 
 @pytest.fixture(autouse=True)

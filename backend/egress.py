@@ -49,7 +49,7 @@ def egress_report(preferences: dict, stt_base_url: str | None) -> dict:
         flows.append(_flow("reflection", _REFLECTION, route.host))
     elif route.provider == "local":  # the page takes a missing line to mean that there is no cloud model
         flows.append({"id": "reflection", "label": _REFLECTION, "host": UNREADABLE, "leaves": False, "note": None})
-    if route.fallback_to_cloud and not refusal(cloud):
+    if route.fallback_to_cloud:
         flows.append(_flow("fallback", _REFLECTION, cloud.host, "Only when your own model fails."))
     if not memory_service.not_sent(preferences):
         flows.append(_flow("memory_facts", "Building long-term memory", route.host))

@@ -120,7 +120,8 @@ def cloud_route() -> RouteConfig:
 
 
 def cloud_available() -> bool:
-    return _has_what_it_needs(cloud_route())
+    """Whether anything would be sent to the cloud. The list of hosts in Settings goes by the same."""
+    return refusal(cloud_route()) is None
 
 
 def _has_what_it_needs(route: RouteConfig) -> bool:
