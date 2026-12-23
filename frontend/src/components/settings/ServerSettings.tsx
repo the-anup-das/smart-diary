@@ -20,6 +20,7 @@ import {
   ENVIRONMENT_HAS_EMBEDDER,
   fieldText,
   hasChange,
+  keyAfterReload,
   keyField,
   keyToSend,
   loadServerSettings,
@@ -42,7 +43,8 @@ const linkClass = "text-xs font-medium text-primary hover:underline cursor-point
 const noteClass = "text-xs text-gray-500"
 
 type Save = (change: Change) => Promise<{ view: ServerView | null; error: string | null }>
-type CardProps = { view: ServerView; save: Save; saving: boolean }
+/** `blocked` while nothing may be sent, `reloads` counts how often the settings were loaded again. */
+type CardProps = { view: ServerView; save: Save; blocked: boolean; reloads: number; loadAgain: (() => void) | null }
 
 /** The owner's screen: which providers this server uses, what they cost, and who may join. */
 export function ServerSettings() {
@@ -50,6 +52,9 @@ export function ServerSettings() {
   const [loading, setLoading] = React.useState(true)
   // One save at a time, so that an older answer never replaces a newer one.
   const [saving, setSaving] = React.useState(false)
+  // After a save that may or may not have taken effect, until the settings were loaded again.
+  const [outdated, setOutdated] = React.useState(false)
+  const [reloads, setReloads] = React.useState(0)
 
   React.useEffect(() => {
     loadServerSettings().then((loaded) => {
@@ -58,18 +63,32 @@ export function ServerSettings() {
     })
   }, [])
 
+  const reload = async () => {
+    const loaded = await loadServerSettings()
+    if (loaded) {
+      setView(loaded)
+      setReloads((n) => n + 1)
+    }
+    setOutdated(!loaded)
+  }
   const save: Save = async (change) => {
     setSaving(true)
     const answer = await saveServerSettings(change)
     if (answer.view) setView(answer.view)
+    else if (answer.unsure) await reload()
     setSaving(false)
     return answer
+  }
+  const loadAgain = async () => {
+    setSaving(true)
+    await reload()
+    setSaving(false)
   }
 
   if (loading) return <div className="text-gray-500 animate-pulse p-4">Loading server settings...</div>
   if (!view) return <div className="text-gray-500 p-4">The server settings could not be loaded.</div>
 
-  const card = { view, save, saving }
+  const card = { view, save, blocked: saving || outdated, reloads, loadAgain: outdated && !saving ? loadAgain : null }
   return (
     <div className="space-y-6">
       <CloudCard {...card} />
@@ -82,7 +101,7 @@ export function ServerSettings() {
 }
 
 /** The unsaved state of one card and what its Save button sends. */
-function useCard({ view, save }: CardProps, keys: readonly SettingKey[], secret?: SecretName) {
+function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: readonly SettingKey[], secret?: SecretName) {
   const [edits, setEdits] = React.useState<Edits>({})
   const [key, setKeyEdit] = React.useState<KeyEdit>(NO_KEY_EDIT)
   const [message, setMessage] = React.useState<{ ok: boolean; text: string } | null>(null)
@@ -90,6 +109,13 @@ function useCard({ view, save }: CardProps, keys: readonly SettingKey[], secret?
   const [result, setResult] = React.useState<TestResult | null>(null)
   // Raised by every edit: the answer to a test of older values is dropped.
   const versionRef = React.useRef(0)
+
+  const [seenReloads, setSeenReloads] = React.useState(reloads)
+  if (seenReloads !== reloads) {
+    setSeenReloads(reloads)
+    setResult(null)
+    if (secret) setKeyEdit(keyAfterReload(view, secret, edits, key))
+  }
 
   const touched = () => {
     versionRef.current += 1
@@ -141,7 +167,7 @@ function useCard({ view, save }: CardProps, keys: readonly SettingKey[], secret?
     }
   }
 
-  return { view, edits, edit, replaceEdits, key, editKey, change, submit, message, testing, result, test }
+  return { view, edits, edit, replaceEdits, key, editKey, change, submit, message, testing, result, test, blocked, loadAgain }
 }
 type CardState = ReturnType<typeof useCard>
 
@@ -152,7 +178,7 @@ function CloudCard(props: CardProps) {
       <ProviderFields card={card} presets={CLOUD_PRESETS} presetLabel="Provider" address="cloud_base_url" secret="cloud_api_key" />
       <TextField card={card} name="cloud_model" label="Model name" />
       <TestRow card={card} target="cloud" />
-      <SaveRow card={card} saving={props.saving} />
+      <SaveRow card={card} />
     </SettingsCard>
   )
 }
@@ -168,13 +194,13 @@ function LocalCard(props: CardProps) {
         <SwitchField card={card} name="local_fallback" label="Fall back to the cloud model when the local one fails" />
       </div>
       <TestRow card={card} target="local" />
-      <SaveRow card={card} saving={props.saving} />
+      <SaveRow card={card} />
     </SettingsCard>
   )
 }
 
 function MemoryCard(props: CardProps) {
-  const { view, saving } = props
+  const { view } = props
   const card = useCard(props, ["embedding_base_url", "embedding_model", "embedding_dims"], "embedding_api_key")
   const [choseOwn, setChoseOwn] = React.useState(false)
   const { own, incomplete, environmentWins } = memoryChoice(view, card.edits, choseOwn)
@@ -218,7 +244,7 @@ function MemoryCard(props: CardProps) {
         <TextField card={card} name="embedding_model" label="Model name" />
         <TextField card={card} name="embedding_dims" label="Vector size" inputMode="numeric" />
         <TestRow card={card} target="embedding" disabled={incomplete} />
-        <SaveRow card={card} saving={saving} onSave={submit} disabled={incomplete} />
+        <SaveRow card={card} onSave={submit} disabled={incomplete} />
       </SettingsCard>
       <p className={`${noteClass} px-2`}>Changing this starts a new, empty memory. Each person can rebuild theirs under Data &amp; Security.</p>
     </div>
@@ -233,7 +259,7 @@ function PricesCard(props: CardProps) {
         <TextField card={card} name="price_in_per_m" label="Input price per million tokens, in US dollars" inputMode="decimal" />
         <TextField card={card} name="price_out_per_m" label="Output price per million tokens, in US dollars" inputMode="decimal" />
       </div>
-      <SaveRow card={card} saving={props.saving} />
+      <SaveRow card={card} />
     </SettingsCard>
   )
 }
@@ -243,7 +269,7 @@ function AccountsCard(props: CardProps) {
   return (
     <SettingsCard title="Accounts">
       <SwitchField card={card} name="allow_registration" label="Allow new people to sign up" />
-      <SaveRow card={card} saving={props.saving} />
+      <SaveRow card={card} />
     </SettingsCard>
   )
 }
@@ -360,7 +386,7 @@ function TestRow({ card, target, disabled }: { card: CardState; target: Target; 
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-3 flex-wrap">
-        <Button type="button" variant="secondary" size="sm" onClick={() => card.test(target)} disabled={disabled || card.testing || !testable}>
+        <Button type="button" variant="secondary" size="sm" onClick={() => card.test(target)} disabled={disabled || card.blocked || card.testing || !testable}>
           {card.testing ? "Testing…" : "Test"}
         </Button>
         {!testable && <p className={noteClass}>Save first, then test.</p>}
@@ -371,11 +397,12 @@ function TestRow({ card, target, disabled }: { card: CardState; target: Target; 
   )
 }
 
-function SaveRow({ card, saving, onSave, disabled }: { card: CardState; saving: boolean; onSave?: () => void; disabled?: boolean }) {
+function SaveRow({ card, onSave, disabled }: { card: CardState; onSave?: () => void; disabled?: boolean }) {
   return (
     <div className="pt-4 border-t border-black/5 dark:border-white/5 flex justify-end items-center gap-4">
       {card.message && <span role="status" className={`min-w-0 break-words text-sm fade-in ${card.message.ok ? "text-success" : "text-danger"}`}>{card.message.text}</span>}
-      <Button type="button" size="sm" onClick={() => (onSave ? onSave() : card.submit())} disabled={disabled || saving || !hasChange(card.change)} className="px-6">
+      {card.loadAgain && <button type="button" className={linkClass} onClick={card.loadAgain}>Load the settings again</button>}
+      <Button type="button" size="sm" onClick={() => (onSave ? onSave() : card.submit())} disabled={disabled || card.blocked || !hasChange(card.change)} className="px-6">
         Save
       </Button>
     </div>
