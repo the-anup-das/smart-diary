@@ -9,6 +9,8 @@ import dynamic from "next/dynamic"
 import useSWR from "swr"
 import { fetcher } from "@/lib/fetcher"
 import { localDay } from "@/lib/day"
+import { EntryRevisions } from "@/components/diary/EntryRevisions"
+import { entrySummary } from "@/lib/revisions"
 
 const ReadOnlyEditor = dynamic(
   () => import("@/components/diary/ReadOnlyEditor").then((mod) => mod.ReadOnlyEditor),
@@ -132,6 +134,12 @@ export default function HistoryPage() {
       setSkip(nextSkip)
       fetchHistory(nextSkip, true)
     }
+  }
+
+  const showRestored = (id: string, content: string) => {
+    const restored = (e: EntryData) => (e.id === id ? { ...e, content, ...entrySummary(content) } : e)
+    setEntries(prev => prev.map(restored))
+    setSelectedEntry(prev => prev && restored(prev))
   }
 
   // Build lookup: date string -> entry
@@ -407,6 +415,7 @@ export default function HistoryPage() {
           entry={selectedEntry} 
           onClose={() => setSelectedEntry(null)} 
           preferences={preferences}
+          onRestored={(content) => showRestored(selectedEntry.id, content)}
         />
       )}
 
@@ -767,10 +776,11 @@ function GlassCard({ children }: { children: React.ReactNode }) {
 // ============================
 // FULL ENTRY MODAL
 // ============================
-function FullEntryModal({ entry, onClose, preferences }: { 
+function FullEntryModal({ entry, onClose, preferences, onRestored }: { 
   entry: EntryData; 
   onClose: () => void; 
   preferences: any;
+  onRestored: (content: string) => void;
 }) {
   const dateLabel = new Date(entry.date + 'T00:00:00').toLocaleDateString('en-US', {
     weekday: 'long', month: 'long', day: 'numeric', year: 'numeric'
@@ -813,8 +823,9 @@ function FullEntryModal({ entry, onClose, preferences }: {
 
       {/* Editor Content - Matches JournalEditor structure */}
       <div className="flex-1 overflow-y-auto custom-scrollbar">
-        <div className="max-w-5xl mx-auto h-full pb-32">
+        <div className="max-w-5xl mx-auto pb-32">
           <ReadOnlyEditor content={entry.content} typography={preferences?.typography} />
+          <EntryRevisions entryId={entry.id} onRestored={onRestored} />
         </div>
       </div>
       
