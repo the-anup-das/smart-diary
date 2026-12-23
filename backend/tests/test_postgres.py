@@ -138,11 +138,12 @@ TEXTS = {
     "deleted": "<p>thrown away</p>",
     "other-writer": "<p>someone else's day</p>",
 }
+TEXTS["copy"] = TEXTS["evening"]
 
 
 @pytest.fixture()
 def old_database(new_database):
-    """A database at revision 0009 in which user-1 has four live entries for one day."""
+    """A database at revision 0009 in which user-1 has five live entries for one day, two of them the same."""
     engine = new_database()
     load(engine, "schema_0009.sql")
     with engine.begin() as c:
@@ -158,6 +159,7 @@ def old_database(new_database):
         add_entry(c, "unknown", TEXTS["unknown"], is_deleted=None, updated_at=at(22))
         add_entry(c, "deleted", TEXTS["deleted"], is_deleted=True, updated_at=at(23), deleted_at=at(23))
         add_entry(c, "other-writer", TEXTS["other-writer"], user_id="user-2")
+        add_entry(c, "copy", TEXTS["copy"], updated_at=at(20))
         c.execute(sa.insert(models.FeedbackReport.__table__).values(
             id="report", journal_entry_id="morning", mood_score=8, topics=["चाय"], created_at=at(9)))
     return engine

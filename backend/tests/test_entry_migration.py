@@ -3,7 +3,7 @@ import logging.config
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 import sqlalchemy as sa
@@ -173,6 +173,41 @@ def test_dedupe_tie_keeps_the_longest_text_then_the_highest_id(empty_conn):
     add_day_entry(empty_conn, "b", "same length")
     assert dedupe_live_entries(empty_conn) == 2
     assert rows(empty_conn, "select id from journal_entries where is_deleted = 0") == [("b",)]
+
+
+def test_dedupe_keeps_the_fuller_text_of_entries_saved_together(empty_conn):
+    """An import stamps every row as it goes, so which one came last says nothing: here it is a deleted draft."""
+    imported = datetime(2026, 12, 21, 10, 0, 0)
+    add_day_entry(empty_conn, "real", "the entry as it was finished", updated_at=imported, created_at=imported)
+    add_day_entry(empty_conn, "draft", "a draft", updated_at=imported + timedelta(seconds=2),
+                  created_at=imported + timedelta(seconds=2))
+    assert dedupe_live_entries(empty_conn) == 1
+    assert rows(empty_conn, "select id from journal_entries where is_deleted = 0") == [("real",)]
+    assert rows(empty_conn, "select entry_id, content from entry_revisions") == [("real", "a draft")]
+
+
+@pytest.mark.parametrize("seconds, kept", [(60, "longer"), (61, "newest")])
+def test_dedupe_counts_a_minute_as_together(empty_conn, seconds, kept):
+    add_day_entry(empty_conn, "longer", "the longer text", updated_at=EVENING - timedelta(seconds=seconds))
+    add_day_entry(empty_conn, "newest", "short", updated_at=EVENING)
+    dedupe_live_entries(empty_conn)
+    assert rows(empty_conn, "select id from journal_entries where is_deleted = 0") == [(kept,)]
+
+
+def test_dedupe_measures_together_from_the_newest_entry_only(empty_conn):
+    # Each is within a minute of the next, but the longest is not within a minute of the newest.
+    add_day_entry(empty_conn, "first", "the longest text of all", updated_at=EVENING - timedelta(seconds=100))
+    add_day_entry(empty_conn, "second", "a longer text", updated_at=EVENING - timedelta(seconds=50))
+    add_day_entry(empty_conn, "third", "short", updated_at=EVENING)
+    dedupe_live_entries(empty_conn)
+    assert rows(empty_conn, "select id from journal_entries where is_deleted = 0") == [("second",)]
+
+
+def test_dedupe_does_not_store_a_text_the_kept_entry_already_has(conn):
+    add_day_entry(conn, "copy", "new text", updated_at=MORNING)
+    assert dedupe_live_entries(conn) == 2
+    assert rows(conn, "select id from journal_entries where is_deleted = 0") == [("new",)]
+    assert rows(conn, "select content from entry_revisions") == [("old text",)]
 
 
 def test_dedupe_leaves_single_entries_and_deleted_rows_alone(empty_conn):
