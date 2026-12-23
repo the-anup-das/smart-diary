@@ -1,7 +1,9 @@
 """Server settings: the environment file, overlaid by what the owner saved, and which host each key may reach."""
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -533,3 +535,40 @@ def test_a_key_for_the_embedders_own_server_does_not_follow_it_to_the_cloud(save
     assert server_settings.current().embedder_endpoint() == (None, "sk-cloud")
     view = server_settings.public_view()
     assert view["secrets"]["embedding_api_key"] is False and view["other_host"] == ["embedding_api_key"]
+
+
+# ── The keys from the example files ─────────────────────────────────────────
+
+EXAMPLES = ["sk-proj-...", "sk-proj-your-key-here"]
+KEY_VARIABLES = {"cloud_api_key": "OPENAI_API_KEY", "local_api_key": "LOCAL_LLM_API_KEY", "embedding_api_key": "EMBEDDING_API_KEY"}
+
+
+@pytest.mark.parametrize("example", [*EXAMPLES, f"  {EXAMPLES[0]} "])
+@pytest.mark.parametrize("secret", KEY_VARIABLES)
+def test_an_example_key_counts_as_not_set(monkeypatch, capsys, secret, example):
+    monkeypatch.setenv(KEY_VARIABLES[secret], example)
+    for _ in range(2):
+        view = server_settings.public_view()
+        assert getattr(server_settings.current(), secret) is None and server_settings.key_for(secret, None) is None
+        assert view["sources"][secret] == "none" and view["secrets"][secret] is False and secret not in view["environment"]
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and KEY_VARIABLES[secret] in out and "example" in out  # said once
+
+
+def test_an_example_key_does_not_go_with_the_environments_embedder(monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", EXAMPLES[0])
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://embed:8081/v1")
+    assert server_settings.current().embedding_api_key is None
+
+
+@pytest.mark.parametrize("key", ["sk-proj-abc...", "sk-proj-....", "sk-proj-", "my-sk-proj-...", "SK-PROJ-..."])
+def test_only_exactly_these_texts_are_examples(monkeypatch, capsys, key):
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    assert server_settings.current().cloud_api_key == key and capsys.readouterr().out == ""
+
+
+def test_the_example_files_hold_no_other_key():
+    root = Path(__file__).resolve().parents[2]
+    for name in (".env.example", "deployment/omv/notebook.env.example"):
+        keys = re.findall(r"^(?:OPENAI|LOCAL_LLM|EMBEDDING)_API_KEY=(.*)$", (root / name).read_text(encoding="utf-8"), re.MULTILINE)
+        assert keys and all(key.strip().strip('"') in ("", *EXAMPLES) for key in keys), name

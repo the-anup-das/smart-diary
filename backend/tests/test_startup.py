@@ -294,6 +294,18 @@ def test_the_log_says_what_to_do_when_nobody_chose_a_local_server(db_session, ca
     assert all(name in out for name in missing) and not any(name in out for name in chosen) and "desk" not in out
 
 
+def test_the_example_key_is_ignored_and_said_once(db_session, capsys, monkeypatch):
+    """A fresh install that never changed the example: nothing is sent, and the owner's old server does not get the example."""
+    for name in ("OPENAI_API_KEY", "LOCAL_LLM_API_KEY"):
+        monkeypatch.setenv(name, "sk-proj-your-key-here")
+    add_user(db_session, "a", role="owner", **OLD_CHOICE)
+    run_startup(db_session)
+    out = capsys.readouterr().out
+    assert [out.count(f"{name} in the environment file is still the example") for name in ("OPENAI_API_KEY", "LOCAL_LLM_API_KEY")] == [1, 1]
+    assert db_session.query(models.ServerSecret).count() == 0 and server_settings.current().local_base_url == BOX
+    assert egress_report({"ai_mode": "cloud"}, None) == {"all_local": True, "flows": []}
+
+
 @pytest.mark.parametrize("environment, uses_the_cloud", [
     ({"OPENAI_API_KEY": "sk-1"}, True),
     ({"OPENAI_BASE_URL": "https://openrouter.ai/api/v1"}, True),

@@ -1,6 +1,4 @@
 """What runs once when the app starts, after the database has its tables."""
-import os
-
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -89,7 +87,7 @@ def _what_to_adopt(db: Session, preferences) -> tuple[dict, dict]:
     address, model = own_local_address(preferences), own_local_model(preferences)
     if address:
         adopted["local_base_url"] = address
-        key = os.getenv("LOCAL_LLM_API_KEY", "").strip()
+        key = server_settings.environment_key("local_api_key")
         if key and not server_settings.key_for("local_api_key", address) and not db.get(models.ServerSecret, "local_api_key"):
             secrets["local_api_key"] = key
     if model and sources["local_model"] != "saved":

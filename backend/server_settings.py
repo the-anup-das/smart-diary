@@ -65,6 +65,7 @@ _SECRET_VARIABLES = {
     "local_api_key": "LOCAL_LLM_API_KEY",
     "embedding_api_key": "EMBEDDING_API_KEY",
 }
+_EXAMPLE_KEYS = ("sk-proj-...", "sk-proj-your-key-here")  # from .env.example and deployment/omv/notebook.env.example
 
 
 @dataclass(frozen=True)
@@ -172,7 +173,7 @@ def public_view() -> dict:
         } | key_sources,
         # What removing a saved value goes back to, also while that value covers it.
         "environment": [key for key in PUBLIC_KEYS if key in environment]
-                       + [name for name in SECRET_NAMES if _variable(_SECRET_VARIABLES[name])],
+                       + [name for name in SECRET_NAMES if environment_key(name)],
     }
 
 
@@ -207,6 +208,18 @@ def _read_settings(db: Session) -> dict:
 
 def _variable(name: str) -> str:
     return (os.getenv(name) or "").strip()
+
+
+def environment_key(name: str) -> str:
+    """The environment file's key, or an empty text. A key left as it is in the example files is none, which is said once."""
+    variable = _SECRET_VARIABLES[name]
+    key = _variable(variable)
+    if key not in _EXAMPLE_KEYS:
+        return key
+    if variable not in _reported:
+        _reported.add(variable)
+        print(f"[settings] {variable} in the environment file is still the example, so it counts as not set.")
+    return ""
 
 
 def _number(name: str, kind: type, is_usable):
@@ -282,7 +295,7 @@ def _own_key(name: str, in_force: dict, environment: dict, saved: _Saved) -> tup
     secret = saved.secrets.get(name)
     if secret and secret.value and secret.host == host:
         return secret.value, "saved"
-    variable = _variable(_SECRET_VARIABLES[name])
+    variable = environment_key(name)
     if variable and _host_for(name, _DEFAULTS | environment) == host:
         return variable, "environment"
     return None, "none"
@@ -297,7 +310,7 @@ def _keys_in_use(in_force: dict, environment: dict, saved: _Saved) -> dict[str, 
         if host == _host_for("cloud_api_key", in_force):
             cloud_key = keys["cloud_api_key"][0]
         if not cloud_key and environment.get("embedding_base_url") and host == address_host(environment["embedding_base_url"]):
-            cloud_key = _variable("OPENAI_API_KEY")  # the environment file pairs its embedder with its cloud key
+            cloud_key = environment_key("cloud_api_key")  # the environment file pairs its embedder with its cloud key
         if cloud_key:
             keys["embedding_api_key"] = cloud_key, "cloud"
     return keys
