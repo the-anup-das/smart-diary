@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { clearOfflineCache, OFFLINE_CACHE } from "./offlineCache"
+import { clearOfflineCache, dropFreshCopies, OFFLINE_CACHE } from "./offlineCache"
 
 type UrlPattern = (args: { url: URL; request: { method: string } }) => boolean
 
@@ -61,5 +61,64 @@ describe("clearOfflineCache", () => {
     await clearOfflineCache()
     vi.stubGlobal("caches", { delete: () => Promise.reject(new Error("SecurityError")) })
     await clearOfflineCache()
+  })
+})
+
+describe("dropFreshCopies", () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const page = "http://app.test/api/entries/history?skip=0"
+  const copy = "http://app.test/api/ai/egress?fresh=1-1"
+
+  /** The browser's stores as an old service worker fills them. `listed` is null where its database does not exist. */
+  function stores(cached: string[], listed: string[] | null, hasTable = true) {
+    const s = { cached: [...cached], listed: listed && [...listed], created: false }
+    vi.stubGlobal("caches", {
+      has: async () => true,
+      open: async () => ({ keys: async () => s.cached.map((url) => ({ url })), delete: async ({ url }: { url: string }) => void (s.cached = s.cached.filter((u) => u !== url)) }),
+    })
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        const request: Record<string, unknown> = {}
+        queueMicrotask(() => {
+          if (s.listed === null) {
+            s.created = true
+            request.transaction = { abort: () => (s.created = false) }
+            ;(request.onupgradeneeded as () => void)()
+            ;(request.onerror as () => void)()
+            return
+          }
+          const transaction: Record<string, unknown> = { objectStore: () => ({ delete: (id: string) => void (s.listed = s.listed!.filter((u) => `api-cache|${u}` !== id)) }) }
+          request.result = { objectStoreNames: { contains: () => hasTable }, transaction: () => (queueMicrotask(() => (transaction.oncomplete as () => void)()), transaction), close: () => {} }
+          ;(request.onsuccess as () => void)()
+        })
+        return request
+      },
+    })
+    return s
+  }
+
+  it("takes the copies out of the cache and out of the worker's list, and leaves the pages", async () => {
+    const s = stores([page, copy], [page, copy])
+    await dropFreshCopies()
+    expect([s.cached, s.listed]).toEqual([[page], [page]])
+  })
+
+  it("never creates the worker's database, which would then lack its tables", async () => {
+    const s = stores([copy], null)
+    await dropFreshCopies()
+    expect([s.cached, s.created]).toEqual([[], false])
+  })
+
+  it("still clears the cache when the database has no such table", async () => {
+    const s = stores([page, copy], [page, copy], false)
+    await dropFreshCopies()
+    expect([s.cached, s.listed]).toEqual([[page], [page, copy]])
+  })
+
+  it("does nothing where the browser has no cache or refuses access to it", async () => {
+    vi.stubGlobal("caches", undefined)
+    await dropFreshCopies()
+    vi.stubGlobal("caches", { has: () => Promise.reject(new Error("SecurityError")) })
+    await dropFreshCopies()
   })
 })

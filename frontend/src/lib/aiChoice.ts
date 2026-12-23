@@ -7,35 +7,55 @@ export type AIConfig = {
   is_local: boolean
   cloud_available?: boolean
   cloud_model?: string
+  /** The person allows the fallback, but it waits for the owner to choose a local server. */
+  fallback_paused?: boolean
   server_defaults?: { local_base_url?: string | null; local_model?: string | null; use_local?: boolean; fallback?: boolean }
 }
 export type AIMode = "cloud" | "local"
-export type AIChoice = { mode: AIMode | null; fallback: boolean }
+/** Null is what is not known. */
+export type AIChoice = { mode: AIMode | null; fallback: boolean | null }
 
-/** The model a person uses: their own choice, or else the server's default. Null while neither is known. */
+/** The model a person uses: their own choice, or else the server's default. */
 export function aiChoice(preferences: Record<string, unknown> | null, config: AIConfig | null): AIChoice {
   const prefs = preferences as { ai_mode?: AIMode | null; local_llm_fallback?: boolean | null } | null
-  const byDefault = config && (config.server_defaults?.use_local ? "local" : "cloud")
-  return { mode: prefs?.ai_mode || byDefault, fallback: prefs?.local_llm_fallback ?? config?.server_defaults?.fallback ?? true }
+  const defaults = config?.server_defaults
+  const byDefault = defaults ? (defaults.use_local ? "local" : "cloud") : null
+  return { mode: prefs?.ai_mode || byDefault, fallback: prefs?.local_llm_fallback ?? defaults?.fallback ?? null }
 }
 
 /** Whether what is chosen on the page sends the diary somewhere else than the saved choice does. */
 export const isPending = (chosen: AIChoice, saved: AIChoice) =>
   chosen.mode !== saved.mode || (chosen.mode === "local" && chosen.fallback !== saved.fallback)
 
-/** What the page may say of the choice on screen. It counts as saved when the diary already goes there. */
-export function choiceStatus(prefs: PreferenceState, chosen: AIChoice, saved: AIChoice): ReturnType<typeof keyStatus> {
+/**
+ * What the page may say of the choice on screen. It counts as saved when the diary already goes there. "unchecked"
+ * when that cannot be told: the last reading of the preferences failed (`unread`), or a default is not known.
+ */
+export function choiceStatus(prefs: PreferenceState, chosen: AIChoice, saved: AIChoice, unread: boolean): ReturnType<typeof keyStatus> | "unchecked" {
   if (!prefs.server) return "not loaded"
   if ([keyStatus(prefs, "ai_mode"), keyStatus(prefs, "local_llm_fallback")].includes("unknown")) return "unknown"
+  if (unread || chosen.mode === null || saved.mode === null) return "unchecked"
+  if (chosen.mode === "local" && saved.mode === "local" && (chosen.fallback === null || saved.fallback === null)) return "unchecked"
   return isPending(chosen, saved) ? "open" : "saved"
 }
 
 /** What the cloud choice means, or null while the server has not said whether there is a cloud model. */
 export function cloudNote(config: AIConfig | null | undefined): string | null {
-  if (!config) return null
-  if (config.cloud_available === false) return "No cloud model is configured on this server."
+  if (config?.cloud_available === undefined) return null
+  if (!config.cloud_available) return "No cloud model is configured on this server."
   return `Analyses, chat, weekly reviews, reset scripts and decisions use the cloud model configured on the server${config.cloud_model ? ` (${config.cloud_model})` : ""}.`
 }
+
+/** What stands under the fallback switch: what it does, or that its position is not known. */
+export function fallbackNote(config: AIConfig | null | undefined, fallback: boolean | null): string {
+  if (fallback === null) return config === undefined ? "Checking…" : "Could not check whether the cloud is used as a fallback."
+  if (config?.cloud_available === false) return "No cloud model is configured on this server, so there is nothing to fall back to."
+  return `When the local model fails or returns unusable output, the same request is sent to ${config?.cloud_model || "the cloud model"}.`
+}
+
+/** Why the cloud is not used although the person allows it. Older servers do not say. */
+export const pausedNote = (config: AIConfig | null | undefined): string | null =>
+  config?.fallback_paused ? "The cloud is not used as a fallback until the owner has chosen an address and a model under Server." : null
 
 /** The server behind the chosen model, or null when the page cannot name it. */
 export function serverLine(config: AIConfig, chosen: AIMode | null, saved: AIMode | null): string | null {

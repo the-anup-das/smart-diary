@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { type AIConfig, aiChoice, choiceStatus, cloudNote, isPending, serverLine } from "./aiChoice"
+import { type AIConfig, aiChoice, choiceStatus, cloudNote, fallbackNote, isPending, pausedNote, serverLine } from "./aiChoice"
 import { edit, learned, NOT_LOADED, sending } from "./savedPreferences"
 
 const config = (over: Partial<AIConfig> = {}): AIConfig => ({
@@ -24,7 +24,12 @@ describe("aiChoice", () => {
     expect(aiChoice(null, byDefault({ use_local: true, fallback: false }))).toEqual({ mode: "local", fallback: false })
   })
 
-  it("is not known without a saved choice and without the server's default", () => expect(aiChoice({}, null).mode).toBeNull())
+  it("is not known without a saved choice and without the server's default", () => {
+    expect(aiChoice({}, null)).toEqual({ mode: null, fallback: null })
+    expect(aiChoice({ ai_mode: "local" }, null)).toEqual({ mode: "local", fallback: null })
+    expect(aiChoice({ local_llm_fallback: false }, null)).toEqual({ mode: null, fallback: false })
+    expect(aiChoice({}, config({ server_defaults: undefined }))).toEqual({ mode: null, fallback: null })
+  })
 })
 
 describe("isPending", () => {
@@ -41,7 +46,8 @@ describe("isPending", () => {
 })
 
 describe("choiceStatus", () => {
-  const status = (prefs: typeof NOT_LOADED) => choiceStatus(prefs, aiChoice({ ...prefs.server, ...prefs.edits }, config()), aiChoice(prefs.server, config()))
+  const status = (prefs: typeof NOT_LOADED, known: AIConfig | null = config(), unread = false) =>
+    choiceStatus(prefs, aiChoice({ ...prefs.server, ...prefs.edits }, known), aiChoice(prefs.server, known), unread)
   const local = learned(NOT_LOADED, { ai_mode: "local" })
 
   it("follows the two keys the choice is made of", () => {
@@ -50,6 +56,16 @@ describe("choiceStatus", () => {
     expect(status(edit(local, "ai_mode", "cloud"))).toBe("open")
     expect(status(sending(edit(local, "local_llm_fallback", false)))).toBe("unknown")
     expect(status(sending(edit(local, "pause_ai", true)))).toBe("saved")
+  })
+
+  it("is unchecked while the preferences cannot be read, or a part of the choice is not known", () => {
+    expect(status(local, config(), true)).toBe("unchecked")
+    expect(status(local, null)).toBe("unchecked")
+    expect(status(learned(NOT_LOADED, {}), null)).toBe("unchecked")
+    expect(status(edit(learned(NOT_LOADED, {}), "ai_mode", "local"), null)).toBe("unchecked")
+    expect(status(learned(NOT_LOADED, { ai_mode: "local", local_llm_fallback: false }), null)).toBe("saved")
+    expect(status(learned(NOT_LOADED, { ai_mode: "cloud" }), null)).toBe("saved")
+    expect(status(edit(local, "ai_mode", "cloud"), null)).toBe("open")
   })
 
   it("is saved when the default is chosen by name: the diary goes to the same place", () =>
@@ -62,6 +78,22 @@ describe("cloudNote", () => {
     expect(cloudNote(config({ cloud_available: false }))).toBe("No cloud model is configured on this server.")
     expect(cloudNote(null)).toBeNull()
     expect(cloudNote(undefined)).toBeNull()
+    expect(cloudNote(config({ cloud_available: undefined }))).toBeNull()
+  })
+})
+
+describe("the notes of the fallback switch", () => {
+  it("say what it does, or that its position is not known", () => {
+    expect(fallbackNote(config(), true)).toBe("When the local model fails or returns unusable output, the same request is sent to gpt-4o-mini.")
+    expect(fallbackNote(config({ cloud_available: false }), true)).toBe("No cloud model is configured on this server, so there is nothing to fall back to.")
+    expect(fallbackNote(null, false)).toBe("When the local model fails or returns unusable output, the same request is sent to the cloud model.")
+    expect(fallbackNote(null, null)).toBe("Could not check whether the cloud is used as a fallback.")
+    expect(fallbackNote(undefined, null)).toBe("Checking…")
+  })
+
+  it("say when the owner has to choose a server first", () => {
+    expect(pausedNote(config({ fallback_paused: true }))).toBe("The cloud is not used as a fallback until the owner has chosen an address and a model under Server.")
+    for (const other of [config({ fallback_paused: false }), config(), null, undefined]) expect(pausedNote(other)).toBeNull()
   })
 })
 

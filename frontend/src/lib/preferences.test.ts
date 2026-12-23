@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { diffPreferences, patchPreferences, savePreferences } from "./preferences"
 
 describe("diffPreferences", () => {
@@ -26,6 +26,21 @@ describe("diffPreferences", () => {
     expect(diffPreferences(owned, {})).toEqual({ set: {}, unset: [] })
     expect(diffPreferences({}, owned)).toEqual({ set: {}, unset: [] })
     expect(diffPreferences(owned, changed)).toEqual({ set: {}, unset: [] })
+  })
+})
+
+describe("the time limit of a save", () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it("ends it after 20 seconds, as a lost answer", async () => {
+    const limit = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal)
+    const hanging = ((_url: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))) as unknown as typeof fetch
+    const saves = [savePreferences({ set: { a: 1 }, unset: [] }, hanging), patchPreferences({ set: { a: 1 } }, hanging)]
+    limit.abort()
+    expect(await Promise.all(saves)).toEqual([{ outcome: "lost" }, false])
+    expect(timeout.mock.calls).toEqual([[20_000], [20_000]])
   })
 })
 

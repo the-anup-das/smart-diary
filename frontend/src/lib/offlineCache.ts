@@ -13,3 +13,48 @@ export async function clearOfflineCache(): Promise<void> {
     // The browser refuses access to its storage.
   }
 }
+
+/**
+ * Deletes what an old service worker kept of answers that fetchFresh asked for, which all have `fresh=` in their address.
+ * The worker decides by a list of its own what to give up, so they have to go from there too.
+ */
+export async function dropFreshCopies(): Promise<void> {
+  try {
+    if (!(await globalThis.caches?.has(OFFLINE_CACHE))) return
+    const cache = await caches.open(OFFLINE_CACHE)
+    const copies = (await cache.keys()).filter(({ url }) => new URL(url).searchParams.has("fresh"))
+    if (copies.length === 0) return
+    await forgetEntries(copies.map(({ url }) => url)).catch(() => {})
+    await Promise.all(copies.map((copy) => cache.delete(copy)))
+  } catch {
+    // The browser refuses access to its storage.
+  }
+}
+
+/** Removes addresses from the list of the service worker's library (workbox-expiration, unchanged in all our versions). */
+function forgetEntries(urls: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("workbox-expiration")
+    // It does not exist. Created here it would lack the library's tables, and break the worker.
+    request.onupgradeneeded = () => request.transaction!.abort()
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      if (!db.objectStoreNames.contains("cache-entries")) {
+        db.close()
+        return resolve()
+      }
+      const transaction = db.transaction("cache-entries", "readwrite")
+      const entries = transaction.objectStore("cache-entries")
+      for (const url of urls) entries.delete(`${OFFLINE_CACHE}|${url}`)
+      transaction.oncomplete = () => {
+        db.close()
+        resolve()
+      }
+      transaction.onabort = () => {
+        db.close()
+        reject(transaction.error)
+      }
+    }
+  })
+}

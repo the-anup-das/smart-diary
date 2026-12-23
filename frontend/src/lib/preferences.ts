@@ -37,6 +37,8 @@ const send = (change: { set?: Preferences; unset?: string[] }, fetchImpl: typeof
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ set: change.set ?? {}, unset: change.unset ?? [] }),
+    // After it nobody knows whether the server took the change.
+    signal: AbortSignal.timeout?.(20_000),
   })
 
 /** Returns true when the server accepted the change. */

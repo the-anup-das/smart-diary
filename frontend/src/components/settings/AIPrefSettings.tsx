@@ -3,8 +3,8 @@ import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
-import { type AIChoice, type AIConfig, aiChoice, choiceStatus, cloudNote, serverLine } from "@/lib/aiChoice"
-import { askWhileVisible, createAISettings, currentConfig, currentEgress, statusText } from "@/lib/aiSettings"
+import { type AIConfig, cloudNote, fallbackNote, pausedNote, serverLine } from "@/lib/aiChoice"
+import { askWhileVisible, choiceView, createAISettings, currentEgress, statusText } from "@/lib/aiSettings"
 import { openChange, shown } from "@/lib/savedPreferences"
 import { runModelTest, type TestResult } from "@/lib/serverSettings"
 import { EgressPanel } from "./EgressPanel"
@@ -28,12 +28,7 @@ export function AIPrefSettings() {
 
   const prefs: any = shown(state.prefs)
   const updatePref = settings.edit
-  const config = currentConfig(state)
-  // While the owner's defaults are asked for again, the last ones stand in for them.
-  const defaults = config === undefined ? state.config.last : config
-  const chosen = aiChoice(prefs, defaults)
-  const saved = aiChoice(state.prefs.server, defaults)
-  const status = choiceStatus(state.prefs, chosen, saved)
+  const choice = choiceView(state)
   const message = statusText(state)
 
   return (
@@ -44,8 +39,8 @@ export function AIPrefSettings() {
       </CardHeader>
       <CardContent className="space-y-6">
 
-        <ModelPanel chosen={chosen} saved={saved} status={status} updatePref={updatePref} config={config} lastConfig={state.config.last} onRetry={settings.retry} />
-        <EgressPanel report={currentEgress(state)} pending={status === "open"} />
+        <ModelPanel choice={choice} unread={state.unread} updatePref={updatePref} lastConfig={state.config.last} userId={state.userId} onRetry={settings.retry} />
+        <EgressPanel report={currentEgress(state)} pending={choice.status === "open"} />
 
         {prefs && <>
         <div className="space-y-1">
@@ -135,16 +130,19 @@ export function AIPrefSettings() {
 
 /**
  * Cloud or local model. Every AI feature follows the choice; the fallback toggle lets the cloud model step in when
- * the local one fails or returns unusable output. Which servers those are is up to the owner. `config` describes the
- * saved choice: undefined while it is asked for, null when it could not be had. `lastConfig` may be older.
+ * the local one fails or returns unusable output. Which servers those are is up to the owner. `choice.config` describes
+ * the saved choice: undefined while it is asked for, null when it could not be had. `lastConfig` may be older.
  */
-function ModelPanel({ chosen, saved, status, updatePref, config, lastConfig, onRetry }: {
-  chosen: AIChoice; saved: AIChoice; status: ReturnType<typeof choiceStatus>; updatePref: (k: string, v: any) => void
-  config: AIConfig | null | undefined; lastConfig: AIConfig | null; onRetry: () => void
+function ModelPanel({ choice, unread, updatePref, lastConfig, userId, onRetry }: {
+  choice: ReturnType<typeof choiceView>; unread: boolean; updatePref: (k: string, v: any) => void
+  lastConfig: AIConfig | null; userId: string | null; onRetry: () => void
 }) {
+  const { config, chosen, saved, status } = choice
   const loaded = status !== "not loaded"
   const mode = loaded ? chosen.mode : null
   const note = mode === "cloud" && cloudNote(config)
+  const paused = mode === "local" && pausedNote(config)
+  const unchecked = loaded && (unread || (mode === null && config === null))
   const server = config === undefined ? "Loading…"
     : config === null ? "Could not check which server is used."
     // While it is not known which choice is saved, the server cannot be put next to the one on screen.
@@ -170,21 +168,21 @@ function ModelPanel({ chosen, saved, status, updatePref, config, lastConfig, onR
           <Button variant="secondary" size="sm" onClick={onRetry}>Try again</Button>
         </div>
       )}
+      {unchecked && <p className="text-xs text-danger" role="alert">Could not check your saved choice.</p>}
       {mode === "local" && (
         <ToggleSwitch
           label="Fall back to the cloud model"
-          description={config?.cloud_available === false
-            ? "No cloud model is configured on this server, so there is nothing to fall back to."
-            : `When the local model fails or returns unusable output, the same request is sent to ${config?.cloud_model || "the cloud model"}.`}
+          description={fallbackNote(config, chosen.fallback)}
           checked={chosen.fallback}
           onChange={(val: any) => updatePref("local_llm_fallback", val)}
         />
       )}
+      {paused && <p className="text-xs text-gray-500">{paused}</p>}
       {note && <p className="text-xs text-gray-500">{note}</p>}
       {server && <p className="text-xs text-gray-500 break-words">{server}</p>}
 
-      {/* A result belongs to the choice, the server and the model it was made for. */}
-      {loaded && <ConnectionTest key={[saved.mode, mode, lastConfig?.host, lastConfig?.chat_model].join(" ")} disabled={status === "unknown" || mode !== saved.mode} />}
+      {/* A result belongs to the person, the choice, the server and the model it was made for. */}
+      {loaded && <ConnectionTest key={[userId, saved.mode, mode, lastConfig?.host, lastConfig?.chat_model].join(" ")} disabled={status === "unknown" || mode !== saved.mode} />}
       <p className="text-[11px] text-gray-400 leading-relaxed">The server addresses are set by the owner under Server.</p>
     </div>
   )
