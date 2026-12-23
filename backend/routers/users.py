@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Response
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
@@ -170,7 +170,14 @@ def patch_preferences(data: PreferencesPatch, user_id: str = Depends(verify_sess
     return {"success": True, "preferences": user.preferences}
 
 @router.delete("/api/users/me")
-def delete_me(response: Response, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+def delete_me(
+    response: Response,
+    named: Optional[str] = Query(None, alias="user_id"),  # whose account the page shows; old pages do not say
+    user_id: str = Depends(verify_session),
+    db: Session = Depends(get_db),
+):
+    if named is not None and named != user_id:
+        raise HTTPException(status_code=401, detail="Someone else is signed in.")
     lock_owner_choice(db)  # first, so that two people leaving at once wait here and not for each other's rows
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:

@@ -1,0 +1,46 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { rememberedUser, rememberUser } from "./currentUser"
+import { deleteAccount } from "./deleteAccount"
+
+describe("deleteAccount", () => {
+  const stored = new Map<string, string>()
+  const target = { addEventListener: () => {} }
+  let status = 200
+  const asked: string[] = []
+
+  beforeEach(async () => {
+    stored.clear()
+    asked.length = 0
+    vi.stubGlobal("window", target)
+    vi.stubGlobal("document", target)
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => void stored.set(key, value), removeItem: (key: string) => void stored.delete(key),
+    })
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method} ${url}`)
+      return new Response("{}", { status })
+    })
+    await rememberUser("A", undefined)
+    stored.set("offline_drafts:A", "{}")
+    stored.set("offline_drafts:B", "{}")
+  })
+  afterEach(async () => {
+    await rememberUser(null)
+    vi.unstubAllGlobals()
+  })
+
+  it("names the account it deletes, and removes what this device kept for it", async () => {
+    status = 200
+    expect(await deleteAccount()).toBe(true)
+    expect(asked).toEqual(["DELETE /api/users/me?user_id=A"])
+    expect(rememberedUser()).toBeNull()
+    expect([...stored.keys()]).toEqual(["offline_drafts:B", "diary_signed_out"])
+  })
+
+  it.each([401, 500])("changes nothing when the server answers %s, as it does when someone else is signed in", async (answer) => {
+    status = answer
+    expect(await deleteAccount()).toBe(false)
+    expect(rememberedUser()).toBe("A")
+    expect(stored.has("offline_drafts:A")).toBe(true)
+  })
+})

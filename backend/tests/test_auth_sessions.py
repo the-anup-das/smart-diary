@@ -276,3 +276,14 @@ def test_deleted_account_is_signed_out(client, other_client, registered):
 def test_reset_token_is_not_a_session(client, other_client, registered, reset_token):
     other_client.cookies.set("session", reset_token(client))
     assert me(other_client) == 401
+
+
+def test_deleting_an_account_can_name_it_so_that_no_other_one_goes(client, other_client, registered):
+    """A page can still show one person's settings when somebody else has signed in over them."""
+    ben = register(other_client, "b").json()["userId"]
+    client.cookies.set("session", other_client.cookies["session"])
+    refused = client.delete(f"/api/users/me?user_id={registered}")
+    assert (refused.status_code, refused.json()) == (401, {"detail": "Someone else is signed in."})
+    assert me(other_client) == 200
+    assert client.delete(f"/api/users/me?user_id={ben}").status_code == 200
+    assert me(other_client) == 401
