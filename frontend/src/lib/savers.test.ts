@@ -70,12 +70,17 @@ function createServer() {
 }
 
 /** One window of the app. Windows of the same browser share the store. */
-function createWindow(server: ReturnType<typeof createServer>, store = memoryStore()) {
+function createWindow(server: ReturnType<typeof createServer>, store = memoryStore(), { identify = server.identify } = {}) {
   let known: string | null = null
   const savers = createSavers({
     save: server.save,
     load: server.load,
-    identify: async () => (known = (await server.identify()) ?? known),
+    identify: async () => {
+      const before = known
+      const id = await identify()
+      if (id !== null && known === before) known = id
+      return known
+    },
     remembered: () => known,
     store,
   })
@@ -91,7 +96,7 @@ function createWindow(server: ReturnType<typeof createServer>, store = memorySto
     await tick()
     return Object.assign(page, { close: view.close, saver: () => view.saver()! })
   }
-  return { savers, open, store, forget: () => void (known = null) }
+  return { savers, open, store, forget: () => void (known = null), know: () => void (identify = server.identify), signIn: (user: string) => void (known = user) }
 }
 
 const drafts = (store: ReturnType<typeof memoryStore>, user = "A") => readDrafts(draftsOf(() => user, store))
@@ -265,6 +270,18 @@ describe("two people on one device", () => {
     expect(server.text(DAY, "A")).toBe("<p>x. Private.</p>")
   })
 
+  it("never shows a day that was loaded for the person before", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>A's day</p>", 1, "A")
+    server.write(DAY, "<p>B's day</p>", 1, "B")
+    const app = createWindow(server)
+    app.signIn("A")
+    const loading = app.open(DAY) // answered for A, but B has signed in when the page asks who it is
+    server.signedIn = "B"
+    app.signIn("B")
+    expect((await loading).text).toBe("<p>B's day</p>")
+  })
+
   it("stops a page that is still open when someone else signs in", async () => {
     const server = createServer()
     server.write(DAY, "<p>x</p>")
@@ -275,7 +292,6 @@ describe("two people on one device", () => {
     await page.saver().flush()
     await app.savers.retry()
     expect(server.text(DAY, "B")).toBeUndefined()
-    expect(page.events.at(-1)).toEqual({ status: "unauthorized", stored: true })
     expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
     expect(drafts(app.store, "B")).toEqual({})
 
@@ -283,6 +299,57 @@ describe("two people on one device", () => {
     await app.savers.retry()
     await app.savers.retry()
     expect(server.text(DAY, "A")).toBe("<p>x. Private.</p>")
+  })
+
+  it("sends a page away once its text is stored, so the other person cannot read it", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>x</p>")
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    server.signedIn = "B"
+    page.text = "<p>x. Private.</p>"
+    await page.saver().flush()
+    await tick()
+    expect(page.events.at(-1)).toEqual({ status: "replaced" })
+    expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
+  })
+
+  it("also sends an untouched page away", async () => {
+    const server = createServer()
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    server.signedIn = "B"
+    app.signIn("B") // in another tab, which shares the remembered id
+    await app.savers.retry()
+    expect(page.events.at(-1)).toEqual({ status: "replaced" })
+    expect(drafts(app.store, "A")).toEqual({})
+  })
+
+  it("keeps the page while its text cannot be stored", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>x</p>")
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    app.store.full = true
+    server.signedIn = "B"
+    page.text = "<p>x. Private.</p>"
+    await page.saver().flush()
+    await app.savers.retry()
+    expect(page.events.at(-1)).toEqual({ status: "unauthorized", stored: false })
+    app.store.full = false
+    await app.savers.retry()
+    expect(page.events.at(-1)).toEqual({ status: "replaced" })
+  })
+
+  it("keeps the page when only the session has ended", async () => {
+    const server = createServer()
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    server.signedIn = null
+    page.text = "<p>x</p>"
+    await page.saver().flush()
+    await app.savers.retry()
+    expect(page.events.some((e) => e.status === "replaced")).toBe(false)
   })
 
   it("keeps text the device refuses to store in the window until its owner returns", async () => {
@@ -301,6 +368,30 @@ describe("two people on one device", () => {
     server.signedIn = "A"
     app.forget()
     expect((await app.open(DAY)).text).toBe("<p>x. Private.</p>")
+  })
+})
+
+describe("text written before it is known who is signed in", () => {
+  it("is added to the day of the person who signs in, never put over it", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>A's day</p>", 1, "A")
+    server.write(DAY, "<p>B's day</p>", 1, "B")
+    server.signedIn = "B"
+    const app = createWindow(server, memoryStore(), { identify: async () => null })
+    const page = await app.open(DAY)
+    expect(page.text).toBe("")
+    expect(opened(page)).toMatchObject({ loaded: false })
+    page.text = "<p>B's words</p>"
+    await page.saver().flush()
+    expect(server.requests).toHaveLength(0)
+    page.close()
+    await tick()
+
+    server.signedIn = "A"
+    app.know()
+    await app.savers.retry()
+    await tick()
+    expect(server.text(DAY, "A")).toBe("<p>A's day</p><hr><p>B's words</p>")
   })
 })
 

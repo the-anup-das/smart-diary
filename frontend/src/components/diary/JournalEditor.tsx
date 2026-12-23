@@ -262,6 +262,10 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
         if (event.kind === "both") setNotice("conflict")
         return
       }
+      if (event.status === "replaced") {
+        window.location.assign("/")
+        return
+      }
       if ("stored" in event) {
         textKeptRef.current = event.stored
         // It says that the text is kept on this device.

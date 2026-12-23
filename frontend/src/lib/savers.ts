@@ -1,4 +1,4 @@
-import { identifyUser, rememberedUser } from "./currentUser"
+import { identifyUser, rememberedUser, USER_KEY } from "./currentUser"
 import { adoptUnownedDrafts, draftsOf, readDrafts, type KeyValueStore } from "./drafts"
 import { createEntrySaver, type EntrySaver, type Page } from "./entrySaver"
 import { loadEntry, type LoadResult } from "./loadEntry"
@@ -17,6 +17,7 @@ export type OpenDay = {
   close: () => void
 }
 
+type View = { day: string; page: DayPage; entry: Entry | null; sentAway: boolean }
 type Entry = { owner: string | null; day: string; saver: EntrySaver }
 
 /**
@@ -35,7 +36,7 @@ export function createSavers(opts: {
   const askServer = opts.identify ?? (() => identifyUser(undefined, store))
 
   let entries: Entry[] = []
-  const pages = new Set<{ day: string; page: DayPage; entry: Entry | null }>()
+  const pages = new Set<View>()
   // Days that got another version added while closed, until the writer sees them.
   const mergedAway: { owner: string | null; day: string }[] = []
   let identifying: Promise<string | null> | null = null
@@ -51,8 +52,16 @@ export function createSavers(opts: {
       saver: createEntrySaver({
         day,
         store: draftsOf(() => entry.owner, store),
-        save: async (input) =>
-          entry.owner === remembered() ? save({ ...input, userId: entry.owner }) : { status: "unauthorized" },
+        // A version belongs to one person's entry, so nothing is sent before it is known whose it is.
+        prepare: () => (entry.owner === null ? identify() : undefined),
+        save: async (input) => {
+          if (entry.owner === null) return { status: "failed", reason: "unknown_user" }
+          if (entry.owner !== remembered()) return { status: "unauthorized" }
+          const result = await save({ ...input, userId: entry.owner })
+          // The session ended, or someone else has signed in.
+          if (result.status === "unauthorized") void identify()
+          return result
+        },
         onSettled: () => settle(entry),
       }),
     }
@@ -86,14 +95,37 @@ export function createSavers(opts: {
     for (const { day, page } of pages) page.onOtherDays(otherDays(day))
   }
 
+  /** Closes the pages of a person who is no longer the one signed in, once their text is stored for them. */
+  function sendAway() {
+    const user = remembered()
+    if (user === null) return
+    for (const view of pages) {
+      const { entry, page } = view
+      if (!entry || entry.owner === null || entry.owner === user || view.sentAway) continue
+      if (entry.saver.isDirty()) entry.saver.stash()
+      // The page is loaded again, which would lose any text that exists only in this window.
+      if (entries.some((e) => e.saver.isUnstored())) {
+        page.onEvent({ status: "unauthorized", stored: false })
+        continue
+      }
+      view.sentAway = true
+      page.onEvent({ status: "replaced" })
+    }
+  }
+
   /** Finds out who is signed in, and gives them what was written before anybody was known. */
   function identify(): Promise<string | null> {
     identifying ??= askServer()
       .then((owner) => {
         if (owner !== null) {
-          for (const entry of entries) if (entry.owner === null && !find(owner, entry.day)) entry.owner = owner
+          for (const entry of entries) {
+            if (entry.owner !== null || find(owner, entry.day)) continue
+            entry.owner = owner
+            entry.saver.forgetServer()
+          }
           adoptUnownedDrafts(owner, store)
         }
+        sendAway()
         return owner
       })
       .finally(() => {
@@ -119,6 +151,7 @@ export function createSavers(opts: {
       if (entry.owner !== owner) {
         settle(entry)
       } else if (saver.needsLoad()) {
+        if (owner === null) return
         const server = await load(entry.day)
         const open = [...pages].find((p) => p.entry === entry)
         if (server.status === "loaded" && open && saver.needsLoad()) saver.open(open.page, server)
@@ -157,7 +190,7 @@ export function createSavers(opts: {
   return {
     /** Puts a day on a page. The page can be written on once it gets the `opened` event. */
     open(day: string, page: DayPage): OpenDay {
-      const view: { day: string; page: DayPage; entry: Entry | null } = { day, page, entry: null }
+      const view: View = { day, page, entry: null, sentAway: false }
       let closed = false
       pages.add(view)
 
@@ -169,14 +202,18 @@ export function createSavers(opts: {
       const existing = find(remembered(), day)
       if (existing) attach(existing)
       else {
-        void Promise.all([identify(), load(day)]).then(([owner, server]) => {
+        const before = remembered()
+        void Promise.all([identify(), load(day)]).then(async ([owner, answer]) => {
+          // The day may have been loaded for the person who was signed in before.
+          const server = before === null || before === owner ? answer : await load(day)
           if (closed) return
           const waiting = find(owner, day)
           if (waiting) return attach(waiting)
           view.entry = add(owner, day)
           const seen = mergedAway.findIndex((m) => m.owner === owner && m.day === day)
           if (seen >= 0) mergedAway.splice(seen, 1)
-          view.entry.saver.open(page, server.status === "loaded" ? server : null, seen >= 0)
+          // Text is not shown before it is known whose it is. The page is loaded again once it is.
+          view.entry.saver.open(page, server.status === "loaded" && owner !== null ? server : null, seen >= 0)
           if (server.status === "unauthorized" && !view.entry.saver.isDirty()) {
             page.onEvent({ status: "unauthorized", stored: true })
           }
@@ -207,6 +244,10 @@ export function createSavers(opts: {
       setInterval(retry, RETRY_EVERY_MS)
       window.addEventListener("online", retry)
       window.addEventListener("pagehide", leave)
+      // Another tab signed somebody in.
+      window.addEventListener("storage", (event) => {
+        if (event.key === USER_KEY) sendAway()
+      })
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") leave()
         else void retry()
