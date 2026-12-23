@@ -37,6 +37,13 @@ def newest_first(db: Session, entry: models.JournalEntry):
     )
 
 
+def _kept_for_good(db: Session, entry: models.JournalEntry, content: str) -> bool:
+    """Whether the entry already has this text as a revision that is never trimmed."""
+    return newest_first(db, entry).filter(
+        models.EntryRevision.content == content, models.EntryRevision.reason.in_(KEEP_ALWAYS)
+    ).first() is not None
+
+
 def snapshot_if_needed(
     db: Session, entry: models.JournalEntry, new_content: str, *,
     force_reason: str | None = None, versioned: bool = True, restoring: models.EntryRevision | None = None,
@@ -59,6 +66,8 @@ def snapshot_if_needed(
         old = plain_text(entry.content)
         lost = lost_chars(old, plain_text(new_content))
         if not versioned and lost >= UNVERSIONED_LOSS:
+            if _kept_for_good(db, entry, entry.content):
+                return False
             reason = "conflict"
         elif lost > SHRINK_RATIO * len(old):
             reason = "shrink"
@@ -78,7 +87,9 @@ def snapshot_if_needed(
     return True
 
 
-def keep_imported_text(db: Session, entry: models.JournalEntry, content: str) -> bool:
+def keep_imported_text(
+    db: Session, entry: models.JournalEntry, content: str, created_at: datetime | None = None,
+) -> bool:
     """Keep text from an archive beside the entry that already holds its day. Does not commit.
 
     Returns False when the text is already there: as the entry itself, or as a revision that is never trimmed.
@@ -86,10 +97,10 @@ def keep_imported_text(db: Session, entry: models.JournalEntry, content: str) ->
     if entry.content == content:
         return False
     db.flush()
-    if newest_first(db, entry).filter(
-        models.EntryRevision.content == content, models.EntryRevision.reason.in_(KEEP_ALWAYS)
-    ).first():
+    if _kept_for_good(db, entry, content):
         return False
     # Version 0: this text was never a version of the entry.
-    db.add(models.EntryRevision(entry_id=entry.id, content=content, version=0, reason="import"))
+    db.add(models.EntryRevision(
+        entry_id=entry.id, content=content, version=0, reason="import", created_at=created_at or datetime.utcnow(),
+    ))
     return True

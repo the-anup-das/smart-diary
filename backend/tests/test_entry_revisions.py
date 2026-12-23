@@ -223,6 +223,13 @@ def test_an_old_browser_cannot_overwrite_another_devices_text_without_a_copy(cli
     assert (revisions_of(client, eid)[0]["reason"], revisions_of(client, eid)[0]["version"]) == ("conflict", 2)
 
 
+def test_two_old_browsers_taking_turns_keep_one_copy_of_each_text(client, db_session):
+    texts = ["<p>a walk by the river with Maya</p>", "<p>lunch, then one long call home</p>"]
+    for turn in range(6):
+        assert save(client, texts[turn % 2]).status_code == 200
+    assert stored_revisions(db_session) == [(text, "conflict") for text in texts]
+
+
 def test_ordinary_typing_in_an_old_browser_stores_nothing_extra(client, db_session):
     save(client, "<p>we walked by the river</p>")
     for content in (
@@ -413,6 +420,22 @@ def test_text_kept_only_as_an_earlier_version_travels_with_the_archive(client, d
         kept = db_session.query(models.EntryRevision).filter_by(entry_id=entry.id)
         assert sorted((r.content, r.reason) for r in kept) == [
             ("<p>conflict text</p>", "import"), ("<p>import text</p>", "import"), ("<p>merge text</p>", "import")]
+
+    again = {e["content"]: e.get("earlierVersions") for e in other.get("/api/users/export").json()["entries"]}
+    assert [(v["content"], v["created_at"]) for v in again["<p>current</p>"]] == [
+        (v["content"], v["created_at"]) for v in exported["<p>current</p>"]]
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-12-20T15:30:00+05:30", datetime(2026, 12, 20, 10, 0)),   # stored in UTC
+    ("2026-12-20T10:00:00Z", datetime(2026, 12, 20, 10, 0)),
+    ("not a date", None), (1766224800, None), (None, None),          # None: the time of the import
+])
+def test_the_date_of_an_imported_earlier_version(client, db_session, value, expected):
+    before = datetime.utcnow()
+    import_entries(client, row("a", "<p>now</p>", earlierVersions=[{"content": "<p>before</p>", "created_at": value}]))
+    stored = db_session.query(models.EntryRevision).one().created_at
+    assert stored == expected if expected else before <= stored <= datetime.utcnow()
 
 
 def test_an_archive_without_earlier_versions_still_imports(client, db_session):

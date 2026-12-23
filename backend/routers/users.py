@@ -30,7 +30,8 @@ class FeedbackImport(BaseModel):
     cognitionData: Optional[Any] = None
 
 class EarlierVersionImport(BaseModel):
-    content: str  # the export's reason and created_at tell a reader where the text came from; import does not need them
+    content: str
+    created_at: Optional[Any] = None  # a value that is not a date does not stop the import
 
 class EntryImport(BaseModel):
     id: str
@@ -281,7 +282,13 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
     entry_id_map = {}
     entries_imported = 0
     
-    from datetime import datetime
+    from datetime import datetime, timezone
+
+    def _parse(ts):
+        try:
+            return datetime.fromisoformat(ts) if ts else None
+        except Exception:
+            return None
 
     for entry_data in payload.entries:
         try:
@@ -311,7 +318,10 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
         entry_id_map[entry_data.id] = entry.id
         entries_imported += stored
         for earlier in (entry_data.earlierVersions or []):
-            keep_imported_text(db, entry, earlier.content)
+            created_at = _parse(earlier.created_at)
+            if created_at and created_at.tzinfo:
+                created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)  # stored as UTC without an offset
+            keep_imported_text(db, entry, earlier.content, created_at)
         
         has_feedback = db.query(models.FeedbackReport.id).filter(models.FeedbackReport.journal_entry_id == entry.id).first()
         if entry_data.feedback and not has_feedback:
@@ -347,12 +357,6 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
             detected_at=detected_at
         )
         db.add(new_loop)
-
-    def _parse(ts):
-        try:
-            return datetime.fromisoformat(ts) if ts else None
-        except Exception:
-            return None
 
     for s in (payload.calmSessions or []):
         db.add(models.CalmSession(
