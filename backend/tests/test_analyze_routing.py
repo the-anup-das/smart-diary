@@ -119,6 +119,16 @@ def test_local_outage_without_fallback_is_a_503(client, db_session, monkeypatch,
     assert db_session.query(models.FeedbackReport).count() == 0
 
 
+def test_an_unexpected_failure_shows_a_calm_message(client, db_session, monkeypatch, capsys):
+    _entry(db_session)
+    router = _use(monkeypatch, FakeRouter(LOCAL))
+    monkeypatch.setattr(router, "structured", lambda *a, **k: 1 / 0)
+    res = client.post("/api/analyze")
+    assert res.status_code == 500
+    assert res.json()["detail"] == "The reflection could not be finished. Your entry is saved; try again in a moment."
+    assert "division by zero" in capsys.readouterr().out
+
+
 def test_fallback_is_reported(client, db_session, monkeypatch):
     _entry(db_session)
     _use(monkeypatch, FakeRouter(LOCAL, fallback=True))
@@ -137,11 +147,12 @@ def test_usage_prices_cloud_tokens_only(client, db_session, monkeypatch):
     assert usage["estimated_cost_usd"] == pytest.approx(0.15 + 0.60) and usage["local_analysis_count"] == 1 and usage["analysis_count"] == 2
 
 
-def test_intentions_use_the_router_and_fall_back_to_static_prompts(client, db_session, monkeypatch):
+def test_intentions_use_the_router_and_fall_back_to_static_prompts(client, db_session, monkeypatch, capsys):
     router = _use(monkeypatch, FakeRouter(LOCAL))
     data = client.get("/api/analyze/intentions?time_of_day=evening").json()
     assert data["intentions"] == ["What matters today?", "What can wait?", "Who to thank?"] and router.calls[0][0] == "DailyIntentionsSchema"
     assert client.get("/api/analyze/intentions?time_of_day=evening").json()["cached"] is True
     _use(monkeypatch, FakeRouter(LOCAL, fail=True))
     night = client.get("/api/analyze/intentions?time_of_day=night").json()
-    assert night["error"] and len(night["intentions"]) == 3
+    assert night["error"] == "The AI model is not available right now." and len(night["intentions"]) == 3
+    assert "connection refused" in capsys.readouterr().out

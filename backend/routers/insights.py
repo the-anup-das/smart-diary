@@ -495,7 +495,8 @@ def get_weekly_review(
             max_tokens=1500,
         )
     except LLMUnavailable as e:
-        raise HTTPException(status_code=503, detail=f"The AI model is not available right now ({e}).")
+        print(f"Weekly review unavailable: {e}", flush=True)
+        raise HTTPException(status_code=503, detail="The AI model is not available right now. Try again in a moment.")
     review = result.parsed.model_dump()
     review["model"] = result.provenance
 

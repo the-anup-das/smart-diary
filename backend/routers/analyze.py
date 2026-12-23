@@ -314,10 +314,10 @@ def analyze_entry(payload: AnalyzeRequest | None = None, user_id: str = Depends(
         raise HTTPException(status_code=503, detail="The AI model is not available right now. Your entry is saved; try again in a moment.")
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         import traceback
         print("Analysis Error Traceback:", traceback.format_exc(), flush=True)
-        raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="The reflection could not be finished. Your entry is saved; try again in a moment.")
 
 class DailyIntentionsSchema(BaseModel):
     intentions: list[str] = Field(description="List of 3 journaling prompts.")
@@ -421,7 +421,7 @@ def get_intentions(
                 "What gentle intention do I want to carry into tomorrow?",
             ],
         }
-        return {"intentions": fallbacks[tod], "cached": False, "time_of_day": tod, "error": str(e)}
+        return {"intentions": fallbacks[tod], "cached": False, "time_of_day": tod, "error": "The AI model is not available right now."}
 
 @router.get("/api/energy/today")
 def get_energy_today(date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):

@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 import days
 import models
 from database import get_db
+from llm_router import LLMUnavailable
 from routers import calm, chat, entries, focus, insights
 from routers.auth import verify_session
 from tests.test_analyze_routing import TEST_USER, db_session  # noqa: F401  (fixture)
@@ -177,6 +178,20 @@ def test_weekly_review_names_entry_days_and_keeps_preferences_changed_meanwhile(
     preferences = db_session.get(models.User, TEST_USER).preferences
     assert preferences["theme"] == "dark"
     assert preferences["weekly_review_cache"]["data"]["narrative"] == "n"
+
+
+def test_weekly_review_without_a_model_shows_a_calm_message(client, db_session, monkeypatch, capsys):
+    _entry(db_session, UTC_DAY)
+    _entry(db_session, "2026-12-22")
+
+    def structured(*args, **kwargs):
+        raise LLMUnavailable("connection refused")
+
+    monkeypatch.setattr(insights, "get_router", lambda prefs=None: SimpleNamespace(structured=structured))
+    response = client.get("/api/insights/weekly-review")
+    assert response.status_code == 503
+    assert response.json()["detail"] == "The AI model is not available right now. Try again in a moment."
+    assert "connection refused" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("now, tz_offset, today, yesterday", [

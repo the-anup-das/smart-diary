@@ -45,6 +45,9 @@ STT_MODEL: str = os.getenv("STT_MODEL", "Systran/faster-whisper-base.en")
 
 _stt_client: openai.OpenAI | None = None
 
+# What a person is told when speech to text fails; the reason goes to the log.
+VOICE_FAILED = "Voice input is not working right now. Try again in a moment."
+
 
 def _client() -> openai.OpenAI:
     """Return the shared STT client, creating it on first call."""
@@ -127,10 +130,11 @@ async def voice_status(user_id: str = Depends(verify_session)):
             "error_detail": "STT Server is unreachable. Is the container running?"
         }
     except Exception as e:
+        print(f"[voice] status check failed: {e}", flush=True)
         return {
             "enabled": True, 
             "model_loaded": False, 
-            "error_detail": str(e)
+            "error_detail": VOICE_FAILED
         }
 
 
@@ -179,8 +183,8 @@ async def voice_warm(user_id: str = Depends(verify_session)):
         return {"ok": True}
     except Exception as e:
         # Warm failures are non-fatal — model will load on first real request
-        error_msg = getattr(e, "message", str(e))
-        return {"ok": False, "reason": error_msg}
+        print(f"[voice] warm-up failed: {e}", flush=True)
+        return {"ok": False, "reason": VOICE_FAILED}
 
 
 # Phrases Whisper famously invents from silence/noise (YouTube-training artifacts)
@@ -358,7 +362,7 @@ async def transcribe_audio(
             ),
         )
     except Exception as e:
-        error_msg = getattr(e, "message", str(e))
-        raise HTTPException(status_code=500, detail=f"STT Error: {error_msg}")
+        print(f"[voice] transcription failed: {e}", flush=True)
+        raise HTTPException(status_code=500, detail=VOICE_FAILED)
     finally:
         os.unlink(tmp_path)
