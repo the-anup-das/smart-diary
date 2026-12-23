@@ -282,6 +282,32 @@ describe("two people on one device", () => {
     expect((await loading).text).toBe("<p>B's day</p>")
   })
 
+  it("opens the day of someone who signs in after the page asked who it is, while the day still loads", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>A's day</p>", 1, "A")
+    server.write(DAY, "<p>B's day</p>", 1, "B")
+    let answer = () => {}
+    const slow = new Promise<void>((done) => (answer = done))
+    const load = async (day: string) => {
+      const result = await server.load(day)
+      await slow
+      return result
+    }
+    const app = createWindow({ ...server, load })
+    app.signIn("A")
+    const page = await app.open(DAY)
+    server.signedIn = "B" // in another tab
+    app.signIn("B")
+    answer()
+    await tick()
+    expect(page.text).toBe("<p>B's day</p>")
+    expect(page.events.filter((e) => e.status === "opened")).toHaveLength(1)
+    page.text = "<p>B's day. More</p>"
+    await page.saver().flush()
+    expect(server.text(DAY, "B")).toBe("<p>B's day. More</p>")
+    expect(server.text(DAY, "A")).toBe("<p>A's day</p>")
+  })
+
   it("stops a page that is still open when someone else signs in", async () => {
     const server = createServer()
     server.write(DAY, "<p>x</p>")

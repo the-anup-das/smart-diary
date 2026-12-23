@@ -241,28 +241,30 @@ export function createSavers(opts: {
         if (server === "outdated") page.onEvent({ status: "outdated" })
         tellPages()
       }
+      const show = async (): Promise<void> => {
+        const before = remembered()
+        const [owner, answer] = await Promise.all([identify(), load(day)])
+        // The day may have been loaded for the person who was signed in before.
+        const result = before === null || before === owner ? answer : await load(day)
+        if (closed) return
+        // Someone else signed in during the load, in this window or in another tab.
+        if (owner !== remembered()) return show()
+        const waiting = find(owner, day)
+        if (waiting) return attach(waiting)
+        view.entry = add(owner, day)
+        const seen = mergedAway.findIndex((m) => m.owner === owner && m.day === day)
+        if (seen >= 0) mergedAway.splice(seen, 1)
+        // Text is not shown before it is known whose it is. The page is loaded again once it is.
+        view.entry.saver.open(page, owner !== null ? asEntry(result) : null, seen >= 0)
+        if (result.status === "outdated") page.onEvent({ status: "outdated" })
+        if (result.status === "unauthorized" && !view.entry.saver.isDirty()) {
+          page.onEvent({ status: "unauthorized", stored: true })
+        }
+        tellPages()
+      }
       const existing = find(remembered(), day)
       if (existing) attach(existing)
-      else {
-        const before = remembered()
-        void Promise.all([identify(), load(day)]).then(async ([owner, answer]) => {
-          // The day may have been loaded for the person who was signed in before.
-          const result = before === null || before === owner ? answer : await load(day)
-          if (closed) return
-          const waiting = find(owner, day)
-          if (waiting) return attach(waiting)
-          view.entry = add(owner, day)
-          const seen = mergedAway.findIndex((m) => m.owner === owner && m.day === day)
-          if (seen >= 0) mergedAway.splice(seen, 1)
-          // Text is not shown before it is known whose it is. The page is loaded again once it is.
-          view.entry.saver.open(page, owner !== null ? asEntry(result) : null, seen >= 0)
-          if (result.status === "outdated") page.onEvent({ status: "outdated" })
-          if (result.status === "unauthorized" && !view.entry.saver.isDirty()) {
-            page.onEvent({ status: "unauthorized", stored: true })
-          }
-          tellPages()
-        })
-      }
+      else void show()
 
       return {
         saver: () => view.entry?.saver ?? null,
