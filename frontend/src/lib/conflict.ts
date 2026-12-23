@@ -29,8 +29,14 @@ function comparable(html: string): string {
     .trim()
 }
 
+/** Whether `text` begins with all of `start`, ending where a word ends: "Not today" does not begin with "No". */
+const startsWithText = (text: string, start: string) =>
+  text.startsWith(start) && (start === "" || !/^[\p{L}\p{N}'’-]/u.test(text.slice(start.length)))
+
 // A rule or an empty paragraph says nothing, but must still line up with its own kind.
 const blockKey = (block: string) => comparable(block) || /^<[^\s>]*/.exec(block)?.[0] || ""
+
+const pick = (blocks: string[], positions: number[]) => positions.map((i) => blocks[i])
 
 /** The new part of a block that only continues `earlier`, or null when that is not certain. */
 function continuation(block: string, earlier: string): string | null {
@@ -56,27 +62,50 @@ function continuation(block: string, earlier: string): string | null {
 /** The blocks only my text has, given the text both versions started from. */
 function addedSince(common: string, mine: string[], theirs: string[]): string[] {
   const earlier = splitBlocks(common)
-  const [mineKeys, theirKeys, earlierKeys] = [mine, theirs, earlier].map((blocks) => blocks.map(blockKey))
-  const added = unmatched(mineKeys, earlierKeys)
-  const addedByThem = unmatched(theirKeys, earlierKeys)
-  const onlyMine = unmatched(added.map((i) => mineKeys[i]), addedByThem.map((i) => theirKeys[i])).map((i) => added[i])
+  const mineKeys = mine.map(blockKey)
+  const earlierKeys = earlier.map(blockKey)
+  let addedByThem = pick(theirs, unmatched(theirs.map(blockKey), earlierKeys))
+  const notInTheirs = (blocks: string[]) => {
+    const theirKeys = addedByThem.map(blockKey)
+    const keys = blocks.map(blockKey)
+    // A block of theirs can stand for one of mine only.
+    addedByThem = pick(addedByThem, unmatched(theirKeys, keys))
+    return pick(blocks, unmatched(keys, theirKeys))
+  }
 
-  const last = mine.findLastIndex((block) => comparable(block) !== "")
-  const changed = unmatched(earlierKeys, mineKeys).map((i) => earlier[i]).reverse()
-  return onlyMine.map((i) => {
-    if (i !== last) return mine[i]
-    for (const block of changed) {
-      const more = continuation(mine[i], block)
-      if (more !== null) return more
+  // Of a block that continues a common one, only the continuation is new. Each common block
+  // counts once: a second block that starts like it was written anew.
+  const changed = pick(earlier, unmatched(earlierKeys, mineKeys))
+  const added = notInTheirs(pick(mine, unmatched(mineKeys, earlierKeys))).map((block) => {
+    for (const [i, start] of changed.entries()) {
+      const more = continuation(block, start)
+      if (more === null) continue
+      changed.splice(i, 1)
+      return more
     }
-    return mine[i]
+    return block
   })
+  return notInTheirs(added)
+}
+
+/** Whether every block of `part` stands in `whole`, in the same order, on its own or as the start of a longer one. */
+function hasBlocks(whole: string[], part: string[]): boolean {
+  const texts = part.map(comparable).filter((text) => text !== "")
+  let found = 0
+  for (const block of whole) if (found < texts.length && startsWithText(comparable(block), texts[found])) found++
+  return found === texts.length
 }
 
 /** Removes blocks without content from both ends. */
 function trimBlank(blocks: string[]): string[] {
   const filled = (block: string) => comparable(block) !== ""
   return blocks.slice(Math.max(blocks.findIndex(filled), 0), blocks.findLastIndex(filled) + 1)
+}
+
+/** Whether `text` holds everything that `part` says. */
+export function includesText(text: string, part: string): boolean {
+  const { kind } = resolveConflict(part, text)
+  return kind === "same" || kind === "theirs"
 }
 
 /**
@@ -98,16 +127,18 @@ export function resolveConflict(
     if (b === c) return { content: mine, kind: "mine" }
     if (a === c) return { content: theirs, kind: "theirs" }
   }
-  // An empty side is a prefix of anything, so the other side wins.
-  if (a.startsWith(b)) return { content: mine, kind: "mine" }
-  if (b.startsWith(a)) return { content: theirs, kind: "theirs" }
+  // An empty side starts anything, so the other side wins.
+  if (startsWithText(a, b)) return { content: mine, kind: "mine" }
+  if (startsWithText(b, a)) return { content: theirs, kind: "theirs" }
 
   const mineBlocks = splitBlocks(mine)
   const theirBlocks = splitBlocks(theirs)
+  if (hasBlocks(theirBlocks, mineBlocks)) return { content: theirs, kind: "theirs" }
   let added: string[]
   if (common !== undefined) {
     added = addedSince(common, mineBlocks, theirBlocks)
   } else {
+    if (hasBlocks(mineBlocks, theirBlocks)) return { content: mine, kind: "mine" }
     // What both start and end with is on the page already.
     const most = Math.min(mineBlocks.length, theirBlocks.length)
     const [m, t] = [mineBlocks.map(blockKey), theirBlocks.map(blockKey)]
@@ -115,7 +146,6 @@ export function resolveConflict(
     while (start < most && m[start] === t[start]) start++
     let end = 0
     while (end < most - start && m[m.length - 1 - end] === t[t.length - 1 - end]) end++
-    if (trimBlank(theirBlocks.slice(start, t.length - end)).length === 0) return { content: mine, kind: "mine" }
     added = mineBlocks.slice(start, m.length - end)
   }
   const more = trimBlank(added).join("")

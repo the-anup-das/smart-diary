@@ -64,6 +64,13 @@ describe("resolveConflict", () => {
   })
 })
 
+it("does not take the start of a longer word for the same text", () => {
+  expect(resolveConflict("<p>No</p>", "<p>Not today</p>").content).toBe("<p>Not today</p><hr><p>No</p>")
+  expect(resolveConflict("<p>No-one came</p>", "<p>No</p>").kind).toBe("both")
+  expect(resolveConflict("<p>Can</p>", "<p>Can't</p>").kind).toBe("both")
+  expect(resolveConflict("<p>I am tired.</p>", "<p>I am tired</p>").kind).toBe("mine")
+})
+
 describe("resolveConflict without a common text", () => {
   it("shows what both texts start and end with once", () => {
     const [start, end] = ["<h2>Tuesday</h2><p>Slept well.</p>", "<p>Good night.</p>"]
@@ -77,6 +84,13 @@ describe("resolveConflict without a common text", () => {
     const [less, more] = ["<p>a</p><p>c</p>", "<p>a</p><p>b</p><p>c</p>"]
     expect(resolveConflict(less, more)).toEqual({ content: more, kind: "theirs" })
     expect(resolveConflict(more, less)).toEqual({ content: more, kind: "mine" })
+  })
+
+  it("adds nothing when the other text has every block, whole or written on", () => {
+    const theirs = "<p>a</p><hr><p>b and more</p><p>x</p><p>c</p>"
+    expect(resolveConflict("<p>b</p><p>c</p>", theirs)).toEqual({ content: theirs, kind: "theirs" })
+    expect(resolveConflict(theirs, "<p>b</p><p>c</p>")).toEqual({ content: theirs, kind: "mine" })
+    expect(resolveConflict("<p>c</p><p>b</p>", theirs).kind).toBe("both")
   })
 
   it("does not count one block as both the start and the end", () => {
@@ -115,6 +129,21 @@ describe("resolveConflict with the last common text", () => {
   it("does not add a block that the other side added too", () => {
     expect(resolveConflict("<p>slept well</p><p>new</p>", "<p>slep well</p><p>new</p><p>more</p>", "<p>slep well</p>").content)
       .toBe("<p>slep well</p><p>new</p><p>more</p><hr><p>slept well</p>")
+  })
+
+  it("adds words once when the other side added the same ones", () => {
+    const theirs = "<p>Morning. Run.</p><hr><p>Tea.</p>"
+    expect(resolveConflict("<p>Morning. Tea.</p>", theirs, common)).toEqual({ content: theirs, kind: "theirs" })
+  })
+
+  it("cuts every block that only continues a common one", () => {
+    expect(resolveConflict("<p>Morning. Tea.</p><p>Rain.</p>", "<p>Morning. Run.</p>", common).content)
+      .toBe("<p>Morning. Run.</p><hr><p>Tea.</p><p>Rain.</p>")
+  })
+
+  it("cuts a common block only once", () => {
+    expect(resolveConflict("<p>Morning. Tea.</p><p>Morning. Rain.</p>", "<p>Morning. Run.</p>", common).content)
+      .toBe("<p>Morning. Run.</p><hr><p>Tea.</p><p>Morning. Rain.</p>")
   })
 
   it("keeps the whole block when it is not simply longer", () => {
