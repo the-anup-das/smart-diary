@@ -1,4 +1,4 @@
-import { OPENAI_ADDRESS, hostOf, sameAddress, trimAddress } from "./providers"
+import { OPENAI_ADDRESS, type Preset, hostOf, presetFor, sameAddress, trimAddress } from "./providers"
 
 export type Settings = {
   cloud_base_url: string | null
@@ -18,20 +18,27 @@ export type SettingKey = keyof Settings
 export type SecretName = "cloud_api_key" | "local_api_key" | "embedding_api_key"
 export type Target = "cloud" | "local" | "embedding"
 
-/** What the server says is in force. It never contains a key, only whether one is saved. */
+type Source = "saved" | "environment" | "default" | "none"
+
+/**
+ * What the server says is in force. It never contains a key, only whether there is one.
+ * Older servers name no secrets in `sources` and have no `environment`, the names the environment file sets.
+ */
 export type ServerView = {
   role: "owner" | "member"
   settings: Settings
   secrets: Record<SecretName, boolean>
   unreadable: string[]
   other_host: string[]
-  sources: Partial<Record<SettingKey, "saved" | "environment" | "default">>
+  sources: Partial<Record<SettingKey | SecretName, Source>>
+  environment?: string[]
 }
 
 /** Fields the owner touched and has not saved. Null hands a saved value back to the server's own configuration. */
 export type Edits = Partial<Record<SettingKey, string | boolean | null>>
-export type KeyEdit = { typed: string; remove: boolean; replacing: boolean }
-export const NO_KEY_EDIT: KeyEdit = { typed: "", remove: false, replacing: false }
+/** A typed key remembers the host it was typed for. */
+export type KeyEdit = { typed: string; host: string | null; remove: boolean; replacing: boolean }
+export const NO_KEY_EDIT: KeyEdit = { typed: "", host: null, remove: false, replacing: false }
 
 export type Change = {
   set: Partial<Record<SettingKey, string | number | boolean>>
@@ -47,6 +54,8 @@ const TARGETS = {
   local: { address: "local_base_url", model: "local_model", secret: "local_api_key" },
   embedding: { address: "embedding_base_url", model: "embedding_model", secret: "embedding_api_key" },
 } as const
+
+const ADDRESS_OF = { cloud_api_key: "cloud_base_url", local_api_key: "local_base_url", embedding_api_key: "embedding_base_url" } as const
 
 const isEmpty = (edit: string | boolean | null) => edit === null || (typeof edit === "string" && edit.trim() === "")
 
@@ -95,8 +104,11 @@ export function cardChange(
     const value = parsed(name, edit)
     if (!isUnchanged(view, name, value)) change.set[name] = value
   }
-  if (key?.edit.typed.trim()) change.secrets[key.name] = key.edit.typed.trim()
-  else if (key?.edit.remove) change.secrets[key.name] = null
+  if (key) {
+    const { typed, remove } = keyToSend(view, key.name, edits, key.edit)
+    if (typed.trim()) change.secrets[key.name] = typed.trim()
+    else if (remove) change.secrets[key.name] = null
+  }
   return change
 }
 
@@ -114,6 +126,32 @@ function addressInForce(view: ServerView, name: SecretName): string {
   return inForce(view, "cloud_base_url")
 }
 
+/** Stands for the address only the server knows: the one a saved address goes back to. No host looks like this. */
+const HANDED_BACK = "(handed back)"
+
+/** The host a key would go to if the card were tested or saved now. Text that names no host stands for itself. */
+function keyHost(view: ServerView, name: SecretName, edits: Edits): string {
+  const address = ADDRESS_OF[name]
+  const edit = edits[address]
+  if (edit !== undefined && isEmpty(edit) && view.sources[address] === "saved") return HANDED_BACK
+  const text = edit === undefined || isEmpty(edit) ? addressInForce(view, name) : String(edit).trim()
+  return hostOf(text) ?? text
+}
+
+/** The key edit after typing: the key is meant for the address the card shows at that moment. */
+export const typeKey = (view: ServerView, name: SecretName, edits: Edits, edit: KeyEdit, typed: string): KeyEdit => ({
+  ...edit,
+  typed,
+  host: keyHost(view, name, edits),
+})
+
+/**
+ * The key edit as it applies to the address the card shows now. A key typed for another host is left out,
+ * and applies again only when the address is back on its own host. Whatever shows, tests or saves a key uses this.
+ */
+export const keyToSend = (view: ServerView, name: SecretName, edits: Edits, edit: KeyEdit): KeyEdit =>
+  edit.typed && edit.host !== keyHost(view, name, edits) ? { ...edit, typed: "" } : edit
+
 export type KeyField = {
   message: string | null
   warning: boolean
@@ -122,30 +160,99 @@ export type KeyField = {
   canRemove: boolean
   canCancel: boolean
 }
+const KEY_FIELD: KeyField = { message: null, warning: false, input: true, canReplace: false, canRemove: false, canCancel: false }
+const KEY_GOES: KeyField = { ...KEY_FIELD, message: "The key is removed when you save.", input: false, canCancel: true }
 
-/** What the key field shows. `address` is the one in the form, or null when the card has not changed it. */
-export function keyField(view: ServerView, name: SecretName, address: string | null, edit: KeyEdit): KeyField {
-  const field: KeyField = { message: null, warning: false, input: true, canReplace: false, canRemove: false, canCancel: false }
-
-  if (edit.remove) return { ...field, message: "The key is removed when you save.", input: false, canCancel: true }
-  if (view.unreadable.includes(name))
-    return { ...field, message: "The saved key can no longer be read. Enter it again.", warning: true, canRemove: true }
+/** What the key field shows for the address in the card. */
+export function keyField(view: ServerView, name: SecretName, edits: Edits, edit: KeyEdit): KeyField {
+  if (edit.remove) return KEY_GOES
 
   const usable = view.secrets[name]
-  const movesHost = !!address?.trim() && hostOf(address.trim()) !== hostOf(addressInForce(view, name))
-  if (view.other_host.includes(name) || (usable && movesHost))
-    return {
-      ...field,
-      message: "The saved key belongs to another address. Enter the key for this one.",
-      warning: true,
-      canRemove: true,
-    }
+  const host = keyHost(view, name, edits)
+  const movesHost = host !== HANDED_BACK && host !== keyHost(view, name, {})
+  const fromFile = usable && view.sources[name] === "environment"
+  const inUse = (message: string, canRemove: boolean): KeyField =>
+    edit.replacing ? { ...KEY_FIELD, message, canCancel: true } : { ...KEY_FIELD, message, input: false, canReplace: true, canRemove }
 
-  if (!usable) return field
-  const message = "A key is saved."
-  if (edit.replacing) return { ...field, message, canCancel: true }
-  return { ...field, message, input: false, canReplace: true, canRemove: true }
+  if (fromFile && !movesHost) return inUse("A key from the environment file is used.", false)
+  if (view.unreadable.includes(name))
+    return { ...KEY_FIELD, message: "The saved key can no longer be read. Enter it again.", warning: true, canRemove: true }
+  if (view.other_host.includes(name) || (usable && !fromFile && movesHost))
+    return { ...KEY_FIELD, message: "The saved key belongs to another address. Enter the key for this one.", warning: true, canRemove: true }
+  if (usable && !fromFile) return inUse("A key is saved.", true)
+  if (edit.typed && !keyToSend(view, name, edits, edit).typed)
+    return { ...KEY_FIELD, message: "The key you typed is for another address. Enter the key for this one.", warning: true }
+  return KEY_FIELD
 }
+
+/** The embedder's own key while the cloud provider is chosen: it can only be removed. Null when none is saved. */
+export function unusedEmbedderKey(view: ServerView, edit: KeyEdit): KeyField | null {
+  const name = "embedding_api_key"
+  const saved = (view.secrets[name] && view.sources[name] !== "environment") || view.unreadable.includes(name) || view.other_host.includes(name)
+  if (edit.remove) return KEY_GOES
+  return saved ? { ...KEY_FIELD, message: "A key for your own server is saved.", input: false, canRemove: true } : null
+}
+
+/** Whether a saved value goes back to the environment file, and not to the default, when it is unset. */
+const environmentSets = (view: ServerView, key: SettingKey) => !view.environment || view.environment.includes(key)
+
+/** Under a field: where its value comes from, or for a saved one the button that goes back. */
+export function sourceNote(view: ServerView, key: SettingKey, change: Change): { text: string } | { handBack: string } | null {
+  const source = view.sources[key]
+  if (source === "environment" && change.set[key] === undefined) {
+    const isPrice = key === "price_in_per_m" || key === "price_out_per_m"
+    return { text: isPrice ? "Set in the environment file. Remove it there to hide the estimate." : "From the environment file" }
+  }
+  if (source !== "saved") return null
+  const fromFile = environmentSets(view, key)
+  if (change.unset.includes(key)) return { text: fromFile ? "The environment file applies after you save." : "The default applies after you save." }
+  return { handBack: fromFile ? "Use the environment file" : "Use the default" }
+}
+
+type ProviderAddress = "cloud_base_url" | "local_base_url"
+
+/** The provider list of a card. Custom is a choice of its own: the address it starts from may still be a preset's. */
+export function providerChoice(presets: Preset[], view: ServerView, address: ProviderAddress, edits: Edits, choseCustom: boolean) {
+  if (cardChange(view, [address], edits).unset.length > 0) {
+    const label = environmentSets(view, address) ? "From the environment file" : "The default"
+    const handedBack: Preset = { id: "handed-back", label, baseUrl: null, needsKey: presets.some((p) => p.needsKey), hint: "" }
+    return { options: [handedBack, ...presets], selected: handedBack, canType: true }
+  }
+  const selected = choseCustom ? presets.find((p) => p.id === "custom")! : presetFor(presets, fieldText(view, address, edits))
+  return { options: presets, selected, canType: selected.id === "custom" }
+}
+
+/** The address a choice from the provider list puts in the card. */
+export function chooseProvider(presets: Preset[], view: ServerView, address: ProviderAddress, edits: Edits, id: string): string {
+  if (id === "custom") return fieldText(view, address, edits) || inForce(view, address)
+  return presets.find((p) => p.id === id)?.baseUrl ?? OPENAI_ADDRESS
+}
+
+/** The memory card's choice. `choseOwn` tells an own server that has no address yet from the cloud provider. */
+export function memoryChoice(view: ServerView, edits: Edits, choseOwn: boolean) {
+  const inUse = view.settings.embedding_base_url
+  const typed = edits.embedding_base_url
+  const own = typed === undefined ? choseOwn || !!inUse : typed !== null
+  return {
+    own,
+    incomplete: own && !inUse && !fieldText(view, "embedding_base_url", edits).trim(),
+    environmentWins: view.sources.embedding_base_url === "environment" || !!view.environment?.includes("embedding_base_url"),
+  }
+}
+
+/** The edits after choosing between the cloud provider and an own server. */
+export function chooseEmbedder(view: ServerView, edits: Edits, own: boolean): Edits {
+  const next = { ...edits }
+  if (own || !view.settings.embedding_base_url) delete next.embedding_base_url
+  else next.embedding_base_url = null
+  return next
+}
+
+export const ENVIRONMENT_HAS_EMBEDDER = "The environment file sets an address for memory indexing. Remove it there to use the cloud provider."
+
+/** What the memory card says after a save: an address in the environment file outlasts the choice of the cloud provider. */
+export const memorySaved = (choseOwn: boolean, after: ServerView): { ok: boolean; text: string } =>
+  !choseOwn && after.settings.embedding_base_url ? { ok: false, text: ENVIRONMENT_HAS_EMBEDDER } : { ok: true, text: "Saved." }
 
 export type TestBody = { target: Target; base_url?: string; model?: string; api_key?: string }
 
@@ -233,8 +340,9 @@ export async function saveServerSettings(
 export async function runModelTest(body: TestBody, fetchImpl: typeof fetch = fetch): Promise<TestResult> {
   try {
     const res = await send("/api/ai/test", "POST", body, fetchImpl)
-    const answer = await res.json()
-    return res.ok ? answer : { ok: false, error: detailOf(answer) ?? undefined }
+    const answer = await res.json().catch(() => null)
+    if (res.ok && answer) return answer
+    return { ok: false, error: detailOf(answer) ?? "The test could not be run." }
   } catch {
     return { ok: false, error: UNREACHABLE }
   }

@@ -28,10 +28,11 @@ export const LOCAL_PRESETS: Preset[] = [
 
 export const trimAddress = (address: string) => address.trim().replace(/\/+$/, "")
 
-/** The host with its port, in lower case, or null when the address is not a web address. */
+/** The host in lower case and always with its port, or null when the address is not a web address. */
 export function hostOf(address: string): string | null {
   try {
-    return new URL(address).host || null
+    const { protocol, hostname, port } = new URL(address)
+    return hostname ? `${hostname}:${port || (protocol === "https:" ? 443 : 80)}` : null
   } catch {
     return null
   }

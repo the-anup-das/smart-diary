@@ -25,7 +25,7 @@ async function isCached(path: string) {
 }
 
 describe("the offline cache", () => {
-  it.each(["/api/entries/by-date", "/api/entries/today", "/api/users/me", "/api/auth/"])(
+  it.each(["/api/entries/by-date", "/api/entries/today", "/api/users/me", "/api/server/settings", "/api/auth/"])(
     "never holds %s, which would be an old copy when the server is slow",
     (path) => {
       expect(config).toContain(`"${path}"`)

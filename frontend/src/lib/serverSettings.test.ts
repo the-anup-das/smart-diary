@@ -1,16 +1,27 @@
 import { describe, expect, it } from "vitest"
-import { OPENAI_ADDRESS } from "./providers"
+import { CLOUD_PRESETS, LOCAL_PRESETS, OPENAI_ADDRESS, hostOf } from "./providers"
 import {
+  type Edits,
+  type KeyEdit,
   type ServerView,
   cardChange,
+  chooseEmbedder,
+  chooseProvider,
   hasChange,
   keyField,
+  keyToSend,
   loadServerSettings,
+  memoryChoice,
+  memorySaved,
   NO_KEY_EDIT,
+  providerChoice,
   runModelTest,
   saveServerSettings,
+  sourceNote,
   testBody,
   testLine,
+  typeKey,
+  unusedEmbedderKey,
   withoutSent,
 } from "./serverSettings"
 
@@ -97,11 +108,11 @@ describe("cardChange", () => {
   })
 
   it("sends a typed key, null for a removed one, and never an empty one", () => {
-    const secret = (typed: string, remove = false) =>
-      cardChange(view(), cloud, {}, { name: "cloud_api_key", edit: { typed, remove, replacing: false } }).secrets
-    expect(secret(" sk-1 ")).toEqual({ cloud_api_key: "sk-1" })
-    expect(secret("", true)).toEqual({ cloud_api_key: null })
-    expect(secret("   ")).toEqual({})
+    const secrets = (edit: KeyEdit) => cardChange(view(), cloud, {}, { name: "cloud_api_key", edit }).secrets
+    const typed = (text: string) => typeKey(view(), "cloud_api_key", {}, NO_KEY_EDIT, text)
+    expect(secrets(typed(" sk-1 "))).toEqual({ cloud_api_key: "sk-1" })
+    expect(secrets({ ...NO_KEY_EDIT, remove: true })).toEqual({ cloud_api_key: null })
+    expect(secrets(typed("   "))).toEqual({})
   })
 
   it("knows whether there is anything to send", () => {
@@ -118,23 +129,110 @@ describe("withoutSent", () => {
     }))
 })
 
+describe("a typed key", () => {
+  const cloud = ["cloud_base_url", "cloud_model"] as const
+  const openrouter: Edits = { cloud_base_url: "https://openrouter.ai/api/v1" }
+  const groq: Edits = { cloud_base_url: "https://api.groq.com/openai/v1" }
+  const typedAt = (edits: Edits, v = view()) => typeKey(v, "cloud_api_key", edits, NO_KEY_EDIT, "sk-or")
+
+  it("is not sent to the provider chosen after it, by Test or by Save", () => {
+    const key = typedAt(openrouter)
+    expect(testBody("cloud", view(), openrouter, key)?.api_key).toBe("sk-or")
+    expect(testBody("cloud", view(), groq, key)).toEqual({ target: "cloud", base_url: "https://api.groq.com/openai/v1" })
+    expect(cardChange(view(), cloud, groq, { name: "cloud_api_key", edit: key }).secrets).toEqual({})
+    expect(keyToSend(view(), "cloud_api_key", groq, key).typed).toBe("")
+  })
+
+  it("is not sent to a half-typed address, and is still there when the address is complete", () => {
+    const key = typedAt({ cloud_base_url: "https://ai.example.com/v1" })
+    for (const text of ["https://ai.example.co", "https://ai", "https://", "ai.example.com", "http://ai.example.com/v1", "https://ai.example.com:8443/v1"])
+      expect(testBody("cloud", view(), { cloud_base_url: text }, key)?.api_key).toBeUndefined()
+    for (const text of ["https://ai.example.com", "https://AI.example.com:443/v2/"])
+      expect(testBody("cloud", view(), { cloud_base_url: text }, key)?.api_key).toBe("sk-or")
+  })
+
+  it("belongs to the address in force when the card has not changed it", () => {
+    const key = typedAt({})
+    expect(testBody("cloud", view(), { cloud_base_url: OPENAI_ADDRESS }, key)?.api_key).toBe("sk-or")
+    expect(testBody("cloud", view(), groq, key)?.api_key).toBeUndefined()
+    // Emptying a field that is not saved changes nothing on the server.
+    expect(testBody("cloud", view(), { cloud_base_url: "" }, key)?.api_key).toBe("sk-or")
+  })
+
+  it("does not go to the environment file's address, which the page does not know, unless it was typed for it", () => {
+    const v = withSettings({ cloud_base_url: "https://openrouter.ai/api/v1" }, { sources: { cloud_base_url: "saved" } })
+    const handedBack: Edits = { cloud_base_url: "" }
+    const secrets = (edits: Edits, edit: KeyEdit) => cardChange(v, cloud, edits, { name: "cloud_api_key", edit }).secrets
+    expect(secrets(handedBack, typedAt({}, v))).toEqual({})
+    expect(secrets(handedBack, typedAt(handedBack, v))).toEqual({ cloud_api_key: "sk-or" })
+    expect(secrets(groq, typedAt(handedBack, v))).toEqual({})
+  })
+
+  it("follows the same rule for the local model and for memory indexing", () => {
+    const v = withSettings({ embedding_base_url: "http://nas:8081/v1" }, { sources: { embedding_base_url: "saved", local_base_url: "saved" } })
+    const local = typeKey(v, "local_api_key", {}, NO_KEY_EDIT, "k")
+    expect(testBody("local", v, {}, local)?.api_key).toBe("k")
+    expect(testBody("local", v, { local_base_url: "http://llm-server:8081/v1" }, local)?.api_key).toBeUndefined()
+    const embedder = typeKey(v, "embedding_api_key", {}, NO_KEY_EDIT, "k")
+    expect(testBody("embedding", v, {}, embedder)?.api_key).toBe("k")
+    expect(testBody("embedding", v, { embedding_base_url: "http://other:8081/v1" }, embedder)?.api_key).toBeUndefined()
+    expect(testBody("embedding", v, { embedding_base_url: null }, embedder)?.api_key).toBeUndefined()
+    expect(cardChange(v, ["embedding_base_url"], { embedding_base_url: null }, { name: "embedding_api_key", edit: embedder }).secrets).toEqual({})
+  })
+
+  it("never reaches another host, whatever the order of clicks", () => {
+    const v = withSettings({ cloud_base_url: "https://openrouter.ai/api/v1" }, { sources: { cloud_base_url: "saved" } })
+    const addresses = ["https://api.groq.com/openai/v1", "https://openrouter.ai/api/v1", "https://api.gro", "api.groq.com", "", OPENAI_ADDRESS]
+    // The host the server will use, worked out from what is sent and not from the code under test.
+    const destination = (edits: Edits) => {
+      const change = cardChange(v, cloud, edits)
+      if (change.unset.length) return "handed back"
+      const address = change.set.cloud_base_url ?? v.settings.cloud_base_url!
+      return hostOf(String(address)) ?? String(address)
+    }
+    let sent = 0
+    const walk = (edits: Edits, key: KeyEdit, depth: number) => {
+      const saved = cardChange(v, cloud, edits, { name: "cloud_api_key", edit: key }).secrets.cloud_api_key
+      const tested = testBody("cloud", v, edits, key)?.api_key
+      for (const value of [saved, tested])
+        if (value) {
+          expect(value).toBe(`key for ${destination(edits)}`)
+          sent++
+        }
+      if (depth === 0) return
+      for (const address of addresses) walk({ cloud_base_url: address }, key, depth - 1)
+      walk(edits, typeKey(v, "cloud_api_key", edits, key, `key for ${destination(edits)}`), depth - 1)
+    }
+    walk({}, NO_KEY_EDIT, 4)
+    expect(sent).toBeGreaterThan(100)
+  })
+})
+
 describe("keyField", () => {
-  const saved = view({ secrets: { cloud_api_key: true, local_api_key: false, embedding_api_key: false } })
-  const field = (v: ServerView, address: string | null = null, edit = NO_KEY_EDIT) => keyField(v, "cloud_api_key", address, edit)
+  const secrets = { cloud_api_key: true, local_api_key: false, embedding_api_key: false }
+  const saved = view({ secrets })
+  const at = (address?: string): Edits => (address === undefined ? {} : { cloud_base_url: address })
+  const field = (v: ServerView, address?: string, edit = NO_KEY_EDIT) => keyField(v, "cloud_api_key", at(address), edit)
 
   it("asks for a key when none is saved", () =>
     expect(field(view())).toEqual({ message: null, warning: false, input: true, canReplace: false, canRemove: false, canCancel: false }))
 
-  it("offers to replace or remove a saved key", () =>
-    expect(field(saved)).toEqual({ message: "A key is saved.", warning: false, input: false, canReplace: true, canRemove: true, canCancel: false }))
+  it("offers to replace or remove a saved key", () => {
+    const expected = { message: "A key is saved.", warning: false, input: false, canReplace: true, canRemove: true, canCancel: false }
+    expect(field(saved)).toEqual(expected)
+    expect(field(view({ secrets, sources: { cloud_api_key: "saved" } }))).toEqual(expected)
+  })
 
   it("opens the field to replace it", () =>
-    expect(field(saved, null, { typed: "", remove: false, replacing: true })).toMatchObject({ message: "A key is saved.", input: true, canCancel: true }))
+    expect(field(saved, undefined, { ...NO_KEY_EDIT, replacing: true })).toMatchObject({ message: "A key is saved.", input: true, canCancel: true }))
 
-  it("says when the key can no longer be read", () => {
-    const f = field(view({ unreadable: ["cloud_api_key"] }))
-    expect(f).toMatchObject({ message: "The saved key can no longer be read. Enter it again.", warning: true, input: true, canRemove: true })
-  })
+  it("says when the key can no longer be read", () =>
+    expect(field(view({ unreadable: ["cloud_api_key"], sources: { cloud_api_key: "none" } }))).toMatchObject({
+      message: "The saved key can no longer be read. Enter it again.",
+      warning: true,
+      input: true,
+      canRemove: true,
+    }))
 
   const other = "The saved key belongs to another address. Enter the key for this one."
 
@@ -147,29 +245,168 @@ describe("keyField", () => {
     expect(field(saved, "https://api.openai.com/v2")).toMatchObject({ message: "A key is saved." })
   })
 
-  it("does not guess while the address is empty", () => expect(field(saved, "")).toMatchObject({ message: "A key is saved." }))
+  it("does not guess while the address is empty", () => {
+    expect(field(saved, "")).toMatchObject({ message: "A key is saved." })
+    expect(field(view({ secrets, sources: { cloud_base_url: "saved" } }), "")).toMatchObject({ message: "A key is saved." })
+  })
 
   it("says that a removed key goes when the card is saved", () =>
-    expect(field(saved, null, { typed: "", remove: true, replacing: false })).toMatchObject({
+    expect(field(saved, undefined, { ...NO_KEY_EDIT, remove: true })).toMatchObject({
       message: "The key is removed when you save.",
       input: false,
       canRemove: false,
       canCancel: true,
     }))
+
+  it("says when the key comes from the environment file, which this page cannot remove", () => {
+    const fromFile = view({ secrets, sources: { cloud_api_key: "environment" } })
+    const message = "A key from the environment file is used."
+    expect(field(fromFile)).toMatchObject({ message, warning: false, input: false, canReplace: true, canRemove: false })
+    expect(field(fromFile, undefined, { ...NO_KEY_EDIT, replacing: true })).toMatchObject({ message, input: true, canCancel: true })
+    // It is in use, whatever became of a saved one.
+    expect(field({ ...fromFile, other_host: ["cloud_api_key"] })).toMatchObject({ message, warning: false })
+    // It does not follow to another host.
+    expect(field(fromFile, "https://api.groq.com/openai/v1")).toMatchObject({ message: null, input: true, canReplace: false })
+  })
+
+  it("says why a key that was typed for another address is gone from the field", () => {
+    const key = typeKey(view(), "cloud_api_key", {}, NO_KEY_EDIT, "sk-1")
+    expect(field(view(), undefined, key)).toMatchObject({ message: null })
+    expect(field(view(), "https://api.groq.com/openai/v1", key)).toMatchObject({
+      message: "The key you typed is for another address. Enter the key for this one.",
+      warning: true,
+      input: true,
+    })
+  })
+})
+
+describe("sourceNote", () => {
+  const note = (v: ServerView, edits: Edits = {}) => sourceNote(v, "cloud_model", cardChange(v, ["cloud_model"], edits))
+
+  it("names the environment file until the value is changed", () => {
+    const v = view({ sources: { cloud_model: "environment" } })
+    expect(note(v)).toEqual({ text: "From the environment file" })
+    expect(note(v, { cloud_model: "new" })).toBeNull()
+    expect(note(view({ sources: { cloud_model: "default" } }))).toBeNull()
+  })
+
+  it("offers what a saved value goes back to", () => {
+    const covering = view({ sources: { cloud_model: "saved" }, environment: ["cloud_model"] })
+    expect(note(covering)).toEqual({ handBack: "Use the environment file" })
+    expect(note(covering, { cloud_model: "" })).toEqual({ text: "The environment file applies after you save." })
+    const alone = view({ sources: { cloud_model: "saved" }, environment: ["local_model"] })
+    expect(note(alone)).toEqual({ handBack: "Use the default" })
+    expect(note(alone, { cloud_model: "" })).toEqual({ text: "The default applies after you save." })
+  })
+
+  it("offers the environment file where an older server does not say what it sets", () =>
+    expect(note(view({ sources: { cloud_model: "saved" } }))).toEqual({ handBack: "Use the environment file" }))
+
+  it("says how to hide the estimate when a price is set in the environment file", () => {
+    const v = withSettings({ price_in_per_m: 2 }, { sources: { price_in_per_m: "environment" } })
+    const text = "Set in the environment file. Remove it there to hide the estimate."
+    expect(sourceNote(v, "price_in_per_m", nothing)).toEqual({ text })
+    expect(sourceNote(v, "price_in_per_m", cardChange(v, ["price_in_per_m"], { price_in_per_m: "" }))).toEqual({ text })
+  })
+})
+
+describe("providerChoice", () => {
+  const saved = withSettings({ cloud_base_url: "https://openrouter.ai/api/v1" }, { sources: { cloud_base_url: "saved" }, environment: ["cloud_base_url"] })
+  const choice = (v: ServerView, edits: Edits = {}, custom = false) => providerChoice(CLOUD_PRESETS, v, "cloud_base_url", edits, custom)
+
+  it("follows the address, unless Custom was chosen", () => {
+    expect(choice(saved)).toMatchObject({ selected: { id: "openrouter" }, options: CLOUD_PRESETS, canType: false })
+    expect(choice(saved, { cloud_base_url: "https://api.groq.com/openai/v1" })).toMatchObject({ selected: { id: "groq" } })
+    expect(choice(saved, {}, true)).toMatchObject({ selected: { id: "custom" }, canType: true })
+  })
+
+  it("names the environment file, not Custom, while the address goes back to it", () => {
+    for (const custom of [false, true]) {
+      const pending = choice(saved, { cloud_base_url: "" }, custom)
+      expect(pending.selected.label).toBe("From the environment file")
+      expect(pending.options).toHaveLength(CLOUD_PRESETS.length + 1)
+      expect(pending.options).toContain(pending.selected)
+      expect(pending.canType).toBe(true)
+    }
+    expect(choice({ ...saved, environment: [] }, { cloud_base_url: "" }).selected.label).toBe("The default")
+  })
+
+  it("turns a choice into an address", () => {
+    const chosen = (id: string, edits: Edits = {}) => chooseProvider(CLOUD_PRESETS, saved, "cloud_base_url", edits, id)
+    expect(chosen("groq")).toBe("https://api.groq.com/openai/v1")
+    expect(chosen("openai")).toBe(OPENAI_ADDRESS)
+    expect(chosen("custom", { cloud_base_url: "https://api.groq.com/openai/v1" })).toBe("https://api.groq.com/openai/v1")
+    expect(chosen("custom", { cloud_base_url: "" })).toBe("https://openrouter.ai/api/v1")
+    expect(chooseProvider(LOCAL_PRESETS, view(), "local_base_url", {}, "ollama")).toBe("http://host.docker.internal:11434/v1")
+  })
+})
+
+describe("memory indexing", () => {
+  const own = withSettings({ embedding_base_url: "http://nas:8081/v1" }, { sources: { embedding_base_url: "saved" }, environment: [] })
+  const fromFile = withSettings({ embedding_base_url: "http://embed:1/v1" }, { sources: { embedding_base_url: "environment" } })
+
+  it("shows the embedder in force until another is chosen", () => {
+    expect(memoryChoice(view(), {}, false)).toEqual({ own: false, incomplete: false, environmentWins: false })
+    expect(memoryChoice(own, {}, false)).toEqual({ own: true, incomplete: false, environmentWins: false })
+    expect(memoryChoice(own, { embedding_base_url: null }, false)).toMatchObject({ own: false })
+  })
+
+  it("is incomplete while an own server has no address", () => {
+    expect(memoryChoice(view(), {}, true)).toMatchObject({ own: true, incomplete: true })
+    expect(memoryChoice(view(), { embedding_base_url: " " }, true)).toMatchObject({ own: true, incomplete: true })
+    expect(memoryChoice(view(), { embedding_base_url: "http://nas:8081" }, true)).toMatchObject({ own: true, incomplete: false })
+    expect(memoryChoice(own, { embedding_base_url: "" }, false)).toMatchObject({ own: true, incomplete: false })
+  })
+
+  it("knows when the environment file keeps its own address", () => {
+    expect(memoryChoice(fromFile, {}, false)).toMatchObject({ environmentWins: true })
+    expect(memoryChoice({ ...own, environment: ["embedding_base_url"] }, {}, false)).toMatchObject({ environmentWins: true })
+  })
+
+  it("chooses by unsetting the address, and keeps the other fields", () => {
+    const edits: Edits = { embedding_model: "m", embedding_base_url: "http://other/v1" }
+    expect(chooseEmbedder(own, edits, false)).toEqual({ embedding_model: "m", embedding_base_url: null })
+    expect(chooseEmbedder(own, { embedding_model: "m", embedding_base_url: null }, true)).toEqual({ embedding_model: "m" })
+    expect(chooseEmbedder(view(), edits, false)).toEqual({ embedding_model: "m" })
+  })
+
+  it("warns after a save that the environment file's address still applies", () => {
+    expect(memorySaved(false, view())).toEqual({ ok: true, text: "Saved." })
+    expect(memorySaved(true, own)).toEqual({ ok: true, text: "Saved." })
+    expect(memorySaved(false, fromFile)).toEqual({
+      ok: false,
+      text: "The environment file sets an address for memory indexing. Remove it there to use the cloud provider.",
+    })
+  })
+
+  it("lets a saved embedder key be removed while the cloud provider is chosen", () => {
+    const removable = { message: "A key for your own server is saved.", input: false, canReplace: false, canRemove: true, warning: false, canCancel: false }
+    const secrets = { cloud_api_key: false, local_api_key: false, embedding_api_key: true }
+    expect(unusedEmbedderKey(view({ other_host: ["embedding_api_key"] }), NO_KEY_EDIT)).toEqual(removable)
+    expect(unusedEmbedderKey(view({ unreadable: ["embedding_api_key"] }), NO_KEY_EDIT)).toEqual(removable)
+    expect(unusedEmbedderKey(view({ secrets }), NO_KEY_EDIT)).toEqual(removable)
+    expect(unusedEmbedderKey(view({ secrets, sources: { embedding_api_key: "environment" } }), NO_KEY_EDIT)).toBeNull()
+    expect(unusedEmbedderKey(view(), NO_KEY_EDIT)).toBeNull()
+    const remove = { ...NO_KEY_EDIT, remove: true }
+    expect(unusedEmbedderKey(own, remove)).toMatchObject({ message: "The key is removed when you save.", canRemove: false, canCancel: true })
+    const change = cardChange(own, ["embedding_base_url"], { embedding_base_url: null }, { name: "embedding_api_key", edit: remove })
+    expect(change).toEqual({ set: {}, unset: ["embedding_base_url"], secrets: { embedding_api_key: null } })
+  })
 })
 
 describe("testBody", () => {
   it("sends only the target when nothing is changed", () => expect(testBody("cloud", view(), {}, NO_KEY_EDIT)).toEqual({ target: "cloud" }))
 
-  it("sends the unsaved values", () =>
-    expect(
-      testBody("local", view(), { local_base_url: "http://nas:8080/v1/", local_model: "m" }, { typed: " k ", remove: false, replacing: false }),
-    ).toEqual({ target: "local", base_url: "http://nas:8080/v1", model: "m", api_key: "k" }))
+  it("sends the unsaved values", () => {
+    const edits = { local_base_url: "http://nas:8080/v1/", local_model: "m" }
+    const key = typeKey(view(), "local_api_key", edits, NO_KEY_EDIT, " k ")
+    expect(testBody("local", view(), edits, key)).toEqual({ target: "local", base_url: "http://nas:8080/v1", model: "m", api_key: "k" })
+  })
 
   it("cannot test a value that only the server knows, or a key that is about to go", () => {
     const v = view({ sources: { cloud_model: "saved" } })
     expect(testBody("cloud", v, { cloud_model: "" }, NO_KEY_EDIT)).toBeNull()
-    expect(testBody("cloud", v, {}, { typed: "", remove: true, replacing: false })).toBeNull()
+    expect(testBody("cloud", v, {}, { ...NO_KEY_EDIT, remove: true })).toBeNull()
   })
 
   it("names the cloud address when memory is about to move back to the cloud provider", () => {
@@ -246,6 +483,8 @@ describe("requests", () => {
   it("turns a refused test into a failed one", async () => {
     expect(await runModelTest({ target: "cloud" }, answering({ ok: true, latency_ms: 1 }).impl)).toEqual({ ok: true, latency_ms: 1 })
     expect(await runModelTest({ target: "cloud" }, answering({ detail: "Too many requests" }, 429).impl)).toEqual({ ok: false, error: "Too many requests" })
+    const page = answering("<html>Bad gateway</html>", 502).impl
+    expect(await runModelTest({ target: "cloud" }, page)).toEqual({ ok: false, error: "The test could not be run." })
     expect(await runModelTest({ target: "cloud" }, down)).toEqual({ ok: false, error: "Could not reach the backend." })
   })
 })

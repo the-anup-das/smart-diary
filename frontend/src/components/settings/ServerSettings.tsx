@@ -3,25 +3,36 @@ import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
-import { CLOUD_PRESETS, LOCAL_PRESETS, OPENAI_ADDRESS, type Preset, presetFor } from "@/lib/providers"
+import { CLOUD_PRESETS, LOCAL_PRESETS, type Preset } from "@/lib/providers"
 import {
   type Change,
   type Edits,
   type KeyEdit,
+  type KeyField,
   type SecretName,
   type ServerView,
   type SettingKey,
   type Target,
   type TestResult,
   cardChange,
+  chooseEmbedder,
+  chooseProvider,
+  ENVIRONMENT_HAS_EMBEDDER,
   fieldText,
   hasChange,
   keyField,
+  keyToSend,
   loadServerSettings,
+  memoryChoice,
+  memorySaved,
   NO_KEY_EDIT,
+  providerChoice,
   runModelTest,
   saveServerSettings,
+  sourceNote,
   testBody,
+  typeKey,
+  unusedEmbedderKey,
   withoutSent,
 } from "@/lib/serverSettings"
 import { ListedModels, ModelTestResult } from "./ModelTestResult"
@@ -29,8 +40,6 @@ import { ListedModels, ModelTestResult } from "./ModelTestResult"
 const inputClass = "w-full rounded-xl border border-black/10 dark:border-white/10 bg-transparent px-3 py-2 text-sm font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
 const linkClass = "text-xs font-medium text-primary hover:underline cursor-pointer"
 const noteClass = "text-xs text-gray-500"
-
-const ENVIRONMENT_HAS_EMBEDDER = "The environment file sets an address for memory indexing. Remove it there to use the cloud provider."
 
 type Save = (change: Change) => Promise<{ view: ServerView | null; error: string | null }>
 type CardProps = { view: ServerView; save: Save; saving: boolean }
@@ -95,20 +104,20 @@ function useCard({ view, save }: CardProps, keys: readonly SettingKey[], secret?
     touched()
     setKeyEdit(next)
   }
-  const reset = (name: SettingKey) => {
+  const replaceEdits = (next: Edits) => {
     touched()
-    setEdits((now) => Object.fromEntries(Object.entries(now).filter(([k]) => k !== name)))
+    setEdits(next)
   }
 
   const change = cardChange(view, keys, edits, secret && { name: secret, edit: key })
 
-  const submit = async (describe: (after: ServerView) => string = () => "Saved.") => {
+  const submit = async (describe: (after: ServerView) => { ok: boolean; text: string } = () => ({ ok: true, text: "Saved." })) => {
     setMessage(null)
     const { view: after, error } = await save(change)
     if (after) {
       setEdits((now) => withoutSent(now, edits))
       setKeyEdit((now) => (now === key ? NO_KEY_EDIT : now))
-      setMessage({ ok: true, text: describe(after) })
+      setMessage(describe(after))
     } else {
       setMessage({ ok: false, text: error ?? "" })
     }
@@ -132,7 +141,7 @@ function useCard({ view, save }: CardProps, keys: readonly SettingKey[], secret?
     }
   }
 
-  return { view, edits, edit, reset, key, editKey, change, submit, message, testing, result, test }
+  return { view, edits, edit, replaceEdits, key, editKey, change, submit, message, testing, result, test }
 }
 type CardState = ReturnType<typeof useCard>
 
@@ -167,23 +176,20 @@ function LocalCard(props: CardProps) {
 function MemoryCard(props: CardProps) {
   const { view, saving } = props
   const card = useCard(props, ["embedding_base_url", "embedding_model", "embedding_dims"], "embedding_api_key")
-  // Chosen here while no address is in force yet, so there is nothing else to tell it from.
   const [choseOwn, setChoseOwn] = React.useState(false)
-  const typed = card.edits.embedding_base_url
-  const own = typed === undefined ? choseOwn || !!view.settings.embedding_base_url : typed !== null
-  const incomplete = own && !view.settings.embedding_base_url && !fieldText(view, "embedding_base_url", card.edits).trim()
+  const { own, incomplete, environmentWins } = memoryChoice(view, card.edits, choseOwn)
+  const unusedKey = unusedEmbedderKey(view, card.key)
 
   const choose = (ownServer: boolean) => {
     setChoseOwn(ownServer)
     card.editKey(NO_KEY_EDIT)
-    if (ownServer || !view.settings.embedding_base_url) card.reset("embedding_base_url")
-    else card.edit({ embedding_base_url: null })
+    card.replaceEdits(chooseEmbedder(view, card.edits, ownServer))
   }
 
   const submit = () =>
     card.submit((after) => {
       setChoseOwn(false)
-      return !own && after.settings.embedding_base_url ? ENVIRONMENT_HAS_EMBEDDER : "Saved."
+      return memorySaved(own, after)
     })
 
   return (
@@ -200,12 +206,13 @@ function MemoryCard(props: CardProps) {
         {own ? (
           <>
             <TextField card={card} name="embedding_base_url" label="Address" />
-            <KeyInput card={card} secret="embedding_api_key" address="embedding_base_url" optional />
+            <KeyInput card={card} secret="embedding_api_key" optional disabled={incomplete} />
           </>
         ) : (
           <div className="space-y-1">
             <p className={noteClass}>Not every provider offers this. Use Test to check.</p>
-            {view.sources.embedding_base_url === "environment" && <p className="text-xs text-danger">{ENVIRONMENT_HAS_EMBEDDER}</p>}
+            {environmentWins && <p className="text-xs text-danger">{ENVIRONMENT_HAS_EMBEDDER}</p>}
+            {unusedKey && <KeyStatus card={card} field={unusedKey} />}
           </div>
         )}
         <TextField card={card} name="embedding_model" label="Model name" />
@@ -257,15 +264,12 @@ function SettingsCard({ title, description, children }: { title: string; descrip
 function ProviderFields({ card, presets, presetLabel, address, secret }: {
   card: CardState; presets: Preset[]; presetLabel: string; address: "cloud_base_url" | "local_base_url"; secret: SecretName
 }) {
-  // Custom is a choice of its own: the address it starts from may still be a preset's.
   const [custom, setCustom] = React.useState(false)
-  const shown = fieldText(card.view, address, card.edits)
-  const preset = custom ? presets.find((p) => p.id === "custom")! : presetFor(presets, shown)
+  const { options, selected, canType } = providerChoice(presets, card.view, address, card.edits, custom)
 
   const choose = (id: string) => {
-    const chosen = presets.find((p) => p.id === id)!
     setCustom(id === "custom")
-    card.edit({ [address]: id === "custom" ? shown : (chosen.baseUrl ?? OPENAI_ADDRESS) })
+    card.edit({ [address]: chooseProvider(presets, card.view, address, card.edits, id) })
   }
 
   return (
@@ -273,14 +277,14 @@ function ProviderFields({ card, presets, presetLabel, address, secret }: {
       <div className="space-y-1">
         <label className="block text-xs text-gray-500">
           {presetLabel}
-          <select className={`${inputClass} mt-1 font-sans cursor-pointer`} value={preset.id} onChange={(e) => choose(e.target.value)}>
-            {presets.map((p) => <option key={p.id} value={p.id} className="bg-background text-foreground">{p.label}</option>)}
+          <select className={`${inputClass} mt-1 font-sans cursor-pointer`} value={selected.id} onChange={(e) => choose(e.target.value)}>
+            {options.map((p) => <option key={p.id} value={p.id} className="bg-background text-foreground">{p.label}</option>)}
           </select>
         </label>
-        <p className={noteClass}>{preset.hint}</p>
+        {selected.hint && <p className={noteClass}>{selected.hint}</p>}
       </div>
-      <TextField card={card} name={address} label="Address" readOnly={preset.id !== "custom"} onEdit={() => setCustom(true)} onHandBack={() => setCustom(false)} />
-      <KeyInput card={card} secret={secret} address={address} optional={!preset.needsKey} />
+      <TextField card={card} name={address} label="Address" readOnly={!canType} onEdit={() => setCustom(true)} onHandBack={() => setCustom(false)} />
+      <KeyInput card={card} secret={secret} optional={!selected.needsKey} />
     </>
   )
 }
@@ -312,38 +316,41 @@ function SwitchField({ card, name, label }: { card: CardState; name: SettingKey;
   )
 }
 
-/** Where a value comes from, and the way back to the environment file for a saved one. */
 function SourceNote({ card, name, onHandBack }: { card: CardState; name: SettingKey; onHandBack: () => void }) {
-  const source = card.view.sources[name]
-  if (source === "environment" && card.change.set[name] === undefined) return <p className={noteClass}>From the environment file</p>
-  if (source !== "saved") return null
-  if (card.change.unset.includes(name)) return <p className={noteClass}>The environment file applies after you save.</p>
-  return <button type="button" className={linkClass} onClick={onHandBack}>Use the environment file</button>
+  const note = sourceNote(card.view, name, card.change)
+  if (!note) return null
+  if ("text" in note) return <p className={noteClass}>{note.text}</p>
+  return <button type="button" className={linkClass} onClick={onHandBack}>{note.handBack}</button>
 }
 
-function KeyInput({ card, secret, address, optional }: { card: CardState; secret: SecretName; address: SettingKey; optional?: boolean }) {
+function KeyInput({ card, secret, optional, disabled }: { card: CardState; secret: SecretName; optional?: boolean; disabled?: boolean }) {
   const { view, edits, key, editKey } = card
   const inputId = React.useId()
   // Read-only until it is used: browsers fill a saved sign-in password into a field like this one.
   const [ready, setReady] = React.useState(false)
-  const typedAddress = edits[address]
-  const field = keyField(view, secret, typeof typedAddress === "string" ? typedAddress : null, key)
+  const field = keyField(view, secret, edits, key)
   const label = optional ? "API key (optional)" : "API key"
 
   return (
     <div className="space-y-1">
       {field.input ? <label htmlFor={inputId} className="block text-xs text-gray-500">{label}</label> : <p className="text-xs text-gray-500">{label}</p>}
       {field.input && (
-        <input id={inputId} type="password" autoComplete="off" className={inputClass} value={key.typed} readOnly={!ready}
+        <input id={inputId} type="password" autoComplete="off" className={`${inputClass} disabled:opacity-60`} value={keyToSend(view, secret, edits, key).typed} readOnly={!ready} disabled={disabled}
           onPointerDown={() => setReady(true)} onFocus={() => setReady(true)}
-          onChange={(e) => editKey({ ...key, typed: e.target.value })} spellCheck={false} />
+          onChange={(e) => editKey(typeKey(view, secret, edits, key, e.target.value))} spellCheck={false} />
       )}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        {field.message && <p className={field.warning ? "text-xs text-danger" : noteClass}>{field.message}</p>}
-        {field.canReplace && <button type="button" className={linkClass} onClick={() => editKey({ ...NO_KEY_EDIT, replacing: true })}>Replace</button>}
-        {field.canRemove && <button type="button" className={linkClass} onClick={() => editKey({ ...NO_KEY_EDIT, remove: true })}>Remove</button>}
-        {field.canCancel && <button type="button" className={linkClass} onClick={() => editKey(NO_KEY_EDIT)}>Cancel</button>}
-      </div>
+      <KeyStatus card={card} field={field} />
+    </div>
+  )
+}
+
+function KeyStatus({ card: { editKey }, field }: { card: CardState; field: KeyField }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {field.message && <p className={field.warning ? "text-xs text-danger" : noteClass}>{field.message}</p>}
+      {field.canReplace && <button type="button" className={linkClass} onClick={() => editKey({ ...NO_KEY_EDIT, replacing: true })}>Replace</button>}
+      {field.canRemove && <button type="button" className={linkClass} onClick={() => editKey({ ...NO_KEY_EDIT, remove: true })}>Remove</button>}
+      {field.canCancel && <button type="button" className={linkClass} onClick={() => editKey(NO_KEY_EDIT)}>Cancel</button>}
     </div>
   )
 }

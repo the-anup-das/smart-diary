@@ -36,4 +36,11 @@ describe("addresses", () => {
     expect(hostOf("http://nas:8081/v1")).not.toBe(hostOf("http://nas:8080/v1"))
     expect(hostOf("not an address")).toBeNull()
   })
+
+  it("fills in the port that the scheme stands for", () => {
+    expect(hostOf("http://nas")).toBe("nas:80")
+    expect(hostOf("https://nas")).toBe("nas:443")
+    expect(hostOf("https://nas:443/v1")).toBe(hostOf("https://nas/v1"))
+    expect(hostOf("http://nas:443")).toBe(hostOf("https://nas"))
+  })
 })
