@@ -26,7 +26,7 @@ Model memory strategy (handled by faster-whisper-server)
 """
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from http_clients import client_staying_at
+from http_clients import client_staying_at, directly_at_home
 from sqlalchemy.orm import Session
 from database import get_db
 from .auth import verify_session
@@ -79,7 +79,7 @@ async def _is_model_loaded() -> bool:
     try:
         # Strip trailing /v1 so we can probe the models list
         base = STT_BASE_URL.rstrip("/")
-        async with httpx.AsyncClient(timeout=3.0) as http:
+        async with httpx.AsyncClient(timeout=3.0, **directly_at_home(httpx.URL(base).host)) as http:
             res = await http.get(f"{base}/models")
         if res.status_code != 200:
             return False
@@ -112,7 +112,7 @@ async def voice_status(user_id: str = Depends(signed_in)):
     try:
         # Strip trailing /v1 to probe the base server health
         base = STT_BASE_URL.rstrip("/")
-        async with httpx.AsyncClient(timeout=2.0) as http:
+        async with httpx.AsyncClient(timeout=2.0, **directly_at_home(httpx.URL(base).host)) as http:
             res = await http.get(f"{base}/models")
             
         if res.status_code != 200:

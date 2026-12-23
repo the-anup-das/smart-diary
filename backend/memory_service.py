@@ -26,7 +26,7 @@ from typing import Callable
 
 import server_settings
 from addresses import usable_address
-from http_clients import client_staying_at
+from http_clients import client_staying_at, directly_at_home
 from llm_router import NO_KEY, OPENAI_BASE_URL, ChoiceChanged, is_openai, refusal, resolve_route, without_keys
 
 # mem0 reads this when it is imported, and sends usage statistics to its makers unless it is off.
@@ -139,6 +139,7 @@ def open_memory(preferences: dict | None = None) -> OpenMemory | None:
         # With this variable set, mem0 sends the diary to OpenRouter whatever address it is given. Nothing else here uses it.
         os.environ.pop("OPENROUTER_API_KEY", None)
         try:
+            config["vector_store"]["config"]["client"] = _store()  # mem0 would make one that can use a proxy
             client = Memory.from_config(config)
             # mem0 makes these itself. They would follow every redirect, and try again whatever was chosen meanwhile.
             for part, kind, check in ((client.llm, "llm", _check_model), (client.embedding_model, "embedder", _check_embedder)):
@@ -548,7 +549,7 @@ def _open_store():
 
 def _store() -> QdrantClient:
     host, port = _store_address()
-    return QdrantClient(host=host, port=port, timeout=5, check_compatibility=False)
+    return QdrantClient(host=host, port=port, timeout=5, check_compatibility=False, **directly_at_home(host))
 
 
 def empty_old_history() -> None:

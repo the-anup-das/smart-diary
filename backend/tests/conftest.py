@@ -57,7 +57,11 @@ def no_network(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_memory_store(monkeypatch):
     """Deleting an account goes straight to Qdrant. A test that needs a store brings its own."""
-    def refuse(**options):
-        raise ConnectionError("no store in tests")
+    class NoStore(memory_service.QdrantClient):
+        def __init__(self, **options):
+            pass
 
-    monkeypatch.setattr(memory_service, "QdrantClient", refuse)
+        def __getattribute__(self, name):
+            raise ConnectionError("no store in tests")
+
+    monkeypatch.setattr(memory_service, "QdrantClient", NoStore)

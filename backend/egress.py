@@ -3,9 +3,7 @@
 People decide from this list what they write. It therefore goes by where a request is sent, not by whether it succeeds,
 and asks the code that sends it whether anything is sent at all.
 """
-import ipaddress
 import os
-import re
 
 import langsmith.run_trees
 import langsmith.utils
@@ -13,30 +11,11 @@ import langsmith.utils
 import database
 import memory_service  # before mem0: it turns the usage statistics off unless they were chosen
 import server_settings
-from addresses import UNREADABLE
+from addresses import UNREADABLE, is_private_host
 from llm_router import cloud_route, refusal, resolve_route, shown_host
 from mem0.memory import telemetry
 
 _REFLECTION = "Reflections, chat, reviews and decisions"
-_TAILSCALE = ipaddress.ip_network("100.64.0.0/10")  # many people reach their own machines through it
-_PRIVATE_NAME = re.compile(
-    r"(?!0x|\d+$)[\w-]+"  # one label, such as a container's name; a number would be an IP address in another spelling
-    r"|.+\.(local|lan|internal|home\.arpa)")
-
-
-def is_private_host(host: str) -> bool:
-    """Whether a host, with or without a port, is this machine or on its own network."""
-    host = host.lower()
-    bracketed = re.fullmatch(r"\[(.+)\](:\d+)?", host)
-    if bracketed:
-        host = bracketed[1]
-    elif host.count(":") == 1:
-        host = host.partition(":")[0]
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return bool(_PRIVATE_NAME.fullmatch(host.rstrip(".")))
-    return address.is_loopback or address.is_private or address.is_link_local or address in _TAILSCALE
 
 
 def egress_report(preferences: dict, stt_base_url: str | None) -> dict:
