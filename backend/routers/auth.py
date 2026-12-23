@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Response, Cookie
+from fastapi import APIRouter, Depends, Header, HTTPException, status, Response, Cookie
 from sqlalchemy.orm import Session
 import bcrypt
 import hashlib
@@ -49,7 +49,9 @@ def _start_session(response: Response, user: models.User):
 def _clear_session(response: Response):
     response.delete_cookie(key="session", httponly=True, samesite="lax", path="/")
 
-def verify_session(session: str = Cookie(None), db: Session = Depends(get_db)) -> str:
+def verify_session(session: str = Cookie(None), x_diary_user: str | None = Header(None), db: Session = Depends(get_db)) -> str:
+    """Whose request this is. The cookie is the browser's, so a page that was opened for one person can send the session of
+    somebody who signed in later. A page can therefore say whose it is, and is refused then. Older pages do not say."""
     if not session:
         raise HTTPException(status_code=401, detail="Unauthorized")
     try:
@@ -66,6 +68,8 @@ def verify_session(session: str = Cookie(None), db: Session = Depends(get_db)) -
     # The account is gone, or its sessions were ended. Sessions from before accounts had an epoch count as 0.
     if epoch is None or payload.get("se", 0) != epoch:
         raise HTTPException(status_code=401, detail="Unauthorized")
+    if x_diary_user is not None and x_diary_user != user_id:
+        raise HTTPException(status_code=401, detail="Someone else is signed in.")
     return user_id
 
 def _password_fingerprint(hashed_password: str) -> str:
