@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from datetime import datetime
 from pydantic import BaseModel
 from database import get_db
+from day_entries import entry_for_day, locked, next_version
 import days
 import models
 from revisions import newest_first, plain_text, snapshot_if_needed
@@ -23,39 +23,16 @@ class EntryUpdate(BaseModel):
     user_id: str | None = None  # whose text it is; refused when someone else is signed in by now
 
 
-def _locked(query):
-    """Lock the rows until commit, and reread them even if the session has already loaded them."""
-    return query.with_for_update().populate_existing()
-
-
-def _entry_for_day(db: Session, user_id: str, day: str, lock: bool = False):
-    query = db.query(models.JournalEntry).filter(
-        models.JournalEntry.user_id == user_id,
-        models.JournalEntry.entry_day == day,
-        models.JournalEntry.is_deleted == False
-    )
-    return (_locked(query) if lock else query).first()
-
-
 def _own_entry(db: Session, user_id: str, entry_id: str, lock: bool = False):
     query = db.query(models.JournalEntry).filter(
         models.JournalEntry.id == entry_id,
         models.JournalEntry.user_id == user_id,
         models.JournalEntry.is_deleted == False
     )
-    entry = (_locked(query) if lock else query).first()
+    entry = (locked(query) if lock else query).first()
     if not entry:
         raise HTTPException(status_code=404, detail="Entry not found")
     return entry
-
-
-def _next_version(db: Session, user_id: str, day: str) -> int:
-    """The version for a new entry. It continues from the day's deleted entries, so a page still open on one of
-    them is told that its version is stale instead of writing over the new entry."""
-    highest = db.query(func.max(models.JournalEntry.version)).filter(
-        models.JournalEntry.user_id == user_id, models.JournalEntry.entry_day == day
-    ).scalar()
-    return (highest or 0) + 1
 
 
 def _replace_content(entry: models.JournalEntry, content: str) -> None:
@@ -71,7 +48,7 @@ def _stale_entry(entry: models.JournalEntry) -> HTTPException:
 
 
 def _day_response(db: Session, user_id: str, day: str) -> dict:
-    entry = _entry_for_day(db, user_id, day)
+    entry = entry_for_day(db, user_id, day)
     if not entry:
         return {"content": "", "id": None, "version": 0, "day": day}
     return {"content": entry.content, "id": entry.id, "version": entry.version, "day": day}
@@ -95,7 +72,7 @@ def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: 
     day = days.resolve_day(data.date)
 
     # Locked, so two saves at once cannot both start from the same version.
-    entry = _entry_for_day(db, user_id, day, lock=True)
+    entry = entry_for_day(db, user_id, day, lock=True)
     if entry:
         if data.base_version is not None and data.base_version != entry.version:
             raise _stale_entry(entry)
@@ -105,14 +82,14 @@ def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: 
     else:
         entry = models.JournalEntry(
             user_id=user_id, content=data.content, entry_day=day, date=days.day_anchor(day),
-            version=_next_version(db, user_id, day),
+            version=next_version(db, user_id, day),
         )
         db.add(entry)
         try:
             db.flush()
         except IntegrityError:
             db.rollback()
-            winner = _entry_for_day(db, user_id, day)
+            winner = entry_for_day(db, user_id, day)
             if not winner:
                 raise
             raise _stale_entry(winner)

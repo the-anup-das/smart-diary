@@ -2,12 +2,12 @@ from fastapi import APIRouter, Depends, HTTPException, status, Response
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
+from day_entries import entry_for_day, next_version
 import models
 import days
 from preferences_store import apply_preference_patch, merge_client_preferences
 from revisions import KEEP_ALWAYS, keep_imported_text
 from .auth import verify_session
-from .entries import _entry_for_day
 from pydantic import BaseModel
 from typing import Dict, Any, Optional, List
 
@@ -299,7 +299,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
         entry_day = entry_date.strftime("%Y-%m-%d")
         # A day holds one live entry. If it has one, the imported text is kept as an earlier version of it.
         # An entry that was deleted when it was exported stays deleted and has no say in who holds the day.
-        entry = None if entry_data.isDeleted else _entry_for_day(db, user_id, entry_day, lock=True)
+        entry = None if entry_data.isDeleted else entry_for_day(db, user_id, entry_day, lock=True)
         if entry:
             stored = keep_imported_text(db, entry, entry_data.content)
         else:
@@ -308,6 +308,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
                 content=entry_data.content,
                 date=entry_date,
                 entry_day=entry_day,
+                version=next_version(db, user_id, entry_day),
                 is_deleted=bool(entry_data.isDeleted),
                 deleted_at=datetime.utcnow() if entry_data.isDeleted else None,
             )

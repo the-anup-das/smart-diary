@@ -370,6 +370,17 @@ def test_an_import_does_not_pause_keeping_earlier_versions(import_client, db_ses
     assert snapshot_if_needed(db_session, entry, longer, now=imported_at + timedelta(minutes=2)) is False
 
 
+def test_an_imported_day_continues_the_version_count_of_its_deleted_entry(import_client, db_session):
+    old = save(import_client, "<p>already here, and more</p>", base=1).json()   # version 2, still open in a page
+    import_client.delete(f"/api/entries/{old['id']}")
+    import_entries(import_client, row("old-1", "<p>from the archive</p>"))
+    entry, = live_entries(db_session)
+    assert (entry.content, entry.version) == ("<p>from the archive</p>", 3)
+    for version in (1, 2):
+        assert save(import_client, "<p>typed into the old page</p>", base=version).status_code == 409
+    assert live_entries(db_session)[0].content == "<p>from the archive</p>"
+
+
 def test_importing_the_same_day_twice_stores_no_duplicate(import_client, db_session):
     archive = [row("old-1", "<p>from the archive</p>"), row("old-2", "<p>already here</p>")]
     assert import_entries(import_client, *archive)["entries_imported"] == 1   # the second is the current text
