@@ -3,7 +3,9 @@ import * as React from "react"
 import { flushSync } from "react-dom"
 import { mutate } from "swr"
 import { SignInForm } from "@/components/auth/SignInForm"
+import { rememberedUser, type Person } from "@/lib/currentUser"
 import { savers, type Shown } from "@/lib/savers"
+import { PersonContext } from "@/lib/usePersonFetch"
 
 const cover = () => void (document.body.style.visibility = "hidden")
 const uncover = () => void (document.body.style.visibility = "")
@@ -31,17 +33,19 @@ const wasLoadedByBack = () =>
  * router: Next.js loads the whole window when it cannot reach the server.
  */
 export function SignedIn({ children }: { children: React.ReactNode }) {
-  const [{ what, turn }, setShown] = React.useState<{ what: Shown; turn: number }>({ what: "diary", turn: 0 })
+  const [{ what, turn, person }, setShown] = React.useState<{ what: Shown; turn: number; person: Person }>(() => ({ what: "diary", turn: 0, person: { id: rememberedUser() } }))
+  // For whom the pages are started first: known before they ask for anything.
+  const firstRef = React.useRef(person)
   React.useEffect(() => {
     savers.start()
-    const show = (what: Shown) => {
+    const show = (what: Shown, person: Person) => {
       // Answers the window still holds are the previous person's. Before the next page can ask for its own.
       void mutate(() => true, undefined, { revalidate: false })
-      flushSync(() => setShown(({ turn }) => ({ what, turn: turn + 1 })))
+      flushSync(() => setShown(({ turn }) => ({ what, turn: turn + 1, person })))
       clearTimeout(again)
       uncover()
     }
-    const stop = savers.watch({ cover, uncover, show, load }, { cameBack: wasLoadedByBack() })
+    const stop = savers.watch({ cover, uncover, show, load }, { cameBack: wasLoadedByBack(), person: firstRef.current })
     return () => {
       stop()
       uncover()
@@ -50,5 +54,5 @@ export function SignedIn({ children }: { children: React.ReactNode }) {
   if (what === "nothing") return null
   if (what === "signIn") return <SignInForm onSignedIn={savers.check} />
   // Another key starts every page again, so that none keeps what it showed before.
-  return <React.Fragment key={turn}>{children}</React.Fragment>
+  return <PersonContext key={turn} value={person}>{children}</PersonContext>
 }

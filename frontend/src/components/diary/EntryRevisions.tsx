@@ -2,6 +2,7 @@
 import * as React from "react"
 import { ChevronDown, ChevronUp } from "lucide-react"
 import { savedAtLabel } from "@/lib/revisions"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface Revision {
   id: string
@@ -21,6 +22,7 @@ const REASON_LABELS: Record<string, string> = {
 
 /** The earlier versions the server keeps of one entry, with a way to bring one back. */
 export function EntryRevisions({ entryId, onRestored }: { entryId: string; onRestored: (content: string) => void }) {
+  const personFetch = usePersonFetch()
   const [open, setOpen] = React.useState(false)
   const [revisions, setRevisions] = React.useState<Revision[] | null>(null)
   const [loading, setLoading] = React.useState(false)
@@ -55,7 +57,7 @@ export function EntryRevisions({ entryId, onRestored }: { entryId: string; onRes
     setRestored(false)
     setError("")
     try {
-      const res = await fetch(`/api/entries/${entryId}/revisions/${revisionId}/restore`, { method: "POST" })
+      const res = await personFetch(`/api/entries/${entryId}/revisions/${revisionId}/restore`, { method: "POST" })
       if (!res.ok) throw new Error()
       onRestored((await res.json()).content)
       await load()

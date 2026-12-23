@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import useSWR from "swr"
 import { fetcher } from "@/lib/fetcher"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface DecisionData {
   id: string
@@ -16,6 +17,7 @@ interface DecisionData {
 }
 
 export default function DecisionsLedgerPage() {
+  const personFetch = usePersonFetch()
   const router = useRouter()
   const { data: decisions, error: swrError, isLoading: loading, mutate } = useSWR<DecisionData[]>("/api/decisions", fetcher)
   const loadError = !!swrError
@@ -35,7 +37,7 @@ export default function DecisionsLedgerPage() {
     setCreating(true)
     setCreateError("")
     try {
-      const res = await fetch('/api/decisions', {
+      const res = await personFetch('/api/decisions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic: topic.trim() })

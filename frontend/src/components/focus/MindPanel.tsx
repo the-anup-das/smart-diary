@@ -2,6 +2,7 @@
 import * as React from "react"
 import { Brain, Check, ChevronDown, ChevronUp, BookOpen, Square, Sparkles } from "lucide-react"
 import { BUILDERS, MIND_GUIDE_WEEKS, BRAIN_ROT_NOTES, GUIDE_DAYS, localToday, tzOffset, type MindSummary, type WeekBlock } from "@/lib/focus"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 const ROT_COLOUR = ["transparent", "#c4b5fd", "#8b5cf6", "#5b21b6"]
 const JSON_HEADERS = { "Content-Type": "application/json" }
@@ -79,6 +80,7 @@ function GuideComparison({ weeks }: { weeks: WeekBlock[] }) {
  * while the entries carry a signal or the guide is running.
  */
 export function MindPanel({ mind, onChanged }: { mind: MindSummary; onChanged: () => void }) {
+  const personFetch = usePersonFetch()
   const today = localToday()
   const [selected, setSelected] = React.useState(today)
   const lastSeven = mind.days.slice(-7)
@@ -95,13 +97,13 @@ export function MindPanel({ mind, onChanged }: { mind: MindSummary; onChanged: (
     if (busy || !selectedDay) return
     const done = !selectedDay.builders.includes(key)
     setBusy(key)
-    await fetch(`/api/focus/mind/builders?tz_offset=${tzOffset()}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ date: selectedDay.date, builder: key, done }) }).catch(() => {})
+    await personFetch(`/api/focus/mind/builders?tz_offset=${tzOffset()}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ date: selectedDay.date, builder: key, done }) }).catch(() => {})
     setBusy(null)
     onChanged()
   }
   const setGuide = async (action: "start" | "stop") => {
     setGuideBusy(true)
-    await fetch(`/api/focus/mind/guide?tz_offset=${tzOffset()}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ action }) }).catch(() => {})
+    await personFetch(`/api/focus/mind/guide?tz_offset=${tzOffset()}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ action }) }).catch(() => {})
     setGuideBusy(false)
     onChanged()
   }

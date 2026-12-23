@@ -39,6 +39,7 @@ import {
   unusedEmbedderKey,
   withoutSent,
 } from "@/lib/serverSettings"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 import { ListedModels, ModelTestResult } from "./ModelTestResult"
 
 const inputClass = "w-full rounded-xl border border-black/10 dark:border-white/10 bg-transparent px-3 py-2 text-sm font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -51,6 +52,7 @@ type CardProps = { view: ServerView; save: Save; blocked: boolean; reloads: { co
 
 /** The owner's screen: which providers this server uses, what they cost, and who may join. */
 export function ServerSettings() {
+  const personFetch = usePersonFetch()
   const [view, setView] = React.useState<ServerView | null>(null)
   const [loading, setLoading] = React.useState(true)
   // One save at a time, so that an older answer never replaces a newer one.
@@ -76,7 +78,7 @@ export function ServerSettings() {
   }
   const save: Save = async (change) => {
     setSaving(true)
-    const answer = await saveServerSettings(change)
+    const answer = await saveServerSettings(change, personFetch)
     if (answer.view) setView(answer.view)
     if (answer.outcome === "lost" || answer.outcome === "changed") await reload(answer.outcome)
     setSaving(false)
@@ -106,6 +108,7 @@ export function ServerSettings() {
 
 /** The unsaved state of one card and what its Save button sends. */
 function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: readonly SettingKey[], secret?: SecretName) {
+  const personFetch = usePersonFetch()
   const [edits, setEdits] = React.useState<Edits>({})
   const [key, setKeyEdit] = React.useState<KeyEdit>(NO_KEY_EDIT)
   // The key that went with a save whose answer is not known.
@@ -178,7 +181,7 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
     setTesting(true)
     setMessage(null)
     setResult(null)
-    const answer = await runModelTest(body)
+    const answer = await runModelTest(body, personFetch)
     setTesting(false)
     if (version !== versionRef.current) return
     setResult(answer)

@@ -1,6 +1,7 @@
 "use client"
 import * as React from "react"
 import { localDay } from "@/lib/day"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 const LEVELS = [
   { value: 2, emoji: "🌧️", label: "Struggling" },
@@ -13,12 +14,13 @@ const LEVELS = [
 /** One-tap arrival mood before writing. Compared with the post-writing AI
  *  score, the delta becomes personal evidence that journaling helps. */
 export function MoodCheckin({ onCheckin }: { onCheckin: (mood: number) => void }) {
+  const personFetch = usePersonFetch()
   const [picked, setPicked] = React.useState<number | null>(null)
 
   function pick(value: number) {
     if (picked !== null) return
     setPicked(value)
-    fetch("/api/users/checkin", {
+    personFetch("/api/users/checkin", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mood: value, date: localDay() }),

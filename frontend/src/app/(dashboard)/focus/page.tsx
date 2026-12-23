@@ -9,11 +9,13 @@ import {
   fetchOverview, tzOffset, localToday, CATEGORY_LABELS, NEEDS_SUPPORT, OBJECTIVE_OPTIONS,
   RULE_SUGGESTIONS, REPLACEMENT_SUGGESTIONS, PROGRAMME_STEPS, type FocusOverview, type FocusPlan,
 } from "@/lib/focus"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 const LOAD_COLOUR = ["transparent", "#fbbf24", "#f97316", "#f43f5e"]
 const JSON_HEADERS = { "Content-Type": "application/json" }
 
 export default function FocusPage() {
+  const personFetch = usePersonFetch()
   const [data, setData] = React.useState<FocusOverview | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [surfOpen, setSurfOpen] = React.useState(false)
@@ -28,7 +30,7 @@ export default function FocusPage() {
   React.useEffect(() => { reload() }, [reload])
 
   const logUrge = async (acted: boolean, intensity: number, trigger?: string) => {
-    await fetch("/api/focus/urges", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ acted, intensity, trigger }) }).catch(() => {})
+    await personFetch("/api/focus/urges", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ acted, intensity, trigger }) }).catch(() => {})
     setNotice(acted ? "Logged. Tomorrow's entry is a good place to write what led up to it." : "Logged. One wave surfed.")
     reload()
   }
@@ -164,6 +166,7 @@ function Stat({ label, value, sub }: { label: string; value: string; sub: string
 // ---------------------------------------------------------------- wizard
 
 function PlanWizard({ data, onCreated, onTrySurf }: { data: FocusOverview; onCreated: () => void; onTrySurf: () => void }) {
+  const personFetch = usePersonFetch()
   const suggested = data.topBehaviours[0]
   const [behaviour, setBehaviour] = React.useState(suggested?.label || "")
   const [category, setCategory] = React.useState(suggested?.category || "other")
@@ -194,7 +197,7 @@ function PlanWizard({ data, onCreated, onTrySurf }: { data: FocusOverview; onCre
       rules: [...rules, customRule.trim()].filter(Boolean),
       replacements,
     }
-    const res = await fetch(`/api/focus/plans?tz_offset=${tzOffset()}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => null)
+    const res = await personFetch(`/api/focus/plans?tz_offset=${tzOffset()}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => null)
     setSaving(false)
     if (!res || !res.ok) { setError("Could not save the plan. Try again."); return }
     onCreated()
@@ -315,6 +318,7 @@ function Section({ step, children }: { step: { letter: string; title: string; bl
 function ActivePlan({ plan, onSurf, onReset, onChanged, onQuickLog }: {
   plan: FocusPlan; onSurf: () => void; onReset: () => void; onChanged: () => void; onQuickLog: (acted: boolean, intensity: number, trigger?: string) => void
 }) {
+  const personFetch = usePersonFetch()
   const today = localToday()
   const todayCheckin = plan.checkins.find(c => c.date === today)
   const [urges, setUrges] = React.useState(todayCheckin?.urges ?? 0)
@@ -327,14 +331,14 @@ function ActivePlan({ plan, onSurf, onReset, onChanged, onQuickLog }: {
 
   const saveCheckin = async () => {
     setSaving(true)
-    await fetch(`/api/focus/checkins?tz_offset=${tzOffset()}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ date: today, urges, gaveIn, sleepOk, note: note.trim() }) }).catch(() => {})
+    await personFetch(`/api/focus/checkins?tz_offset=${tzOffset()}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ date: today, urges, gaveIn, sleepOk, note: note.trim() }) }).catch(() => {})
     setSaving(false)
     setSaved(true)
     setTimeout(() => setSaved(false), 2500)
     onChanged()
   }
   const patch = async (body: Record<string, unknown>) => {
-    await fetch(`/api/focus/plans/${plan.id}?tz_offset=${tzOffset()}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => {})
+    await personFetch(`/api/focus/plans/${plan.id}?tz_offset=${tzOffset()}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => {})
     onChanged()
   }
 

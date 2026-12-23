@@ -14,6 +14,9 @@ let deletedHere: string | null = null
 // Counts sign-ins in this window, to recognise answers from before the latest one.
 let signIns = 0
 
+/** Whose pages the window shows. `id` is null until that is known, and never changes to somebody else's. */
+export type Person = { id: string | null }
+
 /** Whose diary this device shows, as last confirmed by the server. */
 export function rememberedUser(store?: KeyValueStore): string | null {
   try {

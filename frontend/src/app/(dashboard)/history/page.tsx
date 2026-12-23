@@ -11,6 +11,7 @@ import { fetcher } from "@/lib/fetcher"
 import { localDay } from "@/lib/day"
 import { EntryRevisions } from "@/components/diary/EntryRevisions"
 import { entrySummary } from "@/lib/revisions"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 const ReadOnlyEditor = dynamic(
   () => import("@/components/diary/ReadOnlyEditor").then((mod) => mod.ReadOnlyEditor),
@@ -37,6 +38,7 @@ interface EntryData {
 type ViewMode = "month" | "year"
 
 export default function HistoryPage() {
+  const personFetch = usePersonFetch()
   const router = useRouter()
   const [entries, setEntries] = React.useState<EntryData[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -427,7 +429,7 @@ export default function HistoryPage() {
           entry={confirmDeleteEntry}
           onCancel={() => setConfirmDeleteEntry(null)}
           onConfirm={async () => {
-            const res = await fetch(`/api/entries/${confirmDeleteEntry.id}`, { method: 'DELETE' })
+            const res = await personFetch(`/api/entries/${confirmDeleteEntry.id}`, { method: 'DELETE' })
             if (res.ok) {
               setEntries(prev => prev.filter(e => e.id !== confirmDeleteEntry.id))
             }

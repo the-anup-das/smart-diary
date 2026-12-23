@@ -1,6 +1,7 @@
 "use client"
 import * as React from "react"
 import { Mic, MicOff, Loader2, Brain, Download, Cpu, AlertTriangle, RefreshCw } from "lucide-react"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 const WARM_POLL_INTERVAL_MS = 5000
 const SILENCE_TIMEOUT_MS = 700 // Pause length that triggers transcription (feels immediate)
@@ -34,6 +35,7 @@ interface VoiceRecorderProps {
 }
 
 export function VoiceRecorder({ onTranscript, onRecordingChange, disabled, modelName }: VoiceRecorderProps) {
+  const personFetch = usePersonFetch()
   const [state, setState] = React.useState<RecorderState>("idle")
   const [isTranscribing, setIsTranscribing] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -129,7 +131,7 @@ export function VoiceRecorder({ onTranscript, onRecordingChange, disabled, model
     try {
       const form = new FormData()
       form.append("audio", blob, "chunk.webm")
-      const res = await fetch("/api/voice/transcribe", { method: "POST", body: form })
+      const res = await personFetch("/api/voice/transcribe", { method: "POST", body: form })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
         throw new Error(err.detail || `Server error ${res.status}`)
@@ -141,7 +143,7 @@ export function VoiceRecorder({ onTranscript, onRecordingChange, disabled, model
     } finally {
       setIsTranscribing(false)
     }
-  }, [onTranscript])
+  }, [onTranscript, personFetch])
 
   // ─── audio visualizer ─────────────────────────────────────────────────────
 

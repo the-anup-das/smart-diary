@@ -36,7 +36,7 @@ export async function loadMemoryStatus(fetchImpl: typeof fetch = fetch): Promise
   return status?.rebuild ? status : null
 }
 
-export async function startRebuild(fetchImpl: typeof fetch = fetch): Promise<{ started: true; total: number } | { started: false; error: string }> {
+export async function startRebuild(fetchImpl: typeof fetch): Promise<{ started: true; total: number } | { started: false; error: string }> {
   const lost = { started: false, error: "No answer from the server." } as const
   try {
     const res = await fetchImpl("/api/memory/rebuild", { method: "POST" })

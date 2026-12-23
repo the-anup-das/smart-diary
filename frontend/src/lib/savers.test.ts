@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { SIGNED_OUT_KEY, USER_KEY } from "./currentUser"
+import { SIGNED_OUT_KEY, USER_KEY, type Person } from "./currentUser"
 import { draftsOf, putDraft, readDrafts } from "./drafts"
 import type { SaverEvent } from "./entrySaver"
 import { loadEntry, type LoadResult } from "./loadEntry"
@@ -94,11 +94,15 @@ function createWindow(server: Pick<ReturnType<typeof createServer>, "save" | "lo
   })
   // The dashboard layout, which is on every page. `views`: what the window was told to show since the diary.
   const views: string[] = []
+  const people: Person[] = []
   const layout = {
     covered: false,
     cover: () => void (layout.covered = true),
     uncover: () => void (layout.covered = false),
-    show: (view: string) => void views.push(view),
+    show: (view: string, person: Person) => {
+      views.push(view)
+      people.push(person)
+    },
     load: () => void views.push("loads the sign-in page"),
   }
   savers.watch(layout)
@@ -114,7 +118,7 @@ function createWindow(server: Pick<ReturnType<typeof createServer>, "save" | "lo
     await tick()
     return Object.assign(page, { close: view.close, saver: () => view.saver()! })
   }
-  return { savers, open, store, layout, views, forget: () => void (known = null), know: () => void (identify = server.identify), signIn: (user: string) => void (known = user) }
+  return { savers, open, store, layout, views, people, forget: () => void (known = null), know: () => void (identify = server.identify), signIn: (user: string) => void (known = user) }
 }
 
 const drafts = (store: ReturnType<typeof memoryStore>, user = "A") => readDrafts(draftsOf(() => user, store))
@@ -867,6 +871,44 @@ describe("when the person changes in another tab", () => {
     vi.advanceTimersByTime(60_000)
     await tick()
     expect(app.views).toEqual([LOADS])
+  })
+
+  it("asks who is signed in when the server refuses a request, also after a question that is still on its way", async () => {
+    const { server, app } = windowOfA()
+    await tick()
+    const older = app.savers.retry()
+    app.savers.check()
+    server.signedIn = "B"
+    app.savers.refused()
+    await older
+    await tick()
+    expect(app.views).toEqual([LOADS])
+  })
+
+  it("stays when that was a mistake", async () => {
+    const { app } = windowOfA()
+    app.layout.covered = false
+    app.savers.refused()
+    expect(app.layout.covered).toBe(false)
+    await tick()
+    expect([app.layout.covered, app.views]).toEqual([false, []])
+  })
+
+  it("says whose pages it starts, and never turns one person into another", async () => {
+    const { server, app } = windowOfA()
+    const page = await app.open(DAY)
+    app.forget()
+    const person: Person = { id: null }
+    app.savers.watch(app.layout, { person })
+    await tick()
+    expect(person).toEqual({ id: "A" }) // once the server had said so
+    server.up = false
+    app.store.full = true
+    page.text = "<p>x. Private.</p>"
+    personIs("B")
+    expect(app.views).toEqual(["diary"])
+    expect(app.people).toEqual([{ id: "B" }])
+    expect(person).toEqual({ id: "A" })
   })
 
   it("has nothing to take away on the sign-in page", () => {

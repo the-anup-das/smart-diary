@@ -7,9 +7,12 @@ import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
 import { deleteAccount } from "@/lib/deleteAccount"
 import { importMessage } from "@/lib/importMessage"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { usePerson, usePersonFetch } from "@/lib/usePersonFetch"
 import { MemorySettings } from "./MemorySettings"
 
 export function DataSettings() {
+  const person = usePerson()
+  const personFetch = usePersonFetch()
   const [exporting, setExporting] = React.useState(false)
   const [importing, setImporting] = React.useState(false)
   const [deleting, setDeleting] = React.useState(false)
@@ -41,7 +44,7 @@ export function DataSettings() {
     clearTimeout(hideMessageRef.current)
     setSaveMessage("")
     // Against what the switch showed before, not what was loaded: each flip saves at once.
-    if (await patchPreferences(diffPreferences(prefs ?? {}, newPrefs))) {
+    if (await patchPreferences(diffPreferences(prefs ?? {}, newPrefs), personFetch)) {
       setSaveMessage("Saved")
       hideMessageRef.current = setTimeout(() => setSaveMessage(""), 2000)
     } else {
@@ -77,7 +80,7 @@ export function DataSettings() {
       const text = await file.text()
       const data = JSON.parse(text)
       
-      const res = await fetch("/api/users/import", {
+      const res = await personFetch("/api/users/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data)
@@ -87,7 +90,7 @@ export function DataSettings() {
         const result = await res.json()
         alert(importMessage(result))
         window.location.reload()
-      } else {
+      } else if (res.status !== 401) { // then the page goes to whoever is signed in
         alert("Failed to import data. Please check the file format.")
       }
     } catch (e) {
@@ -100,7 +103,7 @@ export function DataSettings() {
   const handleDelete = async () => {
     const confirmed = window.confirm("Are you SURE you want to permanently delete your account and all entries? This action cannot be undone.")
     if (!confirmed) return
-    
+
     const finalConfirm = window.prompt("Type 'DELETE' to confirm account deletion.")
     if (finalConfirm !== "DELETE") {
       alert("Deletion cancelled.")
@@ -108,7 +111,7 @@ export function DataSettings() {
     }
 
     setDeleting(true)
-    if (await deleteAccount()) return // the page is being left
+    if (await deleteAccount(person)) return // the page is being left
     alert("Failed to delete account")
     setDeleting(false)
   }

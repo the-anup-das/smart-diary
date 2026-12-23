@@ -44,7 +44,7 @@ const send = (change: { set?: Preferences; unset?: string[] }, fetchImpl: typeof
 /** Returns true when the server accepted the change. */
 export async function patchPreferences(
   change: { set?: Record<string, unknown>; unset?: string[] },
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch,
 ): Promise<boolean> {
   try {
     return (await send(change, fetchImpl)).ok
@@ -59,7 +59,7 @@ export async function patchPreferences(
  */
 export async function savePreferences(
   change: PreferenceChange,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch,
 ): Promise<{ outcome: "saved"; preferences: Preferences } | { outcome: "refused" | "lost" }> {
   try {
     const res = await send(change, fetchImpl)

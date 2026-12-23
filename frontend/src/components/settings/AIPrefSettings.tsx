@@ -7,13 +7,15 @@ import { type AIConfig, cloudNote, fallbackNote, pausedNote, serverLine } from "
 import { askWhileVisible, choiceView, createAISettings, currentEgress, reportNote, statusText } from "@/lib/aiSettings"
 import { openChange, shown } from "@/lib/savedPreferences"
 import { runModelTest, type TestResult } from "@/lib/serverSettings"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 import { EgressPanel } from "./EgressPanel"
 import { ListedModels, ModelTestResult } from "./ModelTestResult"
 
 const TONES = { good: "text-green-500", bad: "text-red-500", plain: "text-gray-500" }
 
 export function AIPrefSettings() {
-  const [settings] = React.useState(() => createAISettings())
+  const personFetch = usePersonFetch()
+  const [settings] = React.useState(() => createAISettings(personFetch))
   const state = React.useSyncExternalStore(settings.subscribe, settings.getState, settings.getState)
   React.useEffect(() => askWhileVisible(() => void settings.ask()), [settings])
 
@@ -190,13 +192,14 @@ function ModelPanel({ choice, unread, updatePref, lastConfig, userId, onRetry }:
 
 /** Tests the saved choice. */
 function ConnectionTest({ disabled }: { disabled: boolean }) {
+  const personFetch = usePersonFetch()
   const [testing, setTesting] = React.useState(false)
   const [result, setResult] = React.useState<TestResult | null>(null)
 
   const runTest = async () => {
     setTesting(true)
     setResult(null)
-    setResult(await runModelTest({}))
+    setResult(await runModelTest({}, personFetch))
     setTesting(false)
   }
 

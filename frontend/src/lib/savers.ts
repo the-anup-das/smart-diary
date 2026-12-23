@@ -1,5 +1,5 @@
 import { eraseDrafts } from "./accountDrafts"
-import { deletedUser, forgetHere, identifyUser, isSignedOut, rememberedUser, SIGNED_OUT_KEY, USER_KEY, type Identity } from "./currentUser"
+import { deletedUser, forgetHere, identifyUser, isSignedOut, rememberedUser, SIGNED_OUT_KEY, USER_KEY, type Identity, type Person } from "./currentUser"
 import { adoptUnownedDrafts, draftsOf, readDrafts, type KeyValueStore } from "./drafts"
 import { createEntrySaver, type EntrySaver, type Page, type ServerEntry } from "./entrySaver"
 import { loadEntry, type LoadResult } from "./loadEntry"
@@ -30,7 +30,7 @@ export type SignedInPage = {
   cover: () => void
   uncover: () => void
   /** Takes away what is there, at once, and starts with this instead, uncovered. The window itself stays. */
-  show: (what: Shown) => void
+  show: (what: Shown, person: Person) => void
   /** Loads the sign-in page in place of the window, which ends everything in it. */
   load: () => void
 }
@@ -79,7 +79,7 @@ export function createSavers(opts: {
   let outdated = false
   let signedOut = false
   // What this window shows of the pages behind the sign-in, and whose they are. Null on other pages.
-  let shown: { owner: string | null; ownerLeft: boolean; page: SignedInPage; what: Shown; loading: boolean } | null = null
+  let shown: { person: Person; ownerLeft: boolean; page: SignedInPage; what: Shown; loading: boolean } | null = null
   // What waits until no text exists only in this window.
   let waiting: (() => void)[] = []
 
@@ -230,14 +230,14 @@ export function createSavers(opts: {
     if (shown.loading) Object.assign(shown, { loading: false, what: "nothing" })
     const user = remembered()
     if (user === null && !shown.ownerLeft && !nobodyIsSignedIn()) return // not known
-    shown.owner ??= user
-    if (user !== null && user === shown.owner) {
+    shown.person.id ??= user
+    if (user !== null && user === shown.person.id) {
       if (shown.what !== "diary") show("diary")
     } else if (storeAll()) {
       shown.loading = true
       shown.page.load()
     } else if (user !== null) {
-      shown.owner = user
+      shown.person = { id: user }
       show("diary")
     } else {
       const next = answered || shown.what === "signIn" ? "signIn" : "nothing"
@@ -247,7 +247,7 @@ export function createSavers(opts: {
 
   function show(what: Shown) {
     shown!.what = what
-    shown!.page.show(what)
+    shown!.page.show(what, shown!.person)
   }
 
   /** Somebody signed in or out, here or in another tab. */
@@ -461,11 +461,11 @@ export function createSavers(opts: {
     /**
      * Keeps the pages behind the sign-in to the person who is signed in, for as long as they show. `cameBack`:
      * the Back button loaded them, so they are covered until the server has said who that is, as they are when
-     * nobody is remembered. Returns how to stop.
+     * nobody is remembered. `person`: for whom they were started. Returns how to stop.
      */
-    watch(page: SignedInPage, { cameBack = false } = {}): () => void {
-      const own = (shown = { owner: remembered(), ownerLeft: false, page, what: "diary", loading: false })
-      checkPage({ covered: cameBack || own.owner === null })
+    watch(page: SignedInPage, { cameBack = false, person = { id: remembered() } as Person } = {}): () => void {
+      const own = (shown = { person, ownerLeft: false, page, what: "diary", loading: false })
+      checkPage({ covered: cameBack || person.id === null })
       return () => {
         if (shown === own) shown = null
       }
@@ -478,6 +478,12 @@ export function createSavers(opts: {
     check() {
       decide()
       checkPage({ covered: false })
+    },
+
+    /** The server refused a request of this page's person: the session is over, or someone else has signed in. */
+    refused() {
+      // The answer to an older question may be from before that.
+      void Promise.resolve(identifying).then(() => checkPage({ covered: false }))
     },
 
     /**

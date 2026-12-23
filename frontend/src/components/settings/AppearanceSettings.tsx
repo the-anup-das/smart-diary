@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 /** Writing-experience preferences. Each defaults to on; a stored `false` turns it off. */
 const WRITING_TOGGLES: { key: string; label: string; description: string }[] = [
@@ -14,6 +15,7 @@ const WRITING_TOGGLES: { key: string; label: string; description: string }[] = [
 ]
 
 export function AppearanceSettings() {
+  const personFetch = usePersonFetch()
   const { theme, setTheme } = useTheme()
   const [mounted, setMounted] = React.useState(false)
   const [prefs, setPrefs] = React.useState<any>({})
@@ -45,7 +47,7 @@ export function AppearanceSettings() {
     clearTimeout(hideMessageRef.current)
     setSaveMessage("")
     const edited = prefs
-    if (await patchPreferences(diffPreferences(loadedRef.current, edited))) {
+    if (await patchPreferences(diffPreferences(loadedRef.current, edited), personFetch)) {
       loadedRef.current = edited
       setSaveMessage("Appearance updated successfully!")
     } else {

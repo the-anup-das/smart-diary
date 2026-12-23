@@ -1,6 +1,7 @@
 "use client"
 import * as React from "react"
 import { ThumbsUp, ThumbsDown } from "lucide-react"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 /** 👍/👎 on an AI output — the signal behind "is this tool actually helping?" */
 export function HelpfulnessVote({
@@ -12,12 +13,13 @@ export function HelpfulnessVote({
   refId?: string | null
   className?: string
 }) {
+  const personFetch = usePersonFetch()
   const [voted, setVoted] = React.useState<number | null>(null)
 
   function vote(value: 1 | -1) {
     if (voted !== null) return
     setVoted(value)
-    fetch("/api/ai-feedback", {
+    personFetch("/api/ai-feedback", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind, ref_id: refId, vote: value }),

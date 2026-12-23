@@ -8,6 +8,7 @@
  * Nothing leaves the browser while suggesting; the vocabulary is fetched once and cached.
  */
 
+import { rememberedUser, type Person } from "./currentUser"
 import { VOCABULARY_KEY } from "./offlineCache"
 
 export interface VocabWord {
@@ -94,21 +95,26 @@ export class CompletionIndex {
   }
 }
 
-/** Fetch the writer's vocabulary, using a half-day localStorage cache so the editor opens instantly. */
-export async function loadVocabulary(): Promise<CompletionIndex> {
+/** Fetch the writer's vocabulary, using a half-day localStorage cache so the editor opens instantly. The cache says whose it is. */
+export async function loadVocabulary(person: Person): Promise<CompletionIndex> {
+  const owner = person.id
   try {
     const raw = localStorage.getItem(VOCABULARY_KEY)
     if (raw) {
       const cached = JSON.parse(raw)
-      if (Date.now() - cached.ts < CACHE_TTL_MS && Array.isArray(cached.words)) return new CompletionIndex(cached.words)
+      if (owner !== null && cached.user === owner && Date.now() - cached.ts < CACHE_TTL_MS && Array.isArray(cached.words)) return new CompletionIndex(cached.words)
     }
   } catch {}
   try {
     const res = await fetch("/api/entries/vocabulary")
     if (res.ok) {
       const data = await res.json()
+      // The person signed out while the request was on its way, or someone else signed in.
+      if (owner !== null && rememberedUser() !== owner) return new CompletionIndex([])
       const words: VocabWord[] = Array.isArray(data.words) ? data.words : []
-      try { localStorage.setItem(VOCABULARY_KEY, JSON.stringify({ ts: Date.now(), words })) } catch {}
+      if (owner !== null) {
+        try { localStorage.setItem(VOCABULARY_KEY, JSON.stringify({ ts: Date.now(), user: owner, words })) } catch {}
+      }
       return new CompletionIndex(words)
     }
   } catch {}

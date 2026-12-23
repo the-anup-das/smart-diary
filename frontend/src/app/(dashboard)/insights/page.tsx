@@ -16,6 +16,7 @@ import { Target, TrendingUp, TrendingDown, Minus, Calendar, Brain, ListTodo, Act
 import useSWR from "swr"
 import { fetcher } from "@/lib/fetcher"
 import { getMoodTier, getSentimentStyle } from "@/lib/mood"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 type TimeRange = "day" | "week" | "month" | "year" | "all"
 
@@ -101,6 +102,7 @@ function useAnimatedCounter(target: number, duration = 800) {
 
 // --- Cache helper ---
 export default function InsightsPage() {
+  const personFetch = usePersonFetch()
   const [range, setRange] = React.useState<TimeRange>("week")
   
   const { data, error: swrError, isLoading: loading, mutate } = useSWR<InsightsData>(
@@ -113,7 +115,7 @@ export default function InsightsPage() {
 
   const handleLoopAction = async (loopId: string, action: string) => {
     try {
-      await fetch(`/api/open-loops/${loopId}`, {
+      await personFetch(`/api/open-loops/${loopId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action })

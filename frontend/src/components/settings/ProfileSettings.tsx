@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/Input"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
 import { signOut } from "@/lib/signOut"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 const SIGN_OUT_ERRORS = {
   session_ended: "Your session has ended. Sign in again to sign out everywhere.",
@@ -13,6 +14,7 @@ const SIGN_OUT_ERRORS = {
 }
 
 function SignOut() {
+  const personFetch = usePersonFetch()
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState("")
 
@@ -21,6 +23,7 @@ function SignOut() {
     setError("")
     const result = await signOut({
       everywhere,
+      fetchImpl: personFetch,
       confirm: () => window.confirm(
         "You have unsaved text on this device. It stays here and will be saved when you sign in again. Sign out?"
       ),
@@ -53,6 +56,7 @@ export function ProfileSettings() {
 }
 
 function ProfileDetails() {
+  const personFetch = usePersonFetch()
   const [profile, setProfile] = React.useState({ name: "", email: "" })
   const [prefs, setPrefs] = React.useState<any>({})
   // As the server last had them from this page, so that a save sends only what was changed here.
@@ -91,7 +95,7 @@ function ProfileDetails() {
     }
     if (Object.keys(changed).length === 0) return true
     try {
-      const res = await fetch("/api/users/me", {
+      const res = await personFetch("/api/users/me", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(changed)
@@ -107,7 +111,7 @@ function ProfileDetails() {
     const edited = prefs
     const change = diffPreferences(loadedPrefsRef.current, edited)
     if (Object.keys(change.set).length === 0 && change.unset.length === 0) return true
-    const ok = await patchPreferences(change)
+    const ok = await patchPreferences(change, personFetch)
     if (ok) loadedPrefsRef.current = edited
     return ok
   }

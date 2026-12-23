@@ -32,6 +32,7 @@ import { WordCompletion } from './extensions/WordCompletion'
 import { loadVocabulary, type CompletionIndex } from '@/lib/wordCompletion'
 import { WritingGoalChip } from './WritingGoalChip'
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { usePerson, usePersonFetch } from "@/lib/usePersonFetch"
 
 // Inside a list, Tab must ALWAYS stay in the editor: indent when possible,
 // otherwise do nothing. Without this, an impossible indent (e.g. the first
@@ -72,6 +73,8 @@ type Notice = keyof typeof NOTICES
 const withoutServerNotice = (notice: Notice | null) => (notice === "loadFailed" || notice === "outdated" ? null : notice)
 
 export function JournalEditor({ entryDate = null }: { entryDate?: string | null }) {
+  const person = usePerson()
+  const personFetch = usePersonFetch()
   const isOnline = useNetworkStatus()
   // Fixed while the page is open, so an entry written past midnight stays on the day it was started.
   // A day that has not come yet opens today.
@@ -147,9 +150,9 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
 
   React.useEffect(() => {
     let cancelled = false
-    loadVocabulary().then(index => { if (!cancelled) completionIndexRef.current = index })
+    loadVocabulary(person).then(index => { if (!cancelled) completionIndexRef.current = index })
     return () => { cancelled = true }
-  }, [])
+  }, [person])
 
   // Typewriter scrolling: keep the line being typed a little above the middle of the writing area.
   const typewriterScroll = React.useCallback((ed: any) => {
@@ -176,8 +179,8 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       expressive: { days_done: [...expressiveDaysDone, today] },
     }
     setPreferences(newPrefs)
-    void patchPreferences(diffPreferences(preferences, newPrefs))
-  }, [preferences, expressiveDaysDone])
+    void patchPreferences(diffPreferences(preferences, newPrefs), personFetch)
+  }, [preferences, expressiveDaysDone, personFetch])
 
   // Check if STT is configured and kick off a background model warm-up
   React.useEffect(() => {
@@ -187,7 +190,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
         if (data.enabled) {
           setSttEnabled(true)
           if (data.model) setSttModel(data.model)
-          fetch("/api/voice/warm", { method: "POST" }).catch(() => {})
+          personFetch("/api/voice/warm", { method: "POST" }).catch(() => {})
         }
       })
       .catch(() => {})
@@ -352,7 +355,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
     // Step 2: Trigger AI analysis
     setProcessStage("Reflecting with AI...");
     try {
-      const res = await fetch('/api/analyze', {
+      const res = await personFetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ date: day }),
@@ -403,7 +406,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       setShowDeleteModal(false);
       return;
     }
-    const res = await fetch(`/api/entries/${currentEntryId}`, { method: 'DELETE' });
+    const res = await personFetch(`/api/entries/${currentEntryId}`, { method: 'DELETE' });
     if (res.ok) {
       editor?.commands.setContent("", { emitUpdate: false });
       refreshCounts("");

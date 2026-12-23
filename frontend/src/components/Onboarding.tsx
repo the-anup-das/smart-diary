@@ -2,6 +2,7 @@
 import * as React from "react"
 import { PenSquare, BatteryCharging, MessageCircle, GitMerge, ChevronRight, ChevronLeft } from "lucide-react"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 const SLIDES = [
   {
@@ -28,6 +29,7 @@ const SLIDES = [
 
 /** First-run welcome carousel; shows once, dismissible, state kept in preferences. */
 export function Onboarding() {
+  const personFetch = usePersonFetch()
   const [visible, setVisible] = React.useState(false)
   const [slide, setSlide] = React.useState(0)
   const prefsRef = React.useRef<any>({})
@@ -45,8 +47,8 @@ export function Onboarding() {
 
   const finish = React.useCallback(() => {
     setVisible(false)
-    void patchPreferences(diffPreferences(prefsRef.current, { ...prefsRef.current, onboarded: true }))
-  }, [])
+    void patchPreferences(diffPreferences(prefsRef.current, { ...prefsRef.current, onboarded: true }), personFetch)
+  }, [personFetch])
 
   if (!visible) return null
 

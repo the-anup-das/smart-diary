@@ -4,6 +4,7 @@ import Link from "next/link"
 import { MessageCircle, Send, Sparkles, CalendarDays, Plus, History, Trash2, ThumbsUp, ThumbsDown } from "lucide-react"
 import { localDay } from "@/lib/day"
 import { renderMarkdown } from "@/lib/markdown"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface Source {
   id: string
@@ -45,6 +46,7 @@ function timeAgo(iso: string | null): string {
 }
 
 export default function ChatPage() {
+  const personFetch = usePersonFetch()
   const [messages, setMessages] = React.useState<Message[]>([])
   const [conversationId, setConversationId] = React.useState<string | null>(null)
   const [conversations, setConversations] = React.useState<ConversationMeta[]>([])
@@ -87,7 +89,7 @@ export default function ChatPage() {
   async function deleteConversation(id: string, e: React.MouseEvent) {
     e.stopPropagation()
     try {
-      await fetch(`/api/chat/conversations/${id}`, { method: "DELETE" })
+      await personFetch(`/api/chat/conversations/${id}`, { method: "DELETE" })
       setConversations(prev => prev.filter(c => c.id !== id))
       if (conversationId === id) startNewChat()
     } catch { /* leave the row; next refresh reconciles */ }
@@ -105,7 +107,7 @@ export default function ChatPage() {
   async function vote(messageIndex: number, value: 1 | -1) {
     setVoted(prev => ({ ...prev, [messageIndex]: value }))
     try {
-      await fetch("/api/ai-feedback", {
+      await personFetch("/api/ai-feedback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind: "chat", ref_id: conversationId, vote: value }),
@@ -121,7 +123,7 @@ export default function ChatPage() {
     setMessages(prev => [...prev, { role: "user", content: question }])
     setLoading(true)
     try {
-      const res = await fetch("/api/chat", {
+      const res = await personFetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, conversation_id: conversationId, date: localDay() }),

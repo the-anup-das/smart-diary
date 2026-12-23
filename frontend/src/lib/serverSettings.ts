@@ -404,7 +404,7 @@ export function lostAnswer(
  */
 export async function saveServerSettings(
   change: Change,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch,
 ): Promise<{ view: ServerView; error: null; outcome: "saved" } | { view: null; error: string; outcome: "refused" | "changed" | "lost" }> {
   try {
     const res = await send("/api/server/settings", "PATCH", change, fetchImpl)
@@ -419,7 +419,7 @@ export async function saveServerSettings(
 }
 
 /** An empty body tests the model that the person's own requests go to. */
-export async function runModelTest(body: TestBody | Record<string, never>, fetchImpl: typeof fetch = fetch): Promise<TestResult> {
+export async function runModelTest(body: TestBody | Record<string, never>, fetchImpl: typeof fetch): Promise<TestResult> {
   try {
     const res = await send("/api/ai/test", "POST", body, fetchImpl)
     const answer = await res.json().catch(() => null)

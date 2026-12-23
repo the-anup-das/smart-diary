@@ -5,6 +5,7 @@ import { ArrowLeft, Sparkles, AlertCircle, Bot, Zap, Clock, TrendingUp, CheckCir
 import { ReflectingIndicator } from "@/components/ui/ReflectingIndicator"
 import useSWR from "swr"
 import { fetcher } from "@/lib/fetcher"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface Decision {
   id: string
@@ -16,6 +17,7 @@ interface Decision {
 }
 
 export default function DecisionCanvasPage() {
+  const personFetch = usePersonFetch()
   const params = useParams()
   const router = useRouter()
   const { data: swrDecision, isLoading: loading, mutate } = useSWR<Decision>(`/api/decisions/${params.id}`, fetcher)
@@ -51,7 +53,7 @@ export default function DecisionCanvasPage() {
         }
       }
 
-      const res = await fetch(`/api/decisions/${params.id}/simulate`, {
+      const res = await personFetch(`/api/decisions/${params.id}/simulate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ context })
@@ -76,7 +78,7 @@ export default function DecisionCanvasPage() {
   const handleChoosePath = async (pathName: string) => {
     setSelectingPath(true)
     try {
-      const res = await fetch(`/api/decisions/${params.id}`, {
+      const res = await personFetch(`/api/decisions/${params.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ primary_option_id: pathName, status: pathName ? 'decided' : 'active' })

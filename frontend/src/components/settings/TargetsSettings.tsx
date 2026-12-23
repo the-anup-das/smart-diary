@@ -4,8 +4,10 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { Input } from "@/components/ui/Input"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 export function TargetsSettings() {
+  const personFetch = usePersonFetch()
   const [targets, setTargets] = React.useState<any>({
     daily_words: 200,
     max_daily_words: 1000,
@@ -53,7 +55,7 @@ export function TargetsSettings() {
     setSaving(true)
     clearTimeout(hideMessageRef.current)
     setSaveMessage("")
-    if (await patchPreferences(diffPreferences({ targets: loadedRef.current }, { targets }))) {
+    if (await patchPreferences(diffPreferences({ targets: loadedRef.current }, { targets }), personFetch)) {
       loadedRef.current = targets
       setSaveMessage("Targets updated successfully!")
     } else {

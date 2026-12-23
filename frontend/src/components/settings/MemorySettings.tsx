@@ -3,9 +3,11 @@ import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { type MemoryStatus, canRebuild, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, REBUILD_SILENT, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 /** What the long-term memory holds, and a button to build it again, for example after its model was changed. */
 export function MemorySettings() {
+  const personFetch = usePersonFetch()
   const [status, setStatus] = React.useState<MemoryStatus | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [starting, setStarting] = React.useState(false)
@@ -35,7 +37,7 @@ export function MemorySettings() {
     if (!status || !window.confirm(REBUILD_QUESTION)) return
     setStarting(true)
     setError("")
-    const answer = await startRebuild()
+    const answer = await startRebuild(personFetch)
     if (answer.started) {
       setStatus({ ...status, rebuild: { state: "running", done: 0, total: answer.total, error: null } })
     } else {

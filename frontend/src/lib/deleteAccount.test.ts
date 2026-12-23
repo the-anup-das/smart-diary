@@ -31,7 +31,7 @@ describe("deleteAccount", () => {
 
   it("names the account it deletes, and removes what this device kept for it", async () => {
     status = 200
-    expect(await deleteAccount()).toBe(true)
+    expect(await deleteAccount({ id: "A" })).toBe(true)
     expect(asked).toEqual(["DELETE /api/users/me?user_id=A"])
     expect(rememberedUser()).toBeNull()
     expect([...stored.keys()]).toEqual(["offline_drafts:B", "diary_signed_out"])
@@ -39,8 +39,21 @@ describe("deleteAccount", () => {
 
   it.each([401, 500])("changes nothing when the server answers %s, as it does when someone else is signed in", async (answer) => {
     status = answer
-    expect(await deleteAccount()).toBe(false)
+    expect(await deleteAccount({ id: "A" })).toBe(false)
     expect(rememberedUser()).toBe("A")
     expect(stored.has("offline_drafts:A")).toBe(true)
+  })
+
+  it("names the person of the page, not somebody who has signed in since", async () => {
+    status = 401
+    await rememberUser("B")
+    expect(await deleteAccount({ id: "A" })).toBe(false)
+    expect(asked).toEqual(["DELETE /api/users/me?user_id=A"])
+    expect(rememberedUser()).toBe("B")
+  })
+
+  it("asks for nothing while it is not known whose page it is", async () => {
+    expect(await deleteAccount({ id: null })).toBe(false)
+    expect(asked).toEqual([])
   })
 })

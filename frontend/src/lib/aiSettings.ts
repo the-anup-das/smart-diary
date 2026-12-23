@@ -60,7 +60,7 @@ export function statusText({ prefs, saving, attempt, unread }: AISettings): { te
  * an answer from before the latest round is dropped. In each round the preferences are read before and after the
  * reports, which are shown only if nothing changed in between: they belong to the choice and the person on screen.
  */
-export function createAISettings(fetchImpl: typeof fetch = fetch) {
+export function createAISettings(fetchImpl: typeof fetch) {
   let state: AISettings = { prefs: NOT_LOADED, userId: null, tried: false, unread: false, config: NOT_ASKED, egress: NOT_ASKED, changedIn: 0, saving: false, attempt: null }
   let latest = 0
   const listeners = new Set<() => void>()

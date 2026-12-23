@@ -3,6 +3,7 @@ import * as React from "react"
 import { createPortal } from "react-dom"
 import { X, Wind, Check, PenLine, ChevronRight, Timer, Volume2, VolumeX, WifiOff } from "lucide-react"
 import { localDay } from "@/lib/day"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 /**
  * ThreeMinuteReset - a full-screen, timed antidote to overthinking.
@@ -464,6 +465,7 @@ function CheckOut({
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendToEntry, ruminationCoaching }: ThreeMinuteResetProps) {
+  const personFetch = usePersonFetch()
   const [mounted, setMounted] = React.useState(false)
   const [step, setStep] = React.useState<Step>("checkin")
   const [session, setSession] = React.useState<CalmSession | null>(null)
@@ -495,8 +497,8 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
       pendingRef.current = { ...pendingRef.current, ...body }
       return
     }
-    fetch(`/api/calm/sessions/${id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => {})
-  }, [])
+    personFetch(`/api/calm/sessions/${id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => {})
+  }, [personFetch])
 
   // Create the session when the overlay opens; the check-in screen gives the planner a few seconds.
   React.useEffect(() => {
@@ -516,7 +518,7 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
     startedAtRef.current = Date.now()
     setPlanPending(true)
 
-    fetch("/api/calm/sessions", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ source, date: localDay() }) })
+    personFetch("/api/calm/sessions", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ source, date: localDay() }) })
       .then(res => (res.ok ? res.json() : Promise.reject(new Error(`Server error ${res.status}`))))
       .then(data => {
         if (cancelled || !data?.session) return
@@ -525,14 +527,14 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
         if (Object.keys(pendingRef.current).length > 0) {
           const body = pendingRef.current
           pendingRef.current = {}
-          fetch(`/api/calm/sessions/${data.session.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => {})
+          personFetch(`/api/calm/sessions/${data.session.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => {})
         }
       })
       .catch(() => { if (!cancelled) setUnrecorded(true) })
       .finally(() => { if (!cancelled) setPlanPending(false) })
 
     return () => { cancelled = true }
-  }, [open, source])
+  }, [open, source, personFetch])
 
   // Dialog behaviour: lock page scroll, move focus in, give it back on close.
   React.useEffect(() => {
@@ -628,7 +630,7 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
     const id = sessionIdRef.current
     if (id) {
       try {
-        await fetch(`/api/calm/sessions/${id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) })
+        await personFetch(`/api/calm/sessions/${id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) })
       } catch { /* keep going; the practice itself is what matters */ }
     }
     onCompleted?.({ mindBefore, mindAfter, note: note.trim() })

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { PERSON_HEADER } from "@/lib/personHeader";
 
 const BACKEND_URL = process.env.INTERNAL_BACKEND_URL || process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
@@ -11,6 +12,9 @@ export async function POST(request: NextRequest) {
     if (sessionCookie) {
       headers['Cookie'] = `session=${sessionCookie}`;
     }
+    // Whose page asks. The server refuses it when somebody else is signed in.
+    const person = request.headers.get(PERSON_HEADER);
+    if (person) headers[PERSON_HEADER] = person;
 
     const res = await fetch(`${BACKEND_URL}/api/analyze`, {
       method: 'POST',

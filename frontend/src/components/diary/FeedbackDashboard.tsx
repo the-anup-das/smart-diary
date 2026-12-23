@@ -12,8 +12,10 @@ import { profileFromFeedback, hasProfile } from "@/lib/wellbeing"
 import Link from "next/link"
 import { Crosshair, Brain } from "lucide-react"
 import { BUILDER_LABELS } from "@/lib/focus"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 export function FeedbackDashboard({ feedback, preferences = {}, onClose, arrivalMood = null, onInsertTemplate, onAppendToEntry, onResetCompleted }: { feedback: any, preferences?: any, onClose?: () => void, arrivalMood?: number | null, onInsertTemplate?: (key: string) => void, onAppendToEntry?: (text: string) => void, onResetCompleted?: () => void }) {
+  const personFetch = usePersonFetch()
   const router = useRouter()
   const [creatingDecision, setCreatingDecision] = React.useState(false)
   const [supportDismissed, setSupportDismissed] = React.useState(false)
@@ -41,7 +43,7 @@ export function FeedbackDashboard({ feedback, preferences = {}, onClose, arrival
     if (!feedback.detectedDecision) return
     setCreatingDecision(true)
     try {
-      const res = await fetch('/api/decisions', {
+      const res = await personFetch('/api/decisions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic: feedback.detectedDecision })
