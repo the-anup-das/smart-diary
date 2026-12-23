@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { draftsOf, putDraft, readDrafts } from "./drafts"
 import type { SaverEvent } from "./entrySaver"
 import { loadEntry, type LoadResult } from "./loadEntry"
@@ -545,7 +545,14 @@ describe("a server that is older than the page", () => {
       up: true,
       rows: new Map<string, { content: string; version: number }>([[DAY, { content: TEXT, version: 4 }], [OTHER, { content: TEXT, version: 2 }]]),
       saves: 0,
+      /** Every request, saves with the version they were written on. */
+      requests: [] as string[],
+      /** Loads are answered once this is done. */
+      loading: Promise.resolve(),
       fetch: (async (url: string, init: RequestInit = {}) => {
+        server.requests.push(init.method === "POST"
+          ? `${url} on ${JSON.parse(init.body as string).base_version}${init.keepalive ? ", kept alive" : ""}` : "load")
+        if (init.method !== "POST") await server.loading
         if (!server.up) throw new TypeError("fetch failed")
         const reply = (status: number, body: object) => new Response(JSON.stringify(body), { status })
         const versioned = (version: number) => (server.old ? {} : { version })
@@ -684,6 +691,148 @@ describe("a server that is older than the page", () => {
       await app.open(OTHER)
       await app.savers.retry()
       expect(server.rows.get(DAY)!.content).toBe(BOTH)
+    })
+  })
+
+  describe("when the page is left", () => {
+    const listeners = new Map<string, (event?: unknown) => void>()
+    const target = { addEventListener: (name: string, run: () => void) => void listeners.set(name, run) }
+    const browser = { ...target, visibilityState: "visible" }
+    const SENT = (version: number) => `/api/entries/versioned on ${version}, kept alive`
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+      vi.stubGlobal("window", target)
+      vi.stubGlobal("document", browser)
+    })
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    })
+
+    /** What a browser does when a tab is closed, or when the person goes to another app. */
+    function hide({ closing = true } = {}) {
+      browser.visibilityState = "hidden"
+      listeners.get("visibilitychange")!()
+      if (closing) listeners.get("pagehide")!()
+    }
+    function comeBack() {
+      browser.visibilityState = "visible"
+      listeners.get("visibilitychange")!()
+    }
+
+    /** A day that was saved once, 20 seconds and a round before the last words. */
+    async function writeAgainAfterARound() {
+      const server = createHttpServer()
+      server.old = false
+      const app = windowOn(server)
+      app.savers.start()
+      const page = await app.open(DAY)
+      page.text = `${TEXT}<p>One.</p>`
+      await page.saver().flush()
+      vi.advanceTimersByTime(20_000)
+      await tick()
+      page.text = `${TEXT}<p>One. Two.</p>`
+      server.requests.length = 0
+      return { server, app, page }
+    }
+
+    it("sends the last words at once, in one request", async () => {
+      const { server, app } = await writeAgainAfterARound()
+      hide()
+      expect(server.requests).toEqual([SENT(5)])
+      expect(drafts(app.store)[DAY].content).toBe(`${TEXT}<p>One. Two.</p>`)
+      await tick()
+      expect(server.requests).toHaveLength(1)
+      expect(server.rows.get(DAY)).toEqual({ content: `${TEXT}<p>One. Two.</p>`, version: 6 })
+    })
+
+    it("sends them at once when another page of the app is opened", async () => {
+      const { server, page } = await writeAgainAfterARound()
+      page.close()
+      expect(server.requests).toEqual([SENT(5)])
+    })
+
+    it("shows one copy when the person comes back", async () => {
+      const { server, app, page } = await writeAgainAfterARound()
+      hide({ closing: false })
+      await tick()
+      comeBack()
+      await tick()
+      expect(page.text).toBe(`${TEXT}<p>One. Two.</p>`)
+      expect(server.requests.filter((r) => r !== "load")).toEqual([SENT(5)])
+      expect(page.events.some((e) => e.status === "conflict")).toBe(false)
+      expect(drafts(app.store)).toEqual({})
+      page.text = `${TEXT}<p>One. Two. Three.</p>`
+      await page.saver().flush()
+      expect(server.rows.get(DAY)!.content).toBe(`${TEXT}<p>One. Two. Three.</p>`)
+    })
+
+    it("does not wait for a comparison that is still loading", async () => {
+      const { server, page } = await writeAgainAfterARound()
+      server.loading = new Promise(() => {})
+      void page.saver().flush()
+      await tick()
+      expect(server.requests).toEqual(["load"])
+      hide()
+      await tick()
+      expect(server.requests).toEqual(["load", SENT(5)])
+    })
+
+    it("sends nothing to a server that is known to be older", async () => {
+      const { server, app, page } = await writeAgainAfterARound()
+      server.old = true
+      await page.saver().flush()
+      server.requests.length = 0
+      page.text = `${TEXT}<p>One. Two. Three.</p>`
+      hide()
+      await tick()
+      expect(server.requests.filter((r) => r !== "load")).toEqual([])
+      expect(server.rows.get(DAY)!.content).toBe(`${TEXT}<p>One.</p>`)
+      expect(drafts(app.store)[DAY].content).toBe(`${TEXT}<p>One. Two. Three.</p>`)
+    })
+
+    it("loads a day first that was never compared", async () => {
+      const server = createHttpServer()
+      server.old = false
+      server.up = false
+      const app = windowOn(server)
+      app.savers.start()
+      const page = await app.open(DAY)
+      server.up = true
+      server.requests.length = 0
+      page.text = "<p>Offline.</p>"
+      hide()
+      expect(server.requests).toEqual(["load"])
+      await tick()
+      expect(server.rows.get(DAY)!.content).toBe(`${TEXT}<hr><p>Offline.</p>`)
+    })
+
+    it("does not put the last words over a text that is known to be another one", async () => {
+      const { server, page } = await writeAgainAfterARound()
+      server.rows.set(DAY, { content: `${TEXT}<p>One.</p><p>A whole evening.</p>`, version: 5 })
+      const answer = server.fetch
+      server.fetch = (async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") throw new TypeError("fetch failed")
+        return answer(url, init)
+      }) as typeof fetch
+      await page.saver().flush() // the text is compared, and the save that follows is lost
+      server.fetch = answer
+      hide()
+      await tick()
+      expect(server.rows.get(DAY)!.content).toContain("A whole evening.")
+      expect(server.rows.get(DAY)!.content).toContain("Two.")
+    })
+
+    it("asks first who is signed in after the session has ended", async () => {
+      const { server, page } = await writeAgainAfterARound()
+      const answer = server.fetch
+      server.fetch = (async () => new Response("{}", { status: 401 })) as unknown as typeof fetch
+      await page.saver().flush()
+      server.fetch = answer
+      server.requests.length = 0
+      hide()
+      expect(server.requests).toEqual(["load"])
     })
   })
 

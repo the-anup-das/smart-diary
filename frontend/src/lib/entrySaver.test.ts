@@ -189,6 +189,19 @@ describe("createEntrySaver", () => {
       expect(requests[2].sent.content).toBe("<p>Day. one, theirs</p><hr><p>two</p>")
     })
 
+    it("repeats nothing when a newer text was stored while an older one was on its way", async () => {
+      const { page, saver, requests } = setup({ text: "<p>Day.</p>" })
+      page.text = "<p>Day. one</p>"
+      saver.flush()
+      page.text = "<p>Day. one two</p>"
+      saver.stash()
+      await requests[0].answer(failed)
+      page.text = "<p>Day. one two three</p>"
+      saver.flush()
+      await requests[1].answer(conflict(3, "<p>Day. one two, theirs</p>"))
+      expect(requests[2].sent.content).toBe("<p>Day. one two, theirs</p><hr><p>three</p>")
+    })
+
     it("compares with the newest text both had, also after several conflicts", async () => {
       const { page, saver, requests } = setup({ text: "<p>Day.</p>" })
       page.text = "<p>Day. one</p>"

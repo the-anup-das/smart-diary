@@ -42,6 +42,20 @@ describe("saveEntry", () => {
     expect(bodies).toEqual([{ ...body, user_id: "A" }, body])
   })
 
+  it("lets the browser finish the request after the page is gone, when the browser takes one of that size", async () => {
+    const kept: unknown[] = []
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      kept.push(init.keepalive)
+      return new Response("{}")
+    }) as unknown as typeof fetch
+    await saveEntry({ ...input, leaving: true }, fetchImpl)
+    await saveEntry(input, fetchImpl)
+    // Three bytes a letter: the browser counts bytes.
+    await saveEntry({ ...input, content: "क".repeat(19_000), leaving: true }, fetchImpl)
+    await saveEntry({ ...input, content: "क".repeat(21_000), leaving: true }, fetchImpl)
+    expect(kept).toEqual([true, false, true, false])
+  })
+
   it("does not wait for ever for an answer", async () => {
     let signal: AbortSignal | null | undefined
     await saveEntry(input, (async (_url: string, init: RequestInit) => {

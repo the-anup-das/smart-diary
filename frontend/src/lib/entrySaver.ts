@@ -223,6 +223,8 @@ export function createEntrySaver(opts: {
     for (let conflicts = 0; ; ) {
       const sent = current()
       sending = sent
+      // Before the answer, so that a text stored meanwhile counts as the later one.
+      mayHaveArrived(sent)
       const result = await save({ content: sent, day, baseVersion: version })
       sending = null
 
@@ -238,7 +240,6 @@ export function createEntrySaver(opts: {
         return result
       }
 
-      mayHaveArrived(sent)
       if (result.status === "conflict") {
         loaded = true
         entryId = result.id
@@ -381,6 +382,8 @@ export function createEntrySaver(opts: {
     stash,
     isDirty,
     isAttached: () => page !== null,
+    /** True while the text as it is now is on its way. */
+    isSending: () => sending === current(),
     /** True when nothing is left to do and no page shows the day. */
     isDone: () => !page && !running && !queued && !isDirty(),
     /** True for text that exists only here: not saved, and the browser refused to store it. */

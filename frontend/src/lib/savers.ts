@@ -18,8 +18,17 @@ export type OpenDay = {
 }
 
 type View = { day: string; page: DayPage; entry: Entry | null; sentAway: boolean }
-/** `comparedAt`: the number of doubts about the server when its text for this day was last known here. */
-type Entry = { owner: string | null; day: string; saver: EntrySaver; comparedAt: number | null }
+type Entry = {
+  owner: string | null
+  day: string
+  saver: EntrySaver
+  /** The number of doubts about the server when its text for this day was last known here. */
+  comparedAt: number | null
+  /** True while the page is being left, which it may not survive. */
+  leaving: boolean
+  /** Ends the comparison before a save, and sends the text without it. */
+  stopComparing: (() => void) | null
+}
 
 /**
  * Every day with unsaved text has one saver here, whether a page shows it or not, so a day is
@@ -48,9 +57,11 @@ export function createSavers(opts: {
   // the server was replaced meanwhile.
   let doubts = 0
   let outdated = false
+  let signedOut = false
 
   async function load(day: string): Promise<LoadResult> {
     const result = await (opts.load ?? loadEntry)(day)
+    if (result.status !== "failed") signedOut = result.status === "unauthorized"
     if (result.status === "loaded") outdated = false
     else if (result.status === "outdated") tellOutdated()
     else if (result.status === "failed") doubts++
@@ -74,6 +85,8 @@ export function createSavers(opts: {
       owner,
       day,
       comparedAt: null,
+      leaving: false,
+      stopComparing: null,
       saver: createEntrySaver({
         day,
         store: draftsOf(() => entry.owner, store),
@@ -84,18 +97,31 @@ export function createSavers(opts: {
           if (entry.owner !== remembered()) return { status: "unauthorized" }
           let { baseVersion } = input
           const now = doubts
-          if (entry.comparedAt !== now) {
-            const answer = await load(entry.day)
-            const { status } = answer
-            if (status === "unauthorized") void identify()
-            if (status === "outdated") return { status: "failed", reason: "outdated_server" }
-            if (status !== "loaded") return status === "failed" ? { status, reason: "network" } : { status }
-            entry.comparedAt = now
-            // No entry has version 0, so the server answers with its text and refuses if someone else has signed in.
-            // The loaded text is not used, because it may be theirs.
-            if (!entry.saver.isServerText(answer.content)) baseVersion = 0
+          // A page that is being left has no time for two requests, and an older server refuses this one.
+          const mayGoAtOnce = () => entry.comparedAt !== null && !outdated && !signedOut
+          let leaving = entry.leaving
+          if (entry.comparedAt !== now && !(leaving && mayGoAtOnce())) {
+            const left = new Promise<null>((done) => (entry.stopComparing = () => mayGoAtOnce() && done(null)))
+            const answer = await Promise.race([load(entry.day), left])
+            entry.stopComparing = null
+            if (answer === null) leaving = true
+            else {
+              const { status } = answer
+              if (status === "unauthorized") void identify()
+              if (status === "outdated") return { status: "failed", reason: "outdated_server" }
+              if (status !== "loaded") return status === "failed" ? { status, reason: "network" } : { status }
+              entry.comparedAt = now
+              if (!entry.saver.isServerText(answer.content)) {
+                // No entry has version 0, so the server answers with its text and refuses if someone else has signed in.
+                // The loaded text is not used, because it may be theirs. Until that answer, the day counts as not compared.
+                baseVersion = 0
+                entry.comparedAt = null
+              }
+            }
           }
-          const result = await save({ ...input, baseVersion, userId: entry.owner })
+          const result = await save({ ...input, baseVersion, userId: entry.owner, leaving })
+          if (result.status !== "failed") signedOut = result.status === "unauthorized"
+          if (result.status === "saved" || result.status === "conflict") entry.comparedAt = now
           if (result.status === "failed") {
             if (result.reason === "outdated_server") tellOutdated()
             else doubts++
@@ -231,12 +257,24 @@ export function createSavers(opts: {
     return running
   }
 
+  /** Runs `send`, which stores and saves the day's text, without anything that could hold the save back. */
+  function sendAtOnce(entry: Entry, send: () => void) {
+    entry.leaving = true
+    send()
+    entry.leaving = false
+    entry.stopComparing?.()
+  }
+
   /** Stores and sends unsaved text before the window can go away. */
   function leave() {
-    for (const { saver } of entries) {
+    for (const entry of entries) {
+      const { saver } = entry
       if (!saver.isDirty()) continue
-      saver.stash()
-      void saver.flush({ quiet: true })
+      sendAtOnce(entry, () => {
+        saver.stash()
+        // Browsers say twice that a page is left: when it is hidden and when it goes.
+        if (!saver.isSending()) void saver.flush({ quiet: true })
+      })
     }
   }
 
@@ -267,7 +305,7 @@ export function createSavers(opts: {
         view.entry = add(owner, day)
         const seen = mergedAway.findIndex((m) => m.owner === owner && m.day === day)
         if (seen >= 0) mergedAway.splice(seen, 1)
-        if (result.status === "loaded") view.entry.comparedAt = now
+        if (result.status === "loaded" && owner !== null) view.entry.comparedAt = now
         // Text is not shown before it is known whose it is. The page is loaded again once it is.
         view.entry.saver.open(page, owner !== null ? asEntry(result) : null, seen >= 0)
         if (result.status === "outdated") page.onEvent({ status: "outdated" })
@@ -285,7 +323,8 @@ export function createSavers(opts: {
         close() {
           closed = true
           pages.delete(view)
-          view.entry?.saver.detach(page)
+          const { entry } = view
+          if (entry) sendAtOnce(entry, () => entry.saver.detach(page))
         },
       }
     },

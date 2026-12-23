@@ -22,8 +22,8 @@ export type Setup = {
   accounts?: boolean
   /** The days have no entry yet. */
   empty?: boolean
-  /** The server changes places with one from before entries had versions, and back. */
-  olderServer?: boolean
+  /** The server is from before entries had versions until everything works again, or changes places with one. */
+  olderServer?: "always" | "sometimes"
   /**
    * While the older server runs, the same person also writes on a page from before. Each change of
    * server then takes a while, as it does in reality, so no request sent before it arrives after it.
@@ -34,6 +34,11 @@ export type Setup = {
 export type Outcome = {
   /** Words that are in no entry of the person who wrote them. */
   lost: string[]
+  /**
+   * Words from the page from before, replaced by the first save after the server changed back. That save
+   * was sent as its page was left, so it did not compare the day first. The app accepts this loss.
+   */
+  lostOnLeaving: string[]
   /** Words, or the text the day began with, that are there more than once. */
   repeated: string[]
   /** Words that are in someone else's diary. */
@@ -143,9 +148,13 @@ type Answer = { status: number; body: object }
 function createServer(log: (line: string) => void) {
   const entries = new Map<string, { content: string; version: number }>()
   const replaced: string[] = []
+  const lostOnLeaving = new Set<string>()
   const server = {
     entries,
     replaced,
+    lostOnLeaving,
+    /** Words written on the page from before since the new server last saved the day. */
+    unnoticed: new Map<string, string[]>(),
     old: false,
     up: true,
     answer(user: string | null, url: string, init: RequestInit = {}): Answer | null {
@@ -173,6 +182,9 @@ function createServer(log: (line: string) => void) {
       const version = !entry ? 1 : entry.content === content ? entry.version : entry.version + 1
       entries.set(id, { content, version })
       log(`    server: ${id} version ${version}: ${content}`)
+      const gone = (server.unnoticed.get(id) ?? []).filter((word) => times(content, word) === 0)
+      if (init.keepalive) for (const word of gone) lostOnLeaving.add(word)
+      server.unnoticed.delete(id)
       return { status: 200, body: { success: true, id, version } }
     },
   }
@@ -187,6 +199,7 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
   const trace: string[] = []
   const log = (line: string) => void trace.push(`${(clock.now() / 1000).toFixed(1)}s ${line}`)
   const server = createServer(log)
+  server.old = setup.olderServer === "always"
   const people = setup.accounts ? ["A", "B"] : ["A"]
   const written: { word: string; user: string; day: string }[] = []
   let tabCount = 0
@@ -356,6 +369,7 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
     const { content, version } = server.entries.get(id) ?? { content: "", version: 1 }
     written.push({ word, user: "A", day })
     server.entries.set(id, { content: `${content}<p>${word}</p>`, version })
+    server.unnoticed.set(id, [...(server.unnoticed.get(id) ?? []), word])
     log(`a page from before writes ${word}: ${content}<p>${word}</p>`)
   }
 
@@ -372,7 +386,7 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
   const anyDay = () => (random() < 0.75 ? DAYS[1] : DAYS[0])
 
   async function step() {
-    if (setup.olderServer && random() < 0.15) await changeServer(!server.old)
+    if (setup.olderServer === "sometimes" && random() < 0.15) await changeServer(!server.old)
     if (setup.olderPage && server.old && random() < 0.25) writeOnOlderPage()
     const tab = pick(tabs)
     const { device } = tab
@@ -464,9 +478,11 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
   const entryOf = (user: string, day: string) => server.entries.get(`${user} ${day}`)?.content ?? ""
   const expected = [...written]
   if (!setup.empty) for (const user of people) for (const day of DAYS) expected.push({ word: `start${user}`, user, day })
+  const gone = expected.filter(({ word, user, day }) => times(entryOf(user, day), word) === 0)
   const label = ({ word, user, day }: { word: string; user: string; day: string }) => `${word} (${user} ${day})`
   return {
-    lost: expected.filter(({ word, user, day }) => times(entryOf(user, day), word) === 0).map(label),
+    lost: gone.filter(({ word }) => !server.lostOnLeaving.has(word)).map(label),
+    lostOnLeaving: gone.filter(({ word }) => server.lostOnLeaving.has(word)).map(label),
     repeated: expected.filter(({ word, user, day }) => times(entryOf(user, day), word) > 1).map(label),
     leaked: expected
       .filter(({ word, user, day }) => people.some((other) => other !== user && times(entryOf(other, day), word) > 0))

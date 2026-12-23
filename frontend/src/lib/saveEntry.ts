@@ -4,24 +4,33 @@ export type SaveResult =
   | { status: "unauthorized" }
   | { status: "failed"; reason: string }
 
-/** `userId`: whose text it is. The server refuses it when someone else has signed in since. */
-export type SaveInput = { content: string; day: string; baseVersion: number | null; userId?: string | null }
+/**
+ * `userId`: whose text it is. The server refuses it when someone else has signed in since.
+ * `leaving`: the page may be gone before the answer comes.
+ */
+export type SaveInput = { content: string; day: string; baseVersion: number | null; userId?: string | null; leaving?: boolean }
 
 // Servers from before entries had versions replace a day without asking. They do not have this address.
 const ADDRESS = "/api/entries/versioned"
+
+// Browsers refuse to finish a request with more than 64 KB for a page that is gone.
+const MAX_KEPT_ALIVE_BYTES = 60_000
 
 /** Saves a day's entry. Never throws: every outcome is a SaveResult. */
 export async function saveEntry(
   input: SaveInput,
   fetchImpl: typeof fetch = fetch,
 ): Promise<SaveResult> {
+  const sent = JSON.stringify({ content: input.content, date: input.day, base_version: input.baseVersion,
+    user_id: input.userId ?? undefined })
+  const keepalive = !!input.leaving && new TextEncoder().encode(sent).length <= MAX_KEPT_ALIVE_BYTES
   let res: Response
   try {
     res = await fetchImpl(ADDRESS, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: input.content, date: input.day, base_version: input.baseVersion,
-        user_id: input.userId ?? undefined }),
+      body: sent,
+      keepalive,
       // Saves wait for each other, so one that hangs would hold back all the later ones.
       signal: AbortSignal.timeout?.(20_000),
     })
