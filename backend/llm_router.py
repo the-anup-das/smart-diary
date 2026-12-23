@@ -419,6 +419,6 @@ def provider_summary(preferences: dict | None = None) -> dict:
 
 
 def reset_caches() -> None:
-    """For tests."""
+    """Forget the clients and what each server supports, after a settings change and in tests."""
     _clients.clear()
     _json_schema_support.clear()

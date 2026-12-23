@@ -26,6 +26,7 @@ PUBLIC_KEYS = ("cloud_base_url", "cloud_model", "local_base_url", "local_model",
 SECRET_NAMES = ("cloud_api_key", "local_api_key", "embedding_api_key")
 
 _ADDRESSES = ("cloud_base_url", "local_base_url", "embedding_base_url")
+_ADDRESS_OF = dict(zip(SECRET_NAMES, _ADDRESSES))
 _MODELS = ("cloud_model", "local_model", "embedding_model")
 _SWITCHES = ("local_default", "local_fallback", "allow_registration")
 _PRICES = ("price_in_per_m", "price_out_per_m")
@@ -302,13 +303,26 @@ def _plain_address(address: str | None) -> str | None:
 
 # ── Changing ────────────────────────────────────────────────────────────────
 
-def update(db: Session, *, set_: dict, unset: list[str], secrets: dict[str, str | None], user_id: str) -> ServerSettings:
-    """Save, remove and commit, then use the result. Raises ValueError, with nothing changed, if any value cannot be used."""
+class AddressChanged(Exception):
+    """A key was typed for another address than the one it would now be sent to."""
+
+    def __init__(self):
+        super().__init__("The address was changed somewhere else. Load the page again and enter the key again.")
+
+
+def update(db: Session, *, set_: dict, unset: list[str], secrets: dict[str, str | None], user_id: str,
+           secret_addresses: dict[str, str | None] | None = None) -> ServerSettings:
+    """Save, remove and commit, then use the result. Raises ValueError, with nothing changed, if any value cannot be used.
+
+    `secret_addresses` holds the address each new key was typed for, None for the default one. Raises AddressChanged,
+    with nothing changed, if a key would now belong to another host.
+    """
     global _saved
+    seen = secret_addresses or {}
     for key in [*set_, *unset]:
         if key not in PUBLIC_KEYS:
             raise ValueError(f"Unknown setting: {key}")
-    for name in secrets:
+    for name in [*secrets, *seen]:
         if name not in SECRET_NAMES:
             raise ValueError(f"Unknown secret: {name}")
     set_ = {key: _checked(key, value) for key, value in set_.items()}
@@ -316,6 +330,10 @@ def update(db: Session, *, set_: dict, unset: list[str], secrets: dict[str, str 
 
     now = datetime.utcnow()
     with _changing:
+        to_save = {key: value for key, value in (_read_settings(db) | set_).items() if key not in unset}
+        typed_for = {name: seen[name] for name in seen if secrets.get(name) is not None}
+        _check_typed_for(typed_for, _DEFAULTS | _environment() | to_save)
+
         for key, value in set_.items():
             db.merge(models.ServerSetting(key=key, value=value, updated_at=now, updated_by=user_id))
         db.flush()
@@ -332,6 +350,13 @@ def update(db: Session, *, set_: dict, unset: list[str], secrets: dict[str, str 
         db.commit()
         _saved = saved
         return current()
+
+
+def _check_typed_for(addresses: dict[str, str | None], in_force: dict) -> None:
+    for name, address in addresses.items():
+        setting = _ADDRESS_OF[name]
+        if _host_for(name, in_force | {setting: address or _DEFAULTS[setting]}) != _host_for(name, in_force):
+            raise AddressChanged
 
 
 def _checked(key: str, value):

@@ -92,6 +92,11 @@ def get_memory(preferences: dict | None = None) -> Memory | None:
     return client
 
 
+def reset_clients() -> None:
+    """Forget the clients, so that the next use builds one from the settings in force."""
+    _memory_clients.clear()
+
+
 def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferences: dict | None = None) -> None:
     """
     Ingests a diary entry into the memory store.
