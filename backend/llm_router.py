@@ -29,7 +29,7 @@ import openai
 from openai import OpenAI
 from pydantic import BaseModel, ValidationError
 
-from addresses import usable_address
+from addresses import UNREADABLE, plain_address, usable_address
 
 try:  # optional: mends trailing commas and truncated objects from small models
     import json_repair
@@ -55,8 +55,8 @@ def _server():
 
 def shown_host(address: str | None) -> str:
     """The host as everyone may see it: an address from the environment file can hold a login."""
-    without_scheme = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", address or OPENAI_BASE_URL)
-    return re.split(r"[/?#]", without_scheme)[0].rpartition("@")[2]
+    plain = plain_address(address or OPENAI_BASE_URL)
+    return re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", plain).split("/")[0] or UNREADABLE
 
 
 def without_keys(text: str, *keys: str | None) -> str:
@@ -155,6 +155,20 @@ def own_choice_replaced(preferences) -> bool:
     return own_address_replaced(preferences) or bool(own_model) and own_model != _server().current().local_model
 
 
+def _allows_fallback(preferences) -> bool:
+    """The person's own choice, or else the server's default. Anything but a clear yes is a no."""
+    choice = preferences.get("local_llm_fallback") if isinstance(preferences, dict) else None
+    return _server().current().local_fallback if choice is None else choice is True
+
+
+def fallback_paused(preferences) -> bool:
+    """Whether the cloud fallback is allowed but off, because this person's own local server or model was replaced and
+    nobody has chosen both for this server."""
+    server = _server()
+    return (wants_local(preferences) and _allows_fallback(preferences) and cloud_available() and own_choice_replaced(preferences)
+            and not (server.has_chosen_local_address() and server.has_chosen_local_model()))
+
+
 def resolve_route(preferences: dict | None = None) -> RouteConfig:
     """The route for one request. Local mode always gives the local route, also when its address cannot be used.
 
@@ -164,17 +178,14 @@ def resolve_route(preferences: dict | None = None) -> RouteConfig:
     """
     if not wants_local(preferences):
         return cloud_route()
-    server, settings = _server(), _server().current()
-    fallback = preferences.get("local_llm_fallback") if isinstance(preferences, dict) else None
-    allowed = settings.local_fallback if fallback is None else fallback is True  # anything but a clear yes is a no
-    stay_local = own_choice_replaced(preferences) and not (server.has_chosen_local_address() and server.has_chosen_local_model())
+    settings = _server().current()
     return RouteConfig(
         provider="local",
         base_url=settings.local_base_url,
         api_key=settings.local_api_key or NO_KEY,
         model=settings.local_model,
         timeout_s=settings.local_timeout_s,
-        fallback_to_cloud=allowed and not stay_local and cloud_available(),
+        fallback_to_cloud=_allows_fallback(preferences) and cloud_available() and not fallback_paused(preferences),
     )
 
 
@@ -454,7 +465,7 @@ def _probe_error(error: Exception, api_key: str) -> str:
 
 def probe(base_url: str | None, model: str, api_key: str = NO_KEY, timeout: float = 15.0) -> dict:
     """Check a server: list models, one tiny completion, and whether it honours a JSON-schema response format."""
-    result: dict = {"ok": False, "base_url": _server().plain_address(base_url), "model": model, "models_listed": [], "model_found": None, "json_schema": None, "latency_ms": None, "error": None}
+    result: dict = {"ok": False, "base_url": plain_address(base_url), "model": model, "models_listed": [], "model_found": None, "json_schema": None, "latency_ms": None, "error": None}
     try:
         with _probe_client(base_url, api_key, timeout) as client:
             try:
@@ -510,13 +521,14 @@ def provider_summary(preferences: dict | None = None) -> dict:
         "chat_model": route.model,
         "is_local": route.provider == "local",
         "fallback_to_cloud": route.fallback_to_cloud,
+        "fallback_paused": fallback_paused(preferences),
         "cloud_available": cloud_available(),
         "cloud_model": cloud.model,
         "json_schema_supported": True if route.is_native_openai else _json_schema_support.get(route.base_url),
         "embedding_model": settings.embedding_model,
         "embedding_host": shown_host(settings.embedder_endpoint()[0]),
         "server_defaults": {
-            "local_base_url": _server().plain_address(settings.local_base_url), "local_model": settings.local_model,
+            "local_base_url": plain_address(settings.local_base_url), "local_model": settings.local_model,
             "use_local": settings.local_default, "fallback": settings.local_fallback,
         },
     }

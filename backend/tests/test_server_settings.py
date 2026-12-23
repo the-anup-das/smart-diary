@@ -393,6 +393,12 @@ def test_unusual_addresses_that_work_are_saved(save, address):
     assert save(local_base_url=address).local_base_url == address
 
 
+@pytest.mark.parametrize("address", ["http://me:12/secret@box:8080/v1", "http://secret/12@box/v1"])
+def test_a_login_with_a_slash_is_not_saved_as_an_address(save, address):
+    with pytest.raises(ValueError, match="must not contain a password"):
+        save(local_base_url=address)
+
+
 def test_key_for_an_address_that_is_not_in_force(save, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
     save(local_base_url="http://nas:8080/v1", secrets={"local_api_key": "sk-nas"})

@@ -1,8 +1,10 @@
-"""What counts as an address that requests can be sent to. Without other imports from the app, because the pipeline's scripts need it too."""
+"""What counts as an address that requests can be sent to, and what of it may be shown. Without other imports from the app, because the pipeline's scripts need it too."""
 import re
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import httpx
+
+UNREADABLE = "an unusable address"
 
 
 def split_address(address: str) -> SplitResult | None:
@@ -21,6 +23,21 @@ def usable_address(address) -> bool:
         return False
     try:
         parsed = httpx.URL(address)  # stricter than split_address(), for example about a host name with both ü and _
-    except httpx.InvalidURL:
+        return parsed.scheme in ("http", "https") and bool(parsed.host)
+    except (httpx.InvalidURL, ValueError):  # ValueError: a host that starts with xn-- and stands for no name
         return False
-    return parsed.scheme in ("http", "https") and bool(parsed.host)
+
+
+def plain_address(address: str | None) -> str | None:
+    """An address as everyone may see it: without a login, query or fragment, which can hold a password or a key.
+
+    A / ? or # in the password that is not escaped cuts the address off inside the login. Then nothing of it is shown.
+    """
+    if not address:
+        return address
+    parts = split_address(address)
+    if parts is None:
+        return re.split(r"[?#]", address.rpartition("@")[2])[0]
+    if "@" in parts.path or ("@" in parts.query + parts.fragment and "@" not in parts.netloc):
+        return UNREADABLE
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))

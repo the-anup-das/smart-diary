@@ -129,7 +129,7 @@ OWN = {"ai_mode": "local", "local_llm_base_url": "http://desk:1234/v1"}
 
 
 UNUSABLE = ["not a url", "http://box:808O/v1", "http://box:port/v1", "http://box:99999/v1", "http://büro_pc:8080/v1", "http://[::1/v1",
-            "ftp://box/v1", "http:///v1", "http://a box/v1"]
+            "ftp://box/v1", "http:///v1", "http://a box/v1", "http://xn--/v1", "http://xn--a-ecp.example/v1"]
 
 
 @pytest.mark.parametrize("address", UNUSABLE)
@@ -377,6 +377,41 @@ def test_provider_summary(monkeypatch):
     assert summary["is_local"] and summary["host"] == "box:8080" and summary["chat_model"] == "slm" and summary["cloud_available"]
     assert summary["server_defaults"] == {"local_base_url": "http://box:8080/v1", "local_model": "slm", "use_local": False, "fallback": True}
     assert "secret" not in json.dumps(summary)
+
+
+@pytest.mark.parametrize("address, host", [
+    ("http://box:8080/v1", "box:8080"), ("http://me:secret@box:8080/v1", "box:8080"), ("http://[::1]:8080/v1", "[::1]:8080"),
+    ("http://box:808O/v1", "box:808O"),
+    ("http://me:sec/ret@box:8080/v1", "box:8080"), ("http://me:sec?ret@box:8080/v1", "box:8080"), ("http://me:sec#ret@box:8080/v1", "box:8080"),
+    ("http://me:12/secret@box:8080/v1", "an unusable address"), ("http://me:12?secret@box:8080/v1", "an unusable address"),
+    ("http://me:12#secret@box:8080/v1", "an unusable address"), ("http://secret/12@box:8080/v1", "an unusable address"),
+    ("http://me:x@secret/12@box:8080/v1", "an unusable address"), ("http:///v1", "an unusable address"),
+])
+def test_no_part_of_a_login_is_shown_as_the_host(monkeypatch, address, host):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", address)
+    monkeypatch.setenv("OPENAI_BASE_URL", address)
+    summary = lr.provider_summary({"ai_mode": "local"})
+    assert summary["host"] == summary["embedding_host"] == host
+    for shown in (json.dumps(summary), json.dumps(server_settings.public_view()["settings"])):
+        assert not any(part in shown for part in ("secret", "me:", "sec/", "sec?", "sec#", "ret@"))
+
+
+@pytest.mark.parametrize("preferences, paused", [
+    ({}, True), ({"local_llm_fallback": True}, True), ({"local_llm_fallback": False}, False), ({"local_llm_fallback": "yes"}, False),
+    ({"ai_mode": "cloud"}, False), ({"local_llm_base_url": None}, False), ({"local_llm_base_url": None, "local_llm_model": "gemma"}, True),
+])
+def test_the_summary_says_when_the_fallback_is_paused(save, monkeypatch, preferences, paused):
+    summary = lr.provider_summary({**OWN, **preferences})
+    assert summary["fallback_paused"] is paused
+    assert not (paused and summary["fallback_to_cloud"])
+    monkeypatch.setenv("LOCAL_LLM_FALLBACK", "false")
+    assert lr.provider_summary({**OWN, **preferences})["fallback_paused"] is (paused and preferences.get("local_llm_fallback") is True)
+    monkeypatch.setenv("LOCAL_LLM_FALLBACK", "true")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    assert lr.provider_summary({**OWN, **preferences})["fallback_paused"] is False  # there is nothing to fall back to
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    save({"local_base_url": "http://nas:8080/v1", "local_model": "slm"})
+    assert lr.provider_summary({**OWN, **preferences})["fallback_paused"] is False
 
 
 def test_the_summary_names_the_host_that_embeds(monkeypatch):

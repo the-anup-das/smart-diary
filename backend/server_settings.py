@@ -9,17 +9,15 @@ import base64
 import hashlib
 import math
 import os
-import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
-from urllib.parse import urlunsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.orm import Session
 
 import models
-from addresses import split_address, usable_address
+from addresses import plain_address, split_address, usable_address
 
 PUBLIC_KEYS = ("cloud_base_url", "cloud_model", "local_base_url", "local_model", "local_default",
                "local_fallback", "embedding_base_url", "embedding_model", "embedding_dims",
@@ -305,16 +303,6 @@ def _keys_in_use(in_force: dict, environment: dict, saved: _Saved) -> dict[str, 
     return keys
 
 
-def plain_address(address: str | None) -> str | None:
-    """Without a login, query or fragment: an address from the environment file can hold a password or a key."""
-    if not address:
-        return address
-    parts = split_address(address)
-    if parts:
-        return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
-    return re.split(r"[?#]", address.rpartition("@")[2])[0]
-
-
 # ── Changing ────────────────────────────────────────────────────────────────
 
 class AddressChanged(Exception):
@@ -398,7 +386,7 @@ def _checked_address(key: str, value) -> str:
     address = value.strip().rstrip("/") if isinstance(value, str) else ""
     if not usable_address(address):
         raise ValueError(f"{key} must be an address that starts with http:// or https://.")
-    if "@" in split_address(address).netloc or "?" in address or "#" in address:  # everyone who is signed in can see an address
+    if "@" in address or "?" in address or "#" in address:  # everyone who is signed in can see an address
         raise ValueError(f"{key} must not contain a password or a key. Enter the key in its own field.")
     return address
 

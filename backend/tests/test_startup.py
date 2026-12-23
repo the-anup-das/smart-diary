@@ -20,7 +20,7 @@ OLD_CHOICE = {"ai_mode": "local", "local_llm_base_url": BOX, "local_llm_model": 
 
 @pytest.fixture(autouse=True)
 def empty_environment(monkeypatch):
-    for name in ("OWNER_EMAIL", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT", "OPENAI_BASE_URL", "OPENAI_API_KEY", "USE_LOCAL_LLM", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_API_KEY"):
+    for name in ("OWNER_EMAIL", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT", "EMBEDDING_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_KEY", "USE_LOCAL_LLM", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_API_KEY"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -287,8 +287,25 @@ def test_the_log_says_what_to_do_when_nobody_chose_a_local_server(db_session, ca
     add_user(db_session, "desk", ai_mode="local", local_llm_base_url="http://desk:1234/v1")
     run_startup(db_session)
     out = capsys.readouterr().out
-    assert out.count("\n") == 1 and "1 person" in out and "not sent to the cloud" in out and "Settings, Server" in out
+    assert out.count("\n") == 1 and "1 person" in out and "do not fall back to the cloud model" in out and "Settings, Server" in out
     assert all(name in out for name in missing) and not any(name in out for name in chosen) and "desk" not in out
+
+
+@pytest.mark.parametrize("environment, uses_the_cloud", [
+    ({"OPENAI_API_KEY": "sk-1"}, True),
+    ({"OPENAI_BASE_URL": "https://openrouter.ai/api/v1"}, True),
+    ({"OPENAI_API_KEY": "sk-1", "EMBEDDING_BASE_URL": "http://embed:8081/v1"}, False),
+    ({}, False),
+])
+def test_the_log_says_when_memory_still_uses_the_cloud(db_session, capsys, monkeypatch, environment, uses_the_cloud):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    add_user(db_session, "a", role="owner")
+    add_user(db_session, "desk", ai_mode="local", local_llm_base_url="http://desk:1234/v1")
+    run_startup(db_session)
+    out = capsys.readouterr().out
+    assert ("Memory indexing still uses the cloud provider" in out) is uses_the_cloud
+    assert "do not fall back to the cloud model" in out and "text is not sent" not in out
 
 
 def test_people_who_are_moved_to_the_owners_address_are_counted_once(db_session, capsys, monkeypatch):
