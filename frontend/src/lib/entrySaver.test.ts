@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { putDraft, readDrafts } from "./drafts"
+import { putDraft, readDrafts, removeDraft } from "./drafts"
 import { createEntrySaver, openingText, type SaverEvent } from "./entrySaver"
 import type { SaveResult } from "./saveEntry"
 
@@ -20,9 +20,8 @@ function memoryStore({ full = false } = {}) {
 type Sent = { content: string; day: string; baseVersion: number | null }
 
 /** A page with a text on it, and a server whose answers the test gives one by one. */
-function setup({ text = "<p>a</p>", version = 1, draft, full }: { text?: string; version?: number; draft?: string; full?: boolean } = {}) {
+function setup({ text = "<p>a</p>", version = 1, draft, full, store = memoryStore({ full }) }: { text?: string; version?: number; draft?: string; full?: boolean; store?: ReturnType<typeof memoryStore> } = {}) {
   const page = { text }
-  const store = memoryStore({ full })
   const events: SaverEvent[] = []
   const requests: { sent: Sent; answer: (result: SaveResult) => Promise<void> }[] = []
   let inFlight = 0
@@ -275,6 +274,99 @@ describe("createEntrySaver", () => {
     page.text = "<p>new</p>"
     saver.flush()
     expect(requests[0].sent.baseVersion).toBe(0)
+  })
+})
+
+describe("two pages on the same day", () => {
+  const A = "<p>from A</p>"
+  const B = "<p>from B</p>"
+  const both = `${A}<hr>${B}`
+
+  /** Page A stored its text and closed; page B holds other text. */
+  function pageB() {
+    const store = memoryStore()
+    const a = setup({ store })
+    a.page.text = A
+    a.saver.stash()
+    const b = setup({ store })
+    b.page.text = B
+    const slot = () => readDrafts(store)[DAY]?.content
+    return { ...b, slot }
+  }
+
+  it("shows and stores both texts when a save fails", async () => {
+    const { page, saver, requests, events, slot } = pageB()
+    saver.flush()
+    await requests[0].answer(failed)
+    expect(events.slice(1)).toEqual([
+      { status: "conflict", content: both, kind: "both" },
+      { status: "failed", stored: true },
+    ])
+    expect(page.text).toBe(both)
+    expect(slot()).toBe(both)
+
+    for (const i of [1, 2]) {
+      saver.flush()
+      await requests[i].answer(failed)
+    }
+    expect(slot()).toBe(both)
+    expect(events.filter((e) => e.status === "conflict")).toHaveLength(1)
+  })
+
+  it("stores both texts when leaving, without touching the page or adding copies", () => {
+    const { page, saver, events, slot } = pageB()
+    saver.stash()
+    saver.stash()
+    expect(slot()).toBe(both)
+    page.text = "<p>from B, longer</p>"
+    saver.stash()
+    expect(slot()).toBe(`${A}<hr><p>from B, longer</p>`)
+    expect(page.text).toBe("<p>from B, longer</p>")
+    expect(events).toEqual([])
+  })
+
+  it("puts the other text back when only this page's text was saved", async () => {
+    const { saver, requests, slot } = pageB()
+    saver.stash()
+    saver.flush()
+    await requests[0].answer(saved(2))
+    expect(slot()).toBe(A)
+  })
+
+  it("keeps the other text when another page saved the combined draft", async () => {
+    const { page, saver, requests, store } = pageB()
+    saver.stash()
+    removeDraft(DAY, store)
+    page.text = "<p>edited from B</p>"
+    saver.flush()
+    await requests[0].answer(conflict(2, both))
+    expect(requests[1].sent).toEqual({ content: `${A}<hr><p>edited from B</p>`, day: DAY, baseVersion: 2 })
+  })
+
+  it("stays quiet when this page already has the other text", async () => {
+    const { page, saver, requests, events, slot } = pageB()
+    page.text = `${A}<p>and more</p>`
+    saver.flush()
+    await requests[0].answer(failed)
+    expect(events.map((e) => e.status)).toEqual(["saving", "failed"])
+    expect(slot()).toBe(page.text)
+  })
+
+  it("settles when both pages keep failing", async () => {
+    const store = memoryStore()
+    const a = setup({ store })
+    const b = setup({ store })
+    a.page.text = A
+    b.page.text = B
+    for (let i = 0; i < 4; i++) {
+      for (const { saver, requests } of [a, b]) {
+        saver.flush()
+        await requests[i].answer(failed)
+      }
+    }
+    expect(a.page.text).toBe(both)
+    expect(b.page.text).toBe(both)
+    expect(readDrafts(store)[DAY].content).toBe(both)
   })
 })
 

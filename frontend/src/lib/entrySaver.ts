@@ -49,6 +49,9 @@ export function createEntrySaver(opts: {
   let version = opts.version
   let savedText = getContent()
   let storedText = opts.draft
+  // Another page's draft for this day that is not on this page yet. While it is set, what
+  // this page stores holds both texts.
+  let otherDraft: Draft | null = null
   let refusedText: string | null = null
   let lastFailed = false
   let running: Promise<SaveResult> | null = null
@@ -59,17 +62,48 @@ export function createEntrySaver(opts: {
   let known = new Set([savedText])
   if (opts.draft !== undefined) known.add(opts.draft)
 
+  /** Notices a draft that another page left for this day. */
+  function findOtherDraft() {
+    const draft = readDrafts(store)[day]
+    if (draft && draft.content !== storedText && !known.has(draft.content)) otherDraft = draft
+  }
+
   function stash(): boolean {
-    const content = getContent()
+    findOtherDraft()
+    const text = getContent()
+    const content = otherDraft ? resolveConflict(text, otherDraft.content).content : text
     const stored = putDraft(day, { content, baseVersion: version, savedAt: now() }, store)
     if (stored) storedText = content
     return stored
   }
 
-  /** Removes the draft, unless another page stored a different text for this day. */
+  /** Puts another version of the day on the page, beside the page's own text. */
+  function merge(theirs: string) {
+    const { content, kind } = resolveConflict(getContent(), theirs)
+    if (kind !== "same") onEvent({ status: "conflict", content, kind })
+    known.add(theirs)
+  }
+
+  /** Stores the text after a failed save, once the page also shows what another page left. */
+  function keep(): boolean {
+    findOtherDraft()
+    if (otherDraft) {
+      const { content } = otherDraft
+      otherDraft = null
+      // Nothing to show when the page already has all of it.
+      if (resolveConflict(getContent(), content).kind === "mine") known.add(content)
+      else merge(content)
+    }
+    return stash()
+  }
+
+  /** Removes the draft this page stored, and puts back another page's text it was stored with. */
   function forgetDraft() {
     const content = readDrafts(store)[day]?.content
-    if (content !== undefined && (content === savedText || content === storedText)) removeDraft(day, store)
+    if (content === undefined || (content !== savedText && content !== storedText)) return
+    if (otherDraft) putDraft(day, otherDraft, store)
+    else removeDraft(day, store)
+    otherDraft = null
   }
 
   async function run(): Promise<SaveResult> {
@@ -93,18 +127,21 @@ export function createEntrySaver(opts: {
 
       if (result.status === "conflict") {
         version = result.version
-        const isOurs = result.content === sent || result.content === storedText || known.has(result.content)
-        if (!isOurs) {
-          const { content, kind } = resolveConflict(getContent(), result.content)
-          if (kind !== "same") onEvent({ status: "conflict", content, kind })
+        const theirs = result.content
+        if (theirs === storedText && otherDraft) {
+          // Our own draft, saved by another page: only the other text in it is new here.
+          merge(otherDraft.content)
+          otherDraft = null
+        } else if (theirs !== sent && theirs !== storedText && !known.has(theirs)) {
+          merge(theirs)
         }
-        known.add(result.content)
+        known.add(theirs)
         if (++conflicts < MAX_CONFLICTS) continue
       }
 
       lastFailed = true
       if (result.status === "failed" && result.reason === "http_422") refusedText = sent
-      onEvent({ status: result.status === "unauthorized" ? "unauthorized" : "failed", stored: stash() })
+      onEvent({ status: result.status === "unauthorized" ? "unauthorized" : "failed", stored: keep() })
       return result
     }
   }
@@ -139,6 +176,7 @@ export function createEntrySaver(opts: {
       version = v
       savedText = getContent()
       known = new Set([savedText])
+      otherDraft = null
       lastFailed = false
     },
   }

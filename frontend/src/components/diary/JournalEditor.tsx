@@ -14,10 +14,10 @@ import { CheckCircle2, Trash, Maximize2, Minimize2 } from "lucide-react"
 import { DeleteConfirmationModal } from "./DeleteConfirmationModal"
 import { SaveStatus, type SaveState } from "./SaveStatus"
 import { useNetworkStatus } from "@/lib/useNetworkStatus"
-import { localDay } from "@/lib/day"
+import { localDay, shouldOpenNewDay } from "@/lib/day"
 import { readDrafts, removeDraft } from "@/lib/drafts"
 import { createEntrySaver, openingText, type EntrySaver, type SaverEvent } from "@/lib/entrySaver"
-import { loadEntry } from "@/lib/loadEntry"
+import { loadEntry, type LoadResult } from "@/lib/loadEntry"
 import { retryStoredDrafts } from "@/lib/retryDrafts"
 import { VoiceRecorder } from "./VoiceRecorder"
 import { TemplatePicker, TEMPLATES } from "./TemplatePicker"
@@ -78,6 +78,9 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
   // Null until the day has loaded.
   const saverRef = React.useRef<EntrySaver | null>(null)
   const textKeptRef = React.useRef(true)
+  // Loads the day again after a failed load, as long as nothing was written.
+  const reloadRef = React.useRef<(() => Promise<void>) | null>(null)
+  const lastTypedRef = React.useRef<number | null>(null)
   const [isProcessing, setIsProcessing] = React.useState(false)
   const [processStage, setProcessStage] = React.useState<string>("")
   const [feedbackData, setFeedbackData] = React.useState<any>(null)
@@ -225,6 +228,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
     },
     onUpdate: ({ editor }) => {
       if (!saverRef.current) return
+      lastTypedRef.current = Date.now()
       // Clear transient AI engine errors when the user resumes typing
       if (aiError) setAiError(null);
       refreshCounts(editor.getText())
@@ -243,6 +247,10 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       }, 1500)
     }
   })
+
+  // A recording or a reflection must not be cut off by moving to a new day.
+  const busyRef = React.useRef(false)
+  React.useEffect(() => { busyRef.current = isVoiceRecording || isProcessing }, [isVoiceRecording, isProcessing])
 
   // Load the day, then hand it to a saver until the page closes.
   React.useEffect(() => {
@@ -271,16 +279,16 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       if (event.status === "saved") {
         setCurrentEntryId(event.id)
         setNotice(current => (current === "loadFailed" ? null : current))
+        reloadRef.current = null
         // Text typed during the save has its own save coming.
         if (saverRef.current?.isDirty()) return
       }
       setSaveState(event)
     }
 
-    const draft = readDrafts()[day]
-    loadEntry(day).then(server => {
-      if (closedText !== null) return
+    const open = (server: LoadResult) => {
       const loaded = server.status === "loaded"
+      const draft = readDrafts()[day]
       const opening = loaded ? openingText(draft, server) : { content: draft?.content ?? "", restored: !!draft }
       if (loaded) showText(server.content)
       if (draft && !opening.restored) removeDraft(day)
@@ -299,14 +307,31 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       setNotice(!loaded ? "loadFailed" : opening.restored ? "restored" : null)
       editor.setEditable(true, false)
       setLoadState(loaded ? "ready" : "failed")
+      setSaveState(server.status === "unauthorized" ? { status: "unauthorized", stored: true } : null)
       if (opening.restored) void saver.flush()
-      else if (server.status === "unauthorized") setSaveState({ status: "unauthorized", stored: true })
+      reloadRef.current = loaded ? null : reload
+    }
+
+    const untouched = () => !saverRef.current?.isDirty() && !saverRef.current?.needsRetry()
+    let reloading = false
+    const reload = async () => {
+      if (reloading || !untouched()) return
+      reloading = true
+      const server = await loadEntry(day)
+      reloading = false
+      // Text written meanwhile is saved, and combined with the server's, by the saver.
+      if (closedText === null && server.status === "loaded" && reloadRef.current && untouched()) open(server)
+    }
+
+    loadEntry(day).then(server => {
+      if (closedText === null) open(server)
     })
 
     return () => {
       const saver = saverRef.current
       closedText = editor.getHTML()
       saverRef.current = null
+      reloadRef.current = null
       if (timeoutRef.current) clearTimeout(timeoutRef.current)
       if (saver?.isDirty()) {
         saver.stash()
@@ -325,13 +350,31 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       void saver.flush()
     }
     const retry = async () => {
+      void reloadRef.current?.()
       if (saverRef.current?.needsRetry()) void saverRef.current.flush()
       await retryStoredDrafts(day)
       setPendingDrafts(Object.keys(readDrafts()).filter(d => d !== day).length)
     }
+    // A page left open overnight opens the new day when the writer comes back to it.
+    const followDay = async () => {
+      const due = (unsaved: boolean) => shouldOpenNewDay({
+        entryDate, day, lastTypedAt: lastTypedRef.current, unsaved, busy: busyRef.current, now: Date.now(),
+      })
+      const saver = saverRef.current
+      if (!saver || !due(false)) return
+      if (saver.isDirty()) await saver.flush()
+      if (!due(saver.isDirty())) return
+      // Without a server the new page could not open, so this one stays.
+      const today = await loadEntry(localDay())
+      if (today.status === "loaded" && due(saver.isDirty())) window.location.assign("/")
+    }
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") keep()
-      else void retry()
+      if (document.visibilityState === "hidden") {
+        keep()
+        return
+      }
+      void retry()
+      void followDay()
     }
     void retry()
     const timer = setInterval(retry, RETRY_EVERY_MS)
@@ -344,7 +387,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       window.removeEventListener("pagehide", keep)
       document.removeEventListener("visibilitychange", onVisibilityChange)
     }
-  }, [day])
+  }, [day, entryDate])
 
   const insertTemplateByKey = React.useCallback((key: string) => {
     const template = TEMPLATES.find(t => t.key === key)
