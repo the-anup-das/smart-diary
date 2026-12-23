@@ -389,6 +389,37 @@ def test_imported_feedback_only_fills_a_gap(import_client, db_session):
     assert report.mood_score == 6 and report.journal_entry_id == live_entries(db_session)[0].id
 
 
+def test_text_kept_only_as_an_earlier_version_travels_with_the_archive(client, db_session):
+    eid = save(client, "<p>current</p>").json()["id"]
+    save(client, "<p>another day</p>", day="2026-12-19")
+    for minute, reason in enumerate(("merge", "import", "conflict", "autosave", "shrink", "restore")):
+        db_session.add(models.EntryRevision(entry_id=eid, content=f"<p>{reason} text</p>", version=0, reason=reason,
+                                            created_at=datetime(2026, 12, 20, 10, minute)))
+    db_session.commit()
+    archive = client.get("/api/users/export").json()
+    exported = {e["content"]: e.get("earlierVersions", "absent") for e in archive["entries"]}
+    assert exported == {"<p>another day</p>": "absent", "<p>current</p>": [
+        {"content": "<p>conflict text</p>", "reason": "conflict", "created_at": "2026-12-20T10:02:00"},
+        {"content": "<p>import text</p>", "reason": "import", "created_at": "2026-12-20T10:01:00"},
+        {"content": "<p>merge text</p>", "reason": "merge", "created_at": "2026-12-20T10:00:00"},
+    ]}
+
+    other = _client(db_session, "user-2")
+    for expected_count in (2, 0):   # the second import finds everything already there
+        body = other.post("/api/users/import", json=archive).json()
+        assert body["entries_imported"] == expected_count
+        entry, = live_entries(db_session, "user-2")
+        assert entry.content == "<p>current</p>"
+        kept = db_session.query(models.EntryRevision).filter_by(entry_id=entry.id)
+        assert sorted((r.content, r.reason) for r in kept) == [
+            ("<p>conflict text</p>", "import"), ("<p>import text</p>", "import"), ("<p>merge text</p>", "import")]
+
+
+def test_an_archive_without_earlier_versions_still_imports(client, db_session):
+    body = import_entries(client, row("a", "<p>old archive</p>"), row("b", "<p>gone</p>", isDeleted=True, earlierVersions=None))
+    assert body["entries_imported"] == 2 and stored_revisions(db_session) == []
+
+
 def test_deleted_entries_stay_deleted_through_export_and_import(client, db_session):
     gone = save(client, "<p>deleted on purpose</p>").json()["id"]
     client.delete(f"/api/entries/{gone}")

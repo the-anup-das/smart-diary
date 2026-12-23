@@ -5,7 +5,7 @@ from database import get_db
 import models
 import days
 from preferences_store import apply_preference_patch, merge_client_preferences
-from revisions import keep_imported_text
+from revisions import KEEP_ALWAYS, keep_imported_text
 from .auth import verify_session
 from .entries import _entry_for_day
 from pydantic import BaseModel
@@ -29,11 +29,15 @@ class FeedbackImport(BaseModel):
     stimulationData: Optional[Any] = None
     cognitionData: Optional[Any] = None
 
+class EarlierVersionImport(BaseModel):
+    content: str  # the export's reason and created_at tell a reader where the text came from; import does not need them
+
 class EntryImport(BaseModel):
     id: str
     date: Optional[str] = None
     content: str
     isDeleted: Optional[bool] = None
+    earlierVersions: Optional[List[EarlierVersionImport]] = None
     feedback: Optional[FeedbackImport] = None
 
 class OpenLoopImport(BaseModel):
@@ -185,6 +189,15 @@ def export_data(user_id: str = Depends(verify_session), db: Session = Depends(ge
         "mindLogs": [],
     }
     
+    # Text that may exist nowhere else, by entry, newest first. Ordinary earlier versions are not exported.
+    earlier_versions: Dict[str, list] = {}
+    for r in db.query(models.EntryRevision).join(models.JournalEntry, models.JournalEntry.id == models.EntryRevision.entry_id).filter(
+        models.JournalEntry.user_id == user_id, models.EntryRevision.reason.in_(KEEP_ALWAYS)
+    ).order_by(models.EntryRevision.created_at.desc(), models.EntryRevision.version.desc()).all():
+        earlier_versions.setdefault(r.entry_id, []).append({
+            "content": r.content, "reason": r.reason, "created_at": r.created_at.isoformat(),
+        })
+
     for entry in entries:
         fb = entry.feedback
         entry_data = {
@@ -195,6 +208,8 @@ def export_data(user_id: str = Depends(verify_session), db: Session = Depends(ge
         }
         if entry.is_deleted:
             entry_data["isDeleted"] = True
+        if entry.id in earlier_versions:
+            entry_data["earlierVersions"] = earlier_versions[entry.id]
         if fb:
             entry_data["feedback"] = {
                 "moodScore": fb.mood_score,
@@ -295,6 +310,8 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
         
         entry_id_map[entry_data.id] = entry.id
         entries_imported += stored
+        for earlier in (entry_data.earlierVersions or []):
+            keep_imported_text(db, entry, earlier.content)
         
         has_feedback = db.query(models.FeedbackReport.id).filter(models.FeedbackReport.journal_entry_id == entry.id).first()
         if entry_data.feedback and not has_feedback:
