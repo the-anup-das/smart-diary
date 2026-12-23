@@ -18,7 +18,8 @@ engine = create_engine(
     pool_pre_ping=True,
     pool_size=10,
     max_overflow=20,
-    pool_recycle=1800
+    pool_recycle=1800,
+    hide_parameters=True,  # errors end up in the logs, and the parameters hold diary text
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
