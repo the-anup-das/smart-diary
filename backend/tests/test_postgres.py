@@ -707,3 +707,13 @@ def test_the_start_names_the_owner_and_adopts_their_address(engine, monkeypatch)
             run_startup(db)
     assert rows(engine, "select id, role from users") == [("user-1", "owner")]
     assert server_settings.current().local_base_url == "http://box:8080/v1"
+
+
+def test_the_tokens_of_a_reset_count_for_the_model_that_wrote_it(engine):
+    """The model stands inside a JSON column, which every database reads in its own way."""
+    with Session(engine) as db:
+        for plan in ({"model": {"provider": "local"}}, {"model": {"provider": "cloud"}}, {}, None):
+            db.add(models.CalmSession(user_id="user-1", plan=plan, total_tokens=10))
+        db.commit()
+        usage = analyze.get_user_usage("user-1", db)["usage"]
+    assert (usage["local_tokens"], usage["cloud_tokens"]) == (10, 30)

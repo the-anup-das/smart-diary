@@ -551,18 +551,22 @@ def get_user_usage(user_id: str = Depends(verify_session), db: Session = Depends
             func.count(models.FeedbackReport.id).label("count"),
         ).join(models.JournalEntry).filter(models.JournalEntry.user_id == user_id, provider_filter).first()
 
-    cloud, local = feedback_sums(False), feedback_sums(True)
-    # The 3-Minute Reset planner also spends tokens; it has no provenance column, so it counts as cloud.
-    calm_stats = db.query(
-        func.sum(models.CalmSession.prompt_tokens).label("prompt"),
-        func.sum(models.CalmSession.completion_tokens).label("completion"),
-        func.sum(models.CalmSession.total_tokens).label("total"),
-    ).filter(models.CalmSession.user_id == user_id).first()
+    def reset_sums(local: bool):
+        """The 3-Minute Reset spends tokens too. Its plan says which model wrote it; one from before it did counts as cloud."""
+        provider = models.CalmSession.plan[("model", "provider")].as_string()
+        return db.query(
+            func.sum(models.CalmSession.prompt_tokens).label("prompt"),
+            func.sum(models.CalmSession.completion_tokens).label("completion"),
+            func.sum(models.CalmSession.total_tokens).label("total"),
+        ).filter(models.CalmSession.user_id == user_id, provider == "local" if local else (provider != "local") | provider.is_(None)).first()
 
-    cloud_prompt = (cloud.prompt or 0) + (calm_stats.prompt or 0)
-    cloud_completion = (cloud.completion or 0) + (calm_stats.completion or 0)
-    cloud_total = (cloud.total or 0) + (calm_stats.total or 0)
-    local_total = local.total or 0
+    cloud, local = feedback_sums(False), feedback_sums(True)
+    cloud_resets, local_resets = reset_sums(False), reset_sums(True)
+
+    cloud_prompt = (cloud.prompt or 0) + (cloud_resets.prompt or 0)
+    cloud_completion = (cloud.completion or 0) + (cloud_resets.completion or 0)
+    cloud_total = (cloud.total or 0) + (cloud_resets.total or 0)
+    local_total = (local.total or 0) + (local_resets.total or 0)
 
     settings = server_settings.current()
     price_in, price_out = settings.price_in_per_m, settings.price_out_per_m
@@ -574,8 +578,8 @@ def get_user_usage(user_id: str = Depends(verify_session), db: Session = Depends
     return {
         "success": True,
         "usage": {
-            "prompt_tokens": cloud_prompt + (local.prompt or 0),
-            "completion_tokens": cloud_completion + (local.completion or 0),
+            "prompt_tokens": cloud_prompt + (local.prompt or 0) + (local_resets.prompt or 0),
+            "completion_tokens": cloud_completion + (local.completion or 0) + (local_resets.completion or 0),
             "total_tokens": cloud_total + local_total,
             "cloud_tokens": cloud_total,
             "local_tokens": local_total,

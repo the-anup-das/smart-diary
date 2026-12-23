@@ -115,3 +115,20 @@ def test_local_tokens_cost_nothing(client, local_rows, db_session):
     add_report(db_session, "2026-12-20", "openai")
     assert cost(client) == (True, 6.0, FROM_PRICES)
     assert usage(client)["local_tokens"] == 1_500_000
+
+
+def add_reset(db, plan):
+    db.add(models.CalmSession(user_id=TEST_USER, plan=plan, prompt_tokens=1_000_000, completion_tokens=500_000, total_tokens=1_500_000))
+    db.commit()
+
+
+@pytest.mark.parametrize("plan, price", [
+    ({"model": {"provider": "local", "model": "slm"}}, 0.0), ({"model": {"provider": "cloud", "model": "gpt", "fallbackUsed": True}}, 6.0),
+    ({"loopThought": "from before the model was noted"}, 6.0), (None, 6.0),
+])
+def test_a_reset_counts_for_the_model_that_wrote_it(client, db_session, plan, price):
+    save_prices(db_session, price_in_per_m=2.0, price_out_per_m=8.0)
+    add_reset(db_session, plan)
+    stats = usage(client)
+    assert stats["estimated_cost_usd"] == price and stats["total_tokens"] == 1_500_000
+    assert (stats["cloud_tokens"], stats["local_tokens"]) == ((1_500_000, 0) if price else (0, 1_500_000))
