@@ -255,6 +255,10 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
             content=entry_data.content,
             date=entry_date
         )
+        # Imported text for a day that already has an entry is stored but not shown.
+        if db.query(models.JournalEntry.id).filter(models.JournalEntry.user_id == user_id, models.JournalEntry.entry_day == entry_date.strftime("%Y-%m-%d"), models.JournalEntry.is_deleted == False).first():
+            new_entry.is_deleted = True
+            new_entry.deleted_at = datetime.utcnow()
         db.add(new_entry)
         db.flush() # Get the new ID
         

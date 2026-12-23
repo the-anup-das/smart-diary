@@ -1,84 +1,80 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from datetime import datetime
 from pydantic import BaseModel
 from database import get_db
+import days
 import models
 from .auth import verify_session
+import os
 import re as _re
 
 router = APIRouter()
 
+MAX_ENTRY_CHARS = int(os.getenv("MAX_ENTRY_CHARS", "500000"))
+
 class EntryUpdate(BaseModel):
     content: str
-    date: str | None = None  # YYYY-MM-DD; omitted = today. Past dates allowed (backfill).
+    date: str | None = None  # the writer's local day, YYYY-MM-DD; omitted = today in UTC
 
 
-def _parse_entry_date(value: str) -> datetime:
-    """Validate a backdate: well-formed and not in the future (UTC days)."""
-    try:
-        parsed = datetime.strptime(value, "%Y-%m-%d")
-    except ValueError:
-        raise HTTPException(status_code=422, detail="date must be a YYYY-MM-DD date.")
-    if parsed.date() > datetime.utcnow().date():
-        raise HTTPException(status_code=422, detail="Cannot write an entry for a future date.")
-    return parsed
-
-
-def _day_bounds(day: datetime):
-    start = day.replace(hour=0, minute=0, second=0, microsecond=0)
-    return start, day.replace(hour=23, minute=59, second=59, microsecond=999999)
-
-
-def _entry_for_day(db: Session, user_id: str, day: datetime):
-    start, end = _day_bounds(day)
+def _entry_for_day(db: Session, user_id: str, day: str):
     return db.query(models.JournalEntry).filter(
         models.JournalEntry.user_id == user_id,
-        models.JournalEntry.date >= start,
-        models.JournalEntry.date <= end,
+        models.JournalEntry.entry_day == day,
         models.JournalEntry.is_deleted == False
     ).first()
 
 
-@router.get("/api/entries/today")
-def get_today_entry(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    entry = _entry_for_day(db, user_id, datetime.utcnow())
+def _day_response(db: Session, user_id: str, day: str) -> dict:
+    entry = _entry_for_day(db, user_id, day)
     if not entry:
-        return {"content": "", "id": None}
-    return {"content": entry.content, "id": entry.id}
+        return {"content": "", "id": None, "version": 0, "day": day}
+    return {"content": entry.content, "id": entry.id, "version": entry.version, "day": day}
+
+
+@router.get("/api/entries/today")
+def get_today_entry(date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    return _day_response(db, user_id, days.resolve_day(date))
 
 @router.get("/api/entries/by-date")
 def get_entry_by_date(date: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     """Load the entry for a specific past day (backfill editing)."""
-    entry = _entry_for_day(db, user_id, _parse_entry_date(date))
-    if not entry:
-        return {"content": "", "id": None}
-    return {"content": entry.content, "id": entry.id}
+    return _day_response(db, user_id, days.resolve_day(date))
 
 @router.post("/api/entries")
 def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    if data.date:
-        target_day = _parse_entry_date(data.date)
-        # Anchor mid-day so the timestamp stays inside the day window in UTC
-        create_stamp = target_day.replace(hour=12)
-    else:
-        target_day = datetime.utcnow()
-        create_stamp = None  # model default (now)
+    if len(data.content) > MAX_ENTRY_CHARS:
+        raise HTTPException(status_code=422, detail="Entry is too long to save.")
+    day = days.resolve_day(data.date)
 
-    entry = _entry_for_day(db, user_id, target_day)
+    entry = _entry_for_day(db, user_id, day)
     if entry:
-        entry.content = data.content
-        entry.updated_at = datetime.utcnow()
+        # Lock and reread the row so two saves at once cannot both start from the same version.
+        db.refresh(entry, with_for_update=True)
+        if entry.content != data.content:
+            entry.content = data.content
+            entry.version += 1
+            entry.updated_at = datetime.utcnow()
         db.commit()
     else:
-        new_entry = models.JournalEntry(user_id=user_id, content=data.content)
-        if create_stamp:
-            new_entry.date = create_stamp
-        db.add(new_entry)
-        db.commit()
-        entry = new_entry
+        entry = models.JournalEntry(
+            user_id=user_id, content=data.content, entry_day=day, date=days.day_anchor(day), version=1,
+        )
+        db.add(entry)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            winner = _entry_for_day(db, user_id, day)
+            if not winner:
+                raise
+            raise HTTPException(status_code=409, detail={
+                "code": "stale_entry", "id": winner.id, "version": winner.version, "content": winner.content,
+            })
 
-    return {"success": True, "id": entry.id}
+    return {"success": True, "id": entry.id, "version": entry.version, "day": day}
 
 @router.get("/api/entries/history")
 def get_entry_history(skip: int = 0, limit: int = 50, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
@@ -104,7 +100,7 @@ def get_entry_history(skip: int = 0, limit: int = 50, user_id: str = Depends(ver
         fb = entry.feedback
         result.append({
             "id": entry.id,
-            "date": entry.date.strftime("%Y-%m-%d"),
+            "date": entry.entry_day,
             "preview": preview,
             "wordCount": word_count,
             "content": entry.content,
@@ -260,7 +256,7 @@ def search_entries(
 
         results.append({
             "id": entry.id,
-            "date": entry.date.strftime("%Y-%m-%d"),
+            "date": entry.entry_day,
             "displayDate": entry.date.strftime("%B %d, %Y"),
             "snippet": snippet,
             "content": entry.content,

@@ -1,5 +1,5 @@
 """Save & Reflect through the router: provenance, the cache key, 503 without fallback, usage pricing, intentions."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -69,8 +69,8 @@ def _use(monkeypatch, router: FakeRouter):
     return router
 
 
-def _entry(db, text="Today I scrolled for an hour and felt flat afterwards, then went for a run."):
-    entry = models.JournalEntry(user_id=TEST_USER, content=f"<p>{text}</p>", date=datetime.utcnow())
+def _entry(db, text="Today I scrolled for an hour and felt flat afterwards, then went for a run.", days_ago=0):
+    entry = models.JournalEntry(user_id=TEST_USER, content=f"<p>{text}</p>", date=datetime.utcnow() - timedelta(days=days_ago))
     db.add(entry)
     db.commit()
     return entry
@@ -127,7 +127,7 @@ def test_fallback_is_reported(client, db_session, monkeypatch):
 def test_usage_prices_cloud_tokens_only(client, db_session, monkeypatch):
     entry = _entry(db_session)
     db_session.add(models.FeedbackReport(journal_entry_id=entry.id, mood_score=5, prompt_tokens=1_000_000, completion_tokens=0, total_tokens=1_000_000, model_provider="local", model_name="slm"))
-    other = _entry(db_session, "Another day.")
+    other = _entry(db_session, "Another day.", days_ago=1)
     db_session.add(models.FeedbackReport(journal_entry_id=other.id, mood_score=5, prompt_tokens=1_000_000, completion_tokens=1_000_000, total_tokens=2_000_000, model_provider=None))
     db_session.commit()
     usage = client.get("/api/user/usage").json()["usage"]

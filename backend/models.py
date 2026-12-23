@@ -1,11 +1,17 @@
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Text, JSON, Boolean, Index
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Text, JSON, Boolean, Index, text
 from sqlalchemy.orm import relationship
 from datetime import datetime
 import uuid
 from database import Base
+import days
 
 def generate_uuid():
     return str(uuid.uuid4())
+
+def _entry_day_default(context):
+    """The UTC date of the row's timestamp, for code that does not set the day itself."""
+    stamp = context.get_current_parameters().get("date")
+    return stamp.strftime("%Y-%m-%d") if stamp else days.utc_today()
 
 class User(Base):
     __tablename__ = "users"
@@ -23,6 +29,8 @@ class JournalEntry(Base):
     user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     content = Column(Text, nullable=False)
     date = Column(DateTime, default=datetime.utcnow, index=True)
+    entry_day = Column(String(10), nullable=False, index=True, default=_entry_day_default)  # the writer's local day
+    version = Column(Integer, nullable=False, default=1)  # goes up with each change to the content
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     is_deleted = Column(Boolean, default=False, index=True)
@@ -30,6 +38,8 @@ class JournalEntry(Base):
     
     __table_args__ = (
         Index('ix_journal_entries_user_is_deleted_date', 'user_id', 'is_deleted', 'date'),
+        Index('uq_journal_entries_user_day_live', 'user_id', 'entry_day', unique=True,
+              postgresql_where=text("is_deleted = false"), sqlite_where=text("is_deleted = 0")),
     )
     
     user = relationship("User", back_populates="entries")
