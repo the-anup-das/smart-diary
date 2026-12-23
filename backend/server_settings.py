@@ -116,7 +116,7 @@ def current() -> ServerSettings:
     """The environment, read now, overlaid by what is saved."""
     environment, saved = _environment(), _saved
     in_force = _DEFAULTS | environment | saved.settings
-    keys = {name: _own_key(name, in_force, environment, saved) for name in SECRET_NAMES}
+    keys = {name: _own_key(name, in_force, environment, saved)[0] for name in SECRET_NAMES}
     if not keys["embedding_api_key"]:
         if _host_for("embedding_api_key", in_force) == _host_for("cloud_api_key", in_force):
             keys["embedding_api_key"] = keys["cloud_api_key"]
@@ -130,20 +130,26 @@ def current() -> ServerSettings:
 
 
 def public_view() -> dict:
-    """What an endpoint may return: no keys, only whether a saved one can be used for the address in force."""
+    """What an endpoint may return: no keys, only whether there is one for the address in force and where it comes from.
+
+    An embedder that uses the cloud provider's key has none of its own here.
+    """
     environment, saved = _environment(), _saved
     in_force = _DEFAULTS | environment | saved.settings
+    key_sources = {name: _own_key(name, in_force, environment, saved)[1] for name in SECRET_NAMES}
     readable = {name: secret for name, secret in saved.secrets.items() if secret.value is not None}
-    usable = {name for name, secret in readable.items() if secret.host == _host_for(name, in_force)}
     return {
         "settings": {key: _without_login(in_force[key]) if key in _ADDRESSES else in_force[key] for key in PUBLIC_KEYS},
-        "secrets": {name: name in usable for name in SECRET_NAMES},
+        "secrets": {name: source != "none" for name, source in key_sources.items()},
         "unreadable": [name for name in SECRET_NAMES if name in saved.secrets and name not in readable],
-        "other_host": [name for name in SECRET_NAMES if name in readable and name not in usable],
+        "other_host": [name for name in SECRET_NAMES if name in readable and readable[name].host != _host_for(name, in_force)],
         "sources": {
             key: "saved" if key in saved.settings else "environment" if key in environment else "default"
             for key in PUBLIC_KEYS
-        },
+        } | key_sources,
+        # What removing a saved value goes back to, also while that value covers it.
+        "environment": [key for key in PUBLIC_KEYS if key in environment]
+                       + [name for name in SECRET_NAMES if _variable(_SECRET_VARIABLES[name])],
     }
 
 
@@ -238,15 +244,17 @@ def _host_for(name: str, settings: dict) -> str:
     return address_host(settings["cloud_base_url"])
 
 
-def _own_key(name: str, in_force: dict, environment: dict, saved: _Saved) -> str | None:
-    """The saved key or else the environment's, each only if the host in force is the one it was entered for."""
+def _own_key(name: str, in_force: dict, environment: dict, saved: _Saved) -> tuple[str | None, str]:
+    """The saved key or else the environment's, each only if the host in force is the one it was entered for.
+    With it, where it comes from: "saved", "environment" or "none"."""
     host = _host_for(name, in_force)
     secret = saved.secrets.get(name)
     if secret and secret.value and secret.host == host:
-        return secret.value
-    if _host_for(name, _DEFAULTS | environment) == host:
-        return _variable(_SECRET_VARIABLES[name]) or None
-    return None
+        return secret.value, "saved"
+    variable = _variable(_SECRET_VARIABLES[name])
+    if variable and _host_for(name, _DEFAULTS | environment) == host:
+        return variable, "environment"
+    return None, "none"
 
 
 def _without_login(address: str | None) -> str | None:

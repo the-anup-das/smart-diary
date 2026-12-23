@@ -574,7 +574,9 @@ def test_the_owner_and_the_next_in_line_leaving_at_once(engine):
 
 # ── Server settings ─────────────────────────────────────────────────────────
 
-def test_server_settings_are_saved_changed_and_removed(engine):
+def test_server_settings_are_saved_changed_and_removed(engine, monkeypatch):
+    monkeypatch.delenv("LOCAL_LLM_API_KEY", raising=False)
+
     def update(**changes):
         with Session(engine, autoflush=False) as db:
             server_settings.update(db, **{"set_": {}, "unset": [], "secrets": {}, "user_id": "user-1", **changes})

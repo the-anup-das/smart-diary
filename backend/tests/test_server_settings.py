@@ -52,7 +52,9 @@ def test_defaults_without_an_environment():
         embedding_base_url=None, embedding_model="text-embedding-3-small", embedding_dims=None, embedding_api_key=None,
         allow_registration=True, price_in_per_m=None, price_out_per_m=None,
     )
-    assert set(server_settings.public_view()["sources"].values()) == {"default"}
+    view = server_settings.public_view()
+    assert view["sources"] == {**dict.fromkeys(server_settings.PUBLIC_KEYS, "default"), **dict.fromkeys(server_settings.SECRET_NAMES, "none")}
+    assert view["environment"] == []
 
 
 def test_every_value_can_come_from_the_environment(monkeypatch):
@@ -71,7 +73,12 @@ def test_every_value_can_come_from_the_environment(monkeypatch):
         embedding_base_url=EMBEDDER, embedding_model="nomic", embedding_dims=768, embedding_api_key="sk-embed",
         allow_registration=False, price_in_per_m=0.15, price_out_per_m=0.6,
     )
-    assert set(server_settings.public_view()["sources"].values()) == {"environment"}
+    view = server_settings.public_view()
+    names = [*server_settings.PUBLIC_KEYS, *server_settings.SECRET_NAMES]
+    assert view["sources"] == dict.fromkeys(names, "environment")
+    assert view["environment"] == names
+    assert set(view["secrets"].values()) == {True}
+    assert "sk-" not in json.dumps(view)
 
 
 def test_a_blank_variable_is_not_a_value(monkeypatch):
@@ -242,10 +249,50 @@ def test_a_bad_secret_is_refused_without_quoting_it(save, db_session, bad):
     assert db_session.query(models.ServerSetting).count() == 0
 
 
-def test_the_public_view_says_only_whether_a_key_is_saved(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+def key_state(name="cloud_api_key"):
     view = server_settings.public_view()
-    assert view["secrets"]["cloud_api_key"] is False and "sk-env" not in json.dumps(view)
+    return view["secrets"][name], view["sources"][name], name in view["environment"], name in view["other_host"]
+
+
+def test_the_public_view_says_where_the_key_in_use_comes_from(save, monkeypatch):
+    assert key_state() == (False, "none", False, False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    assert key_state() == (True, "environment", True, False)
+    save(secrets={"cloud_api_key": "sk-saved"})
+    assert key_state() == (True, "saved", True, False)
+    save(cloud_base_url=ROUTER)  # neither key belongs there
+    assert key_state() == (False, "none", True, True)
+    save(secrets={"cloud_api_key": "sk-or"})
+    save(unset=["cloud_base_url"])  # the saved key belongs to the other address, the environment's to this one
+    assert key_state() == (True, "environment", True, True)
+
+
+def test_an_environment_key_stands_in_for_one_that_cannot_be_read(save, db_session, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    save(secrets={"cloud_api_key": "sk-saved"})
+    monkeypatch.setenv("JWT_SECRET", "a-different-secret")
+    server_settings.load(db_session)
+    assert server_settings.current().cloud_api_key == "sk-env"
+    assert key_state() == (True, "environment", True, False)
+    assert server_settings.public_view()["unreadable"] == ["cloud_api_key"]
+
+
+@pytest.mark.parametrize("embedder", [None, OPENAI, EMBEDDER])
+def test_an_embedder_that_uses_the_cloud_key_has_none_of_its_own(monkeypatch, embedder):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    if embedder:
+        monkeypatch.setenv("EMBEDDING_BASE_URL", embedder)
+    assert server_settings.current().embedding_api_key == "sk-env"
+    assert key_state("embedding_api_key") == (False, "none", False, False)
+
+
+def test_the_view_names_what_the_environment_sets_under_a_saved_value(save, monkeypatch):
+    monkeypatch.setenv("CHAT_MODEL", "env-model")
+    monkeypatch.setenv("EMBEDDING_MODEL", " ")
+    save(cloud_model="saved-model", local_model="saved-model")
+    view = server_settings.public_view()
+    assert view["environment"] == ["cloud_model"]
+    assert view["sources"]["cloud_model"] == view["sources"]["local_model"] == "saved"
 
 
 def test_a_password_in_an_environment_address_is_not_shown(monkeypatch):
