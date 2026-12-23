@@ -49,5 +49,6 @@ export async function saveEntry(
   ) {
     return { status: "conflict", id: detail.id, version: detail.version, content: detail.content }
   }
+  if (res.status === 422 && /too long/i.test(String(detail))) return { status: "failed", reason: "too_long" }
   return { status: "failed", reason: `http_${res.status}` }
 }

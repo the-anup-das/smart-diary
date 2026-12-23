@@ -55,6 +55,11 @@ describe("saveEntry", () => {
     expect(await saveEntry(input, respond(200, { success: true, id: "e1" }))).toEqual({ status: "failed", reason: "outdated_server" })
   })
 
+  it("tells an entry that is too long from another refusal", async () => {
+    expect(await saveEntry(input, respond(422, { detail: "Entry is too long to save." }))).toEqual({ status: "failed", reason: "too_long" })
+    expect(await saveEntry(input, respond(422, { detail: "date must be a YYYY-MM-DD date." }))).toEqual({ status: "failed", reason: "http_422" })
+  })
+
   it("reports failed for a server error and for a network error", async () => {
     expect(await saveEntry(input, respond(502, {}))).toEqual({ status: "failed", reason: "http_502" })
     const down = (async () => {

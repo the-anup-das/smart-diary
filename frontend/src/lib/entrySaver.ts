@@ -7,7 +7,8 @@ export type SaveState =
   | { status: "saving" }
   | { status: "saved"; id: string; version: number; at: number }
   | { status: "unauthorized"; stored: boolean }
-  | { status: "failed"; stored: boolean }
+  /** `tooLong`: the server will never take this text, so there is no use in trying again. */
+  | { status: "failed"; stored: boolean; tooLong?: true }
 
 export type SaverEvent =
   | SaveState
@@ -36,6 +37,8 @@ const SAVE_DELAY_MS = 1500
 const MAX_CONFLICTS = 3
 const MAX_UNANSWERED = 100
 const MAX_PENDING = 5
+// Sending the same text again would not help.
+const REFUSED = new Set(["too_long", "http_422"])
 
 /** The latest of our earlier texts that another version includes, so nothing in it has to be added again. */
 const lastCommon = (earlier: string[], theirs: string) => earlier.findLast((sent) => includesText(theirs, sent))
@@ -254,9 +257,10 @@ export function createEntrySaver(opts: {
       }
 
       lastFailed = true
-      if (result.status === "failed" && result.reason === "http_422") refusedText = sent
+      if (result.status === "failed" && REFUSED.has(result.reason)) refusedText = sent
       const stored = keep()
       if (result.status === "unauthorized") emit({ status: "unauthorized", stored })
+      else if (result.status === "failed" && result.reason === "too_long") emit({ status: "failed", stored, tooLong: true })
       else emit({ status: "failed", stored })
       return result
     }

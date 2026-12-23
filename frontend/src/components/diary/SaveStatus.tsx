@@ -5,6 +5,7 @@ import type { SaveState } from "@/lib/entrySaver"
 /** Says whether the text on the page is saved. Empty until there is something to say. */
 export function SaveStatus({ state, onRetry }: { state: SaveState | null; onRetry: () => void }) {
   if (!state) return null
+  const tooLong = state.status === "failed" && state.tooLong
   return (
     <div role="status" className="flex items-center space-x-2 text-sm text-gray-500 font-medium bg-black/5 dark:bg-white/5 px-4 py-1.5 rounded-full border border-black/10 dark:border-white/10">
       {state.status === "saving" ? (
@@ -21,8 +22,10 @@ export function SaveStatus({ state, onRetry }: { state: SaveState | null; onRetr
         </>
       ) : (
         <>
-          <span className="text-orange-500 font-semibold">{state.stored ? "Not saved. Kept on this device." : "Not saved. Keep this page open."}</span>
-          <button onClick={onRetry} className="text-primary hover:underline cursor-pointer">Retry</button>
+          <span className="text-orange-500 font-semibold">
+            {tooLong ? "Too long to save." : "Not saved."} {state.stored ? "Kept on this device." : "Keep this page open."}
+          </span>
+          {!tooLong && <button onClick={onRetry} className="text-primary hover:underline cursor-pointer">Retry</button>}
         </>
       )}
     </div>

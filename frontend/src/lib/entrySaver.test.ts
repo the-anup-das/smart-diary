@@ -297,6 +297,15 @@ describe("createEntrySaver", () => {
     expect(saver.needsRetry()).toBe(true)
   })
 
+  it("says that the text is too long", async () => {
+    const { page, saver, requests, events } = setup()
+    page.text = "<p>too long</p>"
+    saver.flush()
+    await requests[0].answer({ status: "failed", reason: "too_long" })
+    expect(events.at(-1)).toEqual({ status: "failed", stored: true, tooLong: true })
+    expect(saver.needsRetry()).toBe(false)
+  })
+
   it("starts the day over after a delete", async () => {
     const { page, saver, store, requests } = setup()
     page.text = "<p>ab</p>"
