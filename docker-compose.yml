@@ -41,6 +41,8 @@ services:
       # The address of the account that may change the server settings (empty: the first account), and whether others can sign up.
       - OWNER_EMAIL=${OWNER_EMAIL:-}
       - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
+      # Where people open Notebook. Password reset links begin with it.
+      - APP_URL=${APP_URL:-http://localhost:3000}
       # US dollars per million tokens, for the cost estimate. Empty: no estimate until the owner enters prices in Settings.
       - CLOUD_PRICE_IN_PER_M=${CLOUD_PRICE_IN_PER_M:-}
       - CLOUD_PRICE_OUT_PER_M=${CLOUD_PRICE_OUT_PER_M:-}
@@ -197,6 +199,8 @@ services:
     image: qdrant/qdrant:latest
     container_name: diary-qdrant
     restart: always
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"  # otherwise it reports usage to its makers at every start
     ports:
       - "6333:6333"
     volumes:

@@ -91,6 +91,12 @@
           "default": ""
         },
         {
+          "name": "APP_URL",
+          "label": "Address of Notebook",
+          "description": "What people type to open it, e.g. http://192.168.1.10:3000. Password reset links begin with it.",
+          "default": "http://localhost:3000"
+        },
+        {
           "name": "ALLOW_REGISTRATION",
           "label": "Allow new people to sign up",
           "description": "true or false. The first account can always be created.",

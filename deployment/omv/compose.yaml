@@ -46,6 +46,8 @@ services:
       # The address of the account that may change the server settings (empty: the first account), and whether others can sign up.
       - OWNER_EMAIL=${OWNER_EMAIL:-}
       - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
+      # Where people open Notebook. Password reset links begin with it.
+      - APP_URL=${APP_URL:-http://localhost:3000}
       # STT: remove or leave blank to disable the voice feature entirely
       - STT_BASE_URL=${STT_BASE_URL:-http://stt-server:8000/v1}
       - STT_API_KEY=${STT_API_KEY:-not-needed}
@@ -129,6 +131,8 @@ services:
     image: qdrant/qdrant:latest
     container_name: notebook-qdrant
     restart: unless-stopped
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"  # otherwise it reports usage to its makers at every start
     ports:
       - "6333:6333"
     volumes:
