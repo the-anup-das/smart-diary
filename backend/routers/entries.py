@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from datetime import datetime
@@ -47,6 +48,15 @@ def _own_entry(db: Session, user_id: str, entry_id: str, lock: bool = False):
     return entry
 
 
+def _next_version(db: Session, user_id: str, day: str) -> int:
+    """The version for a new entry. It continues from the day's deleted entries, so a page still open on one of
+    them is told that its version is stale instead of writing over the new entry."""
+    highest = db.query(func.max(models.JournalEntry.version)).filter(
+        models.JournalEntry.user_id == user_id, models.JournalEntry.entry_day == day
+    ).scalar()
+    return (highest or 0) + 1
+
+
 def _replace_content(entry: models.JournalEntry, content: str) -> None:
     entry.content = content
     entry.version += 1
@@ -91,7 +101,8 @@ def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: 
             _replace_content(entry, data.content)
     else:
         entry = models.JournalEntry(
-            user_id=user_id, content=data.content, entry_day=day, date=days.day_anchor(day), version=1,
+            user_id=user_id, content=data.content, entry_day=day, date=days.day_anchor(day),
+            version=_next_version(db, user_id, day),
         )
         db.add(entry)
         try:

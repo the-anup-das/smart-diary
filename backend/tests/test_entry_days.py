@@ -102,7 +102,27 @@ def test_delete_then_write_again_same_day(client):
     first = client.post("/api/entries", json={"content": "<p>a</p>", "date": "2026-12-20"}).json()
     assert client.delete(f"/api/entries/{first['id']}").status_code == 200
     again = client.post("/api/entries", json={"content": "<p>b</p>", "date": "2026-12-20"}).json()
-    assert again["id"] != first["id"] and again["version"] == 1
+    assert again["id"] != first["id"] and again["version"] == first["version"] + 1
+
+
+def test_a_page_open_since_before_a_delete_cannot_overwrite_the_new_entry(client):
+    def write(content, base):
+        return client.post("/api/entries", json={"content": content, "date": "2026-12-20", "base_version": base})
+    old = write("<p>old</p>", 0).json()
+    client.delete(f"/api/entries/{old['id']}")
+    again = write("<p>rewritten on the phone</p>", 0).json()
+    r = write("<p>old, more</p>", old["version"])
+    assert r.status_code == 409 and r.json()["detail"]["content"] == "<p>rewritten on the phone</p>"
+    # Deleted twice: still never a version the day has had.
+    client.delete(f"/api/entries/{again['id']}")
+    assert write("<p>third</p>", 0).json()["version"] == 3
+
+
+def test_versions_continue_only_within_one_writers_day(client, db_session):
+    for user, day in (("user-2", "2026-12-20"), (TEST_USER, "2026-12-19")):
+        db_session.add(models.JournalEntry(user_id=user, content="x", entry_day=day, version=7, is_deleted=True))
+    db_session.commit()
+    assert client.post("/api/entries", json={"content": "<p>a</p>", "date": "2026-12-20"}).json()["version"] == 1
 
 
 def test_lost_insert_race_is_a_conflict_not_a_crash(client, db_session, monkeypatch):

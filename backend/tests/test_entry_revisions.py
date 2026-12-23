@@ -136,7 +136,7 @@ def test_an_entry_deleted_meanwhile_is_not_written_to(client, db_session):
     eid = save(client, "<p>one</p>", base=0).json()["id"]
     deleted = _change_behind_the_session(db_session, eid, is_deleted=True)
     r = save(client, "<p>still typing</p>", base=1)
-    assert r.status_code == 200 and r.json()["id"] != eid and r.json()["version"] == 1
+    assert r.status_code == 200 and r.json()["id"] != eid and r.json()["version"] == 2
     assert [e.content for e in live_entries(db_session)] == ["<p>still typing</p>"]
     assert deleted.content == "<p>one</p>"
 
