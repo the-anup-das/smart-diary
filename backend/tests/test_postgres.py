@@ -416,7 +416,7 @@ def test_a_save_that_waits_for_a_delete_starts_a_new_entry(engine):
     assert saved.status_code == 200, saved.text
     assert saved.json()["id"] != old_id
     assert rows(engine, "select id, content, version from journal_entries where is_deleted = false") == [
-        (saved.json()["id"], "<p>still being written</p>", 1)]
+        (saved.json()["id"], "<p>still being written</p>", 2)]
     assert rows(engine, "select id, content from journal_entries where is_deleted = true") == [
         (old_id, "<p>deleted in another tab</p>")]
 
