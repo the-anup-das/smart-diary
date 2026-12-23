@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { diffPreferences, patchPreferences } from "./preferences"
+import { diffPreferences, patchPreferences, withServerValues } from "./preferences"
 
 describe("diffPreferences", () => {
   it("reports only changed and removed keys", () =>
@@ -26,6 +26,18 @@ describe("diffPreferences", () => {
     expect(diffPreferences(owned, {})).toEqual({ set: {}, unset: [] })
     expect(diffPreferences({}, owned)).toEqual({ set: {}, unset: [] })
     expect(diffPreferences(owned, changed)).toEqual({ set: {}, unset: [] })
+  })
+})
+
+describe("withServerValues", () => {
+  it("takes the server's values for the keys of a failed save, and only for those", () => {
+    const known = { ai_mode: "local", persona: "old", other: 1 }
+    const change = diffPreferences(known, { ai_mode: "cloud", other: 1 })
+    // The save took effect although it seemed to fail. Meanwhile another page changed `other` and added `added`.
+    const now = withServerValues(known, change, { ai_mode: "cloud", other: 2, added: true })
+    expect(now).toEqual({ ai_mode: "cloud", other: 1 })
+    // Choosing the old value again is a change now, and what the other page wrote is left alone.
+    expect(diffPreferences(now, { ai_mode: "local", other: 1 })).toEqual({ set: { ai_mode: "local" }, unset: [] })
   })
 })
 

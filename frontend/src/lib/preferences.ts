@@ -27,6 +27,23 @@ export function diffPreferences(
   return { set, unset }
 }
 
+/**
+ * What this page knows of the saved preferences after a save that failed but may have taken effect: the server's
+ * values for the keys it sent. The other keys stay, so that a later save does not undo what another page wrote.
+ */
+export function withServerValues(
+  known: Record<string, unknown>,
+  change: { set: Record<string, unknown>; unset: string[] },
+  server: Record<string, unknown>,
+): Record<string, unknown> {
+  const next = { ...known }
+  for (const key of [...Object.keys(change.set), ...change.unset]) {
+    if (key in server) next[key] = server[key]
+    else delete next[key]
+  }
+  return next
+}
+
 /** Returns true when the server accepted the change. */
 export async function patchPreferences(
   change: { set?: Record<string, unknown>; unset?: string[] },

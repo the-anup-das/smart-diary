@@ -1,0 +1,63 @@
+import { fetchFresh } from "./fetcher"
+import { detailOf } from "./serverSettings"
+
+export type Rebuild = { state: "idle" | "running" | "done" | "failed"; done: number; total: number; error: string | null; failed_entries?: number }
+export type MemoryStatus = { embedding_model: string; embedding_host: string; memories: number; analysed_entries: number; rebuild: Rebuild }
+
+export const REBUILD_QUESTION =
+  "Rebuild your long-term memory? This reads every analysed entry again with the current model and can take a while."
+
+export const memoryLine = (status: MemoryStatus) =>
+  `Long-term memory: ${status.memories} facts from ${status.analysed_entries} analysed entries, indexed with ${status.embedding_model}.`
+
+/** How the rebuild is going or went, or null when there was none. */
+export function rebuildLine({ state, done, total, error, failed_entries }: Rebuild): { ok: boolean; text: string } | null {
+  if (state === "running") return { ok: true, text: `Rebuilding: ${done} of ${total}` }
+  if (state === "failed") return { ok: false, text: `The rebuild stopped: ${error || "no reason given"}` }
+  if (state !== "done") return null
+  return failed_entries ? { ok: false, text: `Rebuilt. ${failed_entries} entries could not be read; try again later.` } : { ok: true, text: "Rebuilt." }
+}
+
+/** Null when the server cannot be reached or is too old to have a status. */
+export async function loadMemoryStatus(fetchImpl: typeof fetch = fetch): Promise<MemoryStatus | null> {
+  const status = await fetchFresh<MemoryStatus>("/api/memory/status", fetchImpl)
+  return status?.rebuild ? status : null
+}
+
+export async function startRebuild(fetchImpl: typeof fetch = fetch): Promise<{ started: true; total: number } | { started: false; error: string }> {
+  const lost = { started: false, error: "No answer from the server." } as const
+  try {
+    const res = await fetchImpl("/api/memory/rebuild", { method: "POST" })
+    const body = await res.json().catch(() => null)
+    if (res.ok && body?.started) return { started: true, total: body.total }
+    const detail = detailOf(body)
+    return detail ? { started: false, error: detail } : lost
+  } catch {
+    return lost
+  }
+}
+
+/** The status after `before`. The server forgets a rebuild only when it is restarted, which also ends the rebuild. */
+export const withRebuild = (before: MemoryStatus | null, status: MemoryStatus): MemoryStatus =>
+  before?.rebuild.state === "running" && status.rebuild.state === "idle"
+    ? { ...status, rebuild: { ...before.rebuild, state: "failed", error: "the server was restarted." } }
+    : status
+
+/** Follows a running rebuild every 5 seconds until it is over. A missed answer does not end it. Returns how to stop. */
+export function pollRebuild(onStatus: (status: MemoryStatus) => void, load: () => Promise<MemoryStatus | null> = loadMemoryStatus): () => void {
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout>
+  const wait = () => {
+    timer = setTimeout(async () => {
+      const status = await load()
+      if (stopped) return
+      if (status) onStatus(status)
+      if (!status || status.rebuild.state === "running") wait()
+    }, 5_000)
+  }
+  wait()
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+  }
+}

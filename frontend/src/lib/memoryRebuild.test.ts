@@ -1,0 +1,113 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { type MemoryStatus, type Rebuild, loadMemoryStatus, memoryLine, pollRebuild, rebuildLine, startRebuild, withRebuild } from "./memoryRebuild"
+
+const rebuild = (over: Partial<Rebuild> = {}): Rebuild => ({ state: "idle", done: 0, total: 0, error: null, failed_entries: 0, ...over })
+const status = (over: Partial<Rebuild> = {}): MemoryStatus => ({
+  embedding_model: "text-embedding-3-small",
+  embedding_host: "api.openai.com",
+  memories: 42,
+  analysed_entries: 12,
+  rebuild: rebuild(over),
+})
+const answering = (body: unknown, code = 200) => {
+  const calls: [string, RequestInit | undefined][] = []
+  const impl = (async (url: string, init?: RequestInit) => {
+    calls.push([url, init])
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), { status: code })
+  }) as unknown as typeof fetch
+  return { calls, impl }
+}
+const down = (async () => {
+  throw new TypeError("fetch failed")
+}) as unknown as typeof fetch
+
+describe("the memory card's text", () => {
+  it("says what the memory holds", () =>
+    expect(memoryLine(status())).toBe("Long-term memory: 42 facts from 12 analysed entries, indexed with text-embedding-3-small."))
+
+  it("says how a rebuild goes", () => {
+    expect(rebuildLine(rebuild())).toBeNull()
+    expect(rebuildLine(rebuild({ state: "running", done: 3, total: 12 }))).toEqual({ ok: true, text: "Rebuilding: 3 of 12" })
+    expect(rebuildLine(rebuild({ state: "done", done: 12, total: 12 }))).toEqual({ ok: true, text: "Rebuilt." })
+    expect(rebuildLine(rebuild({ state: "done", failed_entries: 2 }))).toEqual({ ok: false, text: "Rebuilt. 2 entries could not be read; try again later." })
+    expect(rebuildLine(rebuild({ state: "failed", error: "the embedder did not answer" }))).toEqual({
+      ok: false,
+      text: "The rebuild stopped: the embedder did not answer",
+    })
+    expect(rebuildLine(rebuild({ state: "failed" }))).toEqual({ ok: false, text: "The rebuild stopped: no reason given" })
+  })
+})
+
+describe("loadMemoryStatus", () => {
+  it("reads the status, or nothing from a server that has none", async () => {
+    const { calls, impl } = answering(status())
+    expect(await loadMemoryStatus(impl)).toEqual(status())
+    expect(calls[0][0]).toBe("/api/memory/status")
+    expect(await loadMemoryStatus(answering({ detail: "Not Found" }, 404).impl)).toBeNull()
+    expect(await loadMemoryStatus(answering({ ok: true }).impl)).toBeNull()
+    expect(await loadMemoryStatus(down)).toBeNull()
+  })
+})
+
+describe("startRebuild", () => {
+  it("starts one", async () => {
+    const { calls, impl } = answering({ started: true, total: 12 }, 202)
+    expect(await startRebuild(impl)).toEqual({ started: true, total: 12 })
+    expect(calls[0][0]).toBe("/api/memory/rebuild")
+    expect(calls[0][1]?.method).toBe("POST")
+  })
+
+  it("passes on why it did not start", async () => {
+    expect(await startRebuild(answering({ detail: "A rebuild is already running." }, 409).impl)).toEqual({ started: false, error: "A rebuild is already running." })
+    expect(await startRebuild(answering({ detail: "Too many requests." }, 429).impl)).toEqual({ started: false, error: "Too many requests." })
+  })
+
+  it("does not claim that it failed when the answer was lost", async () => {
+    const lost = { started: false, error: "No answer from the server." }
+    expect(await startRebuild(down)).toEqual(lost)
+    expect(await startRebuild(answering("<html>", 502).impl)).toEqual(lost)
+  })
+})
+
+describe("withRebuild", () => {
+  it("shows a rebuild that vanished as stopped: the server was restarted", () => {
+    const running = status({ state: "running", done: 3, total: 12 })
+    expect(withRebuild(running, status()).rebuild).toMatchObject({ state: "failed", error: "the server was restarted." })
+    expect(withRebuild(running, status({ state: "done" }))).toEqual(status({ state: "done" }))
+    expect(withRebuild(status(), status())).toEqual(status())
+    expect(withRebuild(null, status())).toEqual(status())
+  })
+})
+
+describe("pollRebuild", () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  it("asks every 5 seconds until the rebuild is over, also after a missed answer", async () => {
+    const running = status({ state: "running", done: 1, total: 2 })
+    const answers = [running, null, status({ state: "done" }), running]
+    const load = vi.fn(async () => answers.shift() ?? null)
+    const seen: MemoryStatus[] = []
+    pollRebuild((next) => seen.push(next), load)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(load).toHaveBeenCalledTimes(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(seen).toEqual([running])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(seen).toEqual([running, status({ state: "done" })])
+    expect(load).toHaveBeenCalledTimes(3)
+  })
+
+  it("stops when the page is left, also while an answer is on its way", async () => {
+    let answer: (status: MemoryStatus) => void = () => {}
+    const load = vi.fn(() => new Promise<MemoryStatus>((resolve) => (answer = resolve)))
+    const onStatus = vi.fn()
+    const stop = pollRebuild(onStatus, load)
+    await vi.advanceTimersByTimeAsync(5_000)
+    stop()
+    answer(status({ state: "running" }))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(onStatus).not.toHaveBeenCalled()
+  })
+})

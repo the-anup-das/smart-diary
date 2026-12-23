@@ -10,3 +10,13 @@ export const fetcher = async (url: string) => {
   }
   return res.json()
 }
+
+/** The server's answer of this moment, or null without one. */
+export async function fetchFresh<T>(url: string, fetchImpl: typeof fetch = fetch): Promise<T | null> {
+  try {
+    const res = await fetchImpl(url, { cache: "no-store", signal: AbortSignal.timeout?.(10_000) })
+    return res.ok ? await res.json() : null
+  } catch {
+    return null
+  }
+}

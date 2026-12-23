@@ -24,6 +24,7 @@ import {
   sourceNote,
   testBody,
   testLine,
+  testNote,
   typeKey,
   unusedEmbedderKey,
   withoutSent,
@@ -768,6 +769,18 @@ describe("testLine", () => {
     expect(testLine({ ok: true, latency_ms: 12, dims: 768 })).toBe("✓ The server answered in 12ms · vector size 768"))
 })
 
+describe("testNote", () => {
+  const note = "The saved key belongs to another address."
+  it("is shown with a passed test", () => {
+    expect(testNote({ ok: true, note })).toBe(note)
+    expect(testNote({ ok: true })).toBeNull()
+  })
+  it("is not repeated under a failed one, whose error begins with it", () => {
+    expect(testNote({ ok: false, note, error: `${note} 401` })).toBeNull()
+    expect(testNote({ ok: false, note, error: "401" })).toBe(note)
+  })
+})
+
 describe("requests", () => {
   const answering = (body: unknown, status = 200) => {
     const calls: [string, RequestInit | undefined][] = []
@@ -822,6 +835,9 @@ describe("requests", () => {
 
   it("turns a refused test into a failed one", async () => {
     expect(await runModelTest({ target: "cloud" }, answering({ ok: true, latency_ms: 1 }).impl)).toEqual({ ok: true, latency_ms: 1 })
+    const own = answering({ ok: true })
+    await runModelTest({}, own.impl)
+    expect(own.calls[0][1]?.body).toBe("{}")
     expect(await runModelTest({ target: "cloud" }, answering({ detail: "Too many requests" }, 429).impl)).toEqual({ ok: false, error: "Too many requests" })
     const page = answering("<html>Bad gateway</html>", 502).impl
     expect(await runModelTest({ target: "cloud" }, page)).toEqual({ ok: false, error: "The test could not be run." })

@@ -337,6 +337,7 @@ export type TestResult = {
   model_found?: boolean | null
   models_listed?: string[]
   dims?: number | null
+  note?: string | null
 }
 
 /** One line that says how a connection test went. */
@@ -350,10 +351,13 @@ export function testLine(result: TestResult): string {
   )
 }
 
+/** What else the server says about the test. The error of a failed one may already begin with it. */
+export const testNote = ({ note, ok, error }: TestResult): string | null => (note && (ok || !error?.includes(note)) ? note : null)
+
 const UNREACHABLE = "Could not reach the backend."
 
 /** The message in an error answer: a sentence, or the list FastAPI writes for a malformed request. */
-function detailOf(body: unknown): string | null {
+export function detailOf(body: unknown): string | null {
   const detail = (body as { detail?: unknown } | null)?.detail
   if (typeof detail === "string" && detail) return detail
   if (Array.isArray(detail)) return detail.map((d) => d?.msg).filter(Boolean).join(" ") || null
@@ -418,7 +422,8 @@ export async function saveServerSettings(
   }
 }
 
-export async function runModelTest(body: TestBody, fetchImpl: typeof fetch = fetch): Promise<TestResult> {
+/** An empty body tests the model that the person's own requests go to. */
+export async function runModelTest(body: TestBody | Record<string, never>, fetchImpl: typeof fetch = fetch): Promise<TestResult> {
   try {
     const res = await send("/api/ai/test", "POST", body, fetchImpl)
     const answer = await res.json().catch(() => null)

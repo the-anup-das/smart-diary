@@ -3,34 +3,35 @@ import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
-import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { type AIChoice, type AIConfig, aiChoice, isPending, serverLine } from "@/lib/aiChoice"
+import { fetchFresh } from "@/lib/fetcher"
+import { diffPreferences, patchPreferences, withServerValues } from "@/lib/preferences"
+import { runModelTest, type TestResult } from "@/lib/serverSettings"
+import { useAnswer } from "@/lib/useAnswer"
+import { EgressPanel } from "./EgressPanel"
 import { ListedModels, ModelTestResult } from "./ModelTestResult"
 
+const loadConfig = () => fetchFresh<AIConfig>("/api/ai/config")
 
 export function AIPrefSettings() {
   const [prefs, setPrefs] = React.useState<any>(null)
   // As the server last had them from this page, so that a save sends only what was changed here.
-  const loadedRef = React.useRef<Record<string, unknown>>({})
+  const [saved, setSaved] = React.useState<Record<string, unknown>>({})
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
   const hideMessageRef = React.useRef<ReturnType<typeof setTimeout>>(undefined)
-  const [config, setConfig] = React.useState<any>(null)
-
-  const loadConfig = React.useCallback(() => {
-    fetch("/api/ai/config")
-      .then(res => (res.ok ? res.json() : null))
-      .then(setConfig)
-      .catch(() => {})
-  }, [])
+  // Raised whenever what the server says about the choice may have changed.
+  const [revision, setRevision] = React.useState(0)
+  const { now, last: config } = useAnswer(loadConfig, revision)
 
   React.useEffect(() => {
     fetch("/api/users/me")
       .then(res => res.json())
       .then(data => {
         if (!data.detail) {
-           loadedRef.current = data.preferences || {}
-           setPrefs(loadedRef.current)
+           setSaved(data.preferences || {})
+           setPrefs(data.preferences || {})
         }
         setLoading(false)
       })
@@ -38,8 +39,16 @@ export function AIPrefSettings() {
         console.error(err)
         setLoading(false)
       })
-    loadConfig()
-  }, [loadConfig])
+  }, [])
+
+  // The owner may have changed the servers while this page was out of sight.
+  React.useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") setRevision(n => n + 1)
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => document.removeEventListener("visibilitychange", onVisible)
+  }, [])
 
   const updatePref = (key: string, value: any) => {
     setPrefs((p: any) => ({ ...p, [key]: value }))
@@ -50,18 +59,25 @@ export function AIPrefSettings() {
     clearTimeout(hideMessageRef.current)
     setSaveMessage("")
     const edited = prefs ?? {}
-    if (await patchPreferences(diffPreferences(loadedRef.current, edited))) {
-      loadedRef.current = edited
+    const change = diffPreferences(saved, edited)
+    if (await patchPreferences(change)) {
+      setSaved(edited)
       setSaveMessage("Preferences updated successfully!")
-      loadConfig()
     } else {
       setSaveMessage("Failed to update preferences.")
+      // The server may have saved it and only the answer was lost.
+      const me = await fetchFresh<{ preferences?: Record<string, unknown> | null }>("/api/users/me")
+      if (me) setSaved(withServerValues(saved, change, me.preferences ?? {}))
     }
+    setRevision(n => n + 1)
     hideMessageRef.current = setTimeout(() => setSaveMessage(""), 3000)
     setSaving(false)
   }
 
   if (loading) return <div className="text-gray-500 animate-pulse p-4">Loading preferences...</div>
+
+  const chosen = aiChoice(prefs, config)
+  const savedChoice = aiChoice(saved, config)
 
   return (
     <Card className="glass-panel">
@@ -71,7 +87,8 @@ export function AIPrefSettings() {
       </CardHeader>
       <CardContent className="space-y-6">
 
-        <ModelPanel prefs={prefs} updatePref={updatePref} config={config} />
+        <ModelPanel chosen={chosen} saved={savedChoice} updatePref={updatePref} config={config} answer={saving ? undefined : now} />
+        <EgressPanel revision={revision} saving={saving} pending={isPending(chosen, savedChoice)} />
 
         <div className="space-y-1">
            <ToggleSwitch
@@ -158,53 +175,21 @@ export function AIPrefSettings() {
   )
 }
 
-const inputClass = "w-full rounded-xl border border-black/10 dark:border-white/10 bg-transparent px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary/50"
-
 /**
- * Cloud or local model. Local means an OpenAI-compatible server you run yourself (llama.cpp
- * llama-server, vLLM, LM Studio, Ollama). Every AI feature follows the choice; the fallback
- * toggle lets the cloud model step in when the local one fails or returns unusable output.
+ * Cloud or local model. Every AI feature follows the choice; the fallback toggle lets the cloud model step in when
+ * the local one fails or returns unusable output. Which servers those are is up to the owner. `answer` describes the
+ * saved choice: undefined while it is asked for, null when it could not be had. `config` may be from before that.
  */
-function ModelPanel({ prefs, updatePref, config }: { prefs: any; updatePref: (k: string, v: any) => void; config: any }) {
-  const [testing, setTesting] = React.useState(false)
-  const [result, setResult] = React.useState<any>(null)
-  const defaults = config?.server_defaults || {}
-  const mode: "cloud" | "local" = prefs?.ai_mode || (defaults.use_local ? "local" : "cloud")
-  const baseUrl = prefs?.local_llm_base_url ?? ""
-  const model = prefs?.local_llm_model ?? ""
-  const fallback = prefs?.local_llm_fallback ?? (defaults.fallback ?? true)
-
-  const runTest = async () => {
-    setTesting(true)
-    setResult(null)
-    try {
-      const body = mode === "local"
-        ? { mode: "local", base_url: baseUrl || defaults.local_base_url, model: model || defaults.local_model }
-        : { mode: "cloud" }
-      const res = await fetch("/api/ai/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-      setResult(await res.json())
-    } catch {
-      setResult({ ok: false, error: "Could not reach the backend." })
-    } finally {
-      setTesting(false)
-    }
-  }
+function ModelPanel({ chosen, saved, updatePref, config, answer }: {
+  chosen: AIChoice; saved: AIChoice; updatePref: (k: string, v: any) => void; config: AIConfig | null; answer: AIConfig | null | undefined
+}) {
+  const { mode, fallback } = chosen
+  const server = answer ? serverLine(answer, mode, saved.mode) : answer === undefined ? "Loading…" : "Could not check which server is used."
 
   return (
     <div className="rounded-xl border border-black/10 dark:border-white/10 bg-black/[0.02] dark:bg-white/[0.02] p-4 space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div>
-          <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">AI model</p>
-          {config ? (
-            <p className="text-xs text-gray-500 font-mono mt-0.5">
-              now: {config.host} · {config.chat_model}
-              {config.is_local && <span className="ml-2 px-1.5 py-0.5 rounded bg-green-500/10 text-green-600 text-[10px] font-sans font-semibold">local</span>}
-              {config.is_local && config.fallback_to_cloud && <span className="ml-1 px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-sans font-semibold">cloud fallback on</span>}
-            </p>
-          ) : (
-            <p className="text-xs text-gray-400 mt-0.5">Loading…</p>
-          )}
-        </div>
+        <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">AI model</p>
         <div className="flex rounded-xl border border-black/10 dark:border-white/15 overflow-hidden text-sm" role="radiogroup" aria-label="AI model location">
           {(["cloud", "local"] as const).map(m => (
             <button key={m} role="radio" aria-checked={mode === m} onClick={() => updatePref("ai_mode", m)}
@@ -215,45 +200,55 @@ function ModelPanel({ prefs, updatePref, config }: { prefs: any; updatePref: (k:
         </div>
       </div>
 
-      {mode === "local" ? (
-        <div className="space-y-3">
-          <label className="block text-xs text-gray-500">
-            Server URL
-            <input className={`${inputClass} mt-1`} value={baseUrl} placeholder={defaults.local_base_url || "http://localhost:8080/v1"}
-              onChange={e => updatePref("local_llm_base_url", e.target.value)} spellCheck={false} />
-          </label>
-          <label className="block text-xs text-gray-500">
-            Model name, as the server lists it
-            <input className={`${inputClass} mt-1`} value={model} placeholder={defaults.local_model || "smart-diary-slm"}
-              onChange={e => updatePref("local_llm_model", e.target.value)} spellCheck={false} />
-          </label>
-          <ToggleSwitch
-            label="Fall back to the cloud model"
-            description={config?.cloud_available === false
-              ? "No cloud model is configured on this server, so there is nothing to fall back to."
-              : `When the local model fails or returns unusable output, the same request is sent to ${config?.cloud_model || "the cloud model"}.`}
-            checked={!!fallback}
-            onChange={(val: any) => updatePref("local_llm_fallback", val)}
-          />
-        </div>
-      ) : (
+      {mode === "local" && (
+        <ToggleSwitch
+          label="Fall back to the cloud model"
+          description={config?.cloud_available === false
+            ? "No cloud model is configured on this server, so there is nothing to fall back to."
+            : `When the local model fails or returns unusable output, the same request is sent to ${config?.cloud_model || "the cloud model"}.`}
+          checked={fallback}
+          onChange={(val: any) => updatePref("local_llm_fallback", val)}
+        />
+      )}
+      {mode === "cloud" && (
         <p className="text-xs text-gray-500">
-          Analyses, chat, weekly reviews, reset scripts and decisions use the cloud model configured on the server
-          {config?.cloud_model ? <> (<span className="font-mono">{config.cloud_model}</span>)</> : null}.
+          {config?.cloud_available === false ? "No cloud model is configured on this server." : <>
+            Analyses, chat, weekly reviews, reset scripts and decisions use the cloud model configured on the server
+            {config?.cloud_model ? <> (<span className="font-mono">{config.cloud_model}</span>)</> : null}.
+          </>}
         </p>
       )}
+      {server && <p className="text-xs text-gray-500 break-words">{server}</p>}
 
+      {/* A result belongs to the choice it was made for. */}
+      <ConnectionTest key={`${saved.mode} ${mode}`} disabled={mode !== saved.mode} />
+      <p className="text-[11px] text-gray-400 leading-relaxed">The server addresses are set by the owner under Server.</p>
+    </div>
+  )
+}
+
+/** Tests the saved choice. */
+function ConnectionTest({ disabled }: { disabled: boolean }) {
+  const [testing, setTesting] = React.useState(false)
+  const [result, setResult] = React.useState<TestResult | null>(null)
+
+  const runTest = async () => {
+    setTesting(true)
+    setResult(null)
+    setResult(await runModelTest({}))
+    setTesting(false)
+  }
+
+  return (
+    <>
       <div className="flex items-center gap-3 flex-wrap">
-        <Button variant="secondary" onClick={runTest} disabled={testing || !config}>
+        <Button variant="secondary" onClick={runTest} disabled={testing || disabled}>
           {testing ? "Testing…" : "Test connection"}
         </Button>
+        {disabled && <p className="text-xs text-gray-500">Save first, then test.</p>}
         {result && <ModelTestResult result={result} />}
       </div>
       <ListedModels result={result} />
-      <p className="text-[11px] text-gray-400 leading-relaxed">
-        A local server is anything that speaks the OpenAI API: <code className="font-mono bg-black/5 dark:bg-white/10 px-1 rounded">docker compose --profile local-ai up llm-server</code> starts
-        the bundled llama.cpp server with the fine-tuned model; LM Studio, Ollama and vLLM work the same way. Save to apply.
-      </p>
-    </div>
+    </>
   )
 }

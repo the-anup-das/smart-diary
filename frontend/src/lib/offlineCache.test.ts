@@ -36,6 +36,10 @@ describe("the offline cache", () => {
     expect(await isCached("/api/entries/0f8b2c1e-7a4d/revisions")).toBe(false)
   })
 
+  it.each(["/api/ai/egress", "/api/ai/config", "/api/memory/status"])("never holds %s: an old copy would say the wrong thing about where the diary goes", async (path) => {
+    expect(await isCached(path)).toBe(false)
+  })
+
   it("keeps History, so that it can be read offline", async () => {
     expect(await isCached("/api/entries/history?skip=0&limit=50")).toBe(true)
   })

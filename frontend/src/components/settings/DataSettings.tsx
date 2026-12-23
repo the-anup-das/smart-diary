@@ -8,6 +8,7 @@ import { eraseDrafts } from "@/lib/accountDrafts"
 import { importMessage } from "@/lib/importMessage"
 import { clearOfflineCache } from "@/lib/offlineCache"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { MemorySettings } from "./MemorySettings"
 
 export function DataSettings() {
   const [exporting, setExporting] = React.useState(false)
@@ -165,6 +166,8 @@ export function DataSettings() {
           </Button>
         </CardContent>
       </Card>
+
+      <MemorySettings />
 
       <Card className="glass-panel border-red-500/20 dark:border-red-500/30">
         <CardHeader>

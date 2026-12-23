@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest"
+import { type AIConfig, aiChoice, isPending, serverLine } from "./aiChoice"
+
+const config = (over: Partial<AIConfig> = {}): AIConfig => ({
+  host: "api.openai.com",
+  chat_model: "gpt-4o-mini",
+  is_local: false,
+  cloud_available: true,
+  cloud_model: "gpt-4o-mini",
+  server_defaults: { local_base_url: "http://llm-server:8080/v1", local_model: "smart-diary-slm", use_local: false, fallback: true },
+  ...over,
+})
+const byDefault = (defaults: AIConfig["server_defaults"]) => config({ server_defaults: { ...config().server_defaults, ...defaults } })
+
+describe("aiChoice", () => {
+  it("is what the person saved", () => {
+    expect(aiChoice({ ai_mode: "local", local_llm_fallback: false }, config())).toEqual({ mode: "local", fallback: false })
+    expect(aiChoice({ ai_mode: "cloud" }, byDefault({ use_local: true }))).toEqual({ mode: "cloud", fallback: true })
+  })
+
+  it("is the server's default until the person chooses", () => {
+    expect(aiChoice({}, config())).toEqual({ mode: "cloud", fallback: true })
+    expect(aiChoice(null, byDefault({ use_local: true, fallback: false }))).toEqual({ mode: "local", fallback: false })
+  })
+
+  it("is not known without a saved choice and without the server's default", () => expect(aiChoice({}, null).mode).toBeNull())
+})
+
+describe("isPending", () => {
+  const local = { mode: "local", fallback: true } as const
+  const cloud = { mode: "cloud", fallback: true } as const
+
+  it("while another model or fallback is chosen than the saved one", () => {
+    expect(isPending(local, cloud)).toBe(true)
+    expect(isPending({ ...local, fallback: false }, local)).toBe(true)
+    expect(isPending(local, local)).toBe(false)
+  })
+
+  it("not for the fallback of someone who uses the cloud model", () => expect(isPending({ ...cloud, fallback: false }, cloud)).toBe(false))
+})
+
+describe("serverLine", () => {
+  it("names the server in use", () => {
+    expect(serverLine(config(), "cloud", "cloud")).toBe("Server: api.openai.com · gpt-4o-mini")
+    expect(serverLine(config({ host: "llm-server:8080", chat_model: "m", is_local: true }), "local", "local")).toBe("Server: llm-server:8080 · m")
+  })
+
+  it("names the server that is really used when the local address is unusable", () =>
+    expect(serverLine(config(), "local", "local")).toBe("Server: api.openai.com · gpt-4o-mini"))
+
+  it("names the local server before that choice is saved, without a login in its address", () => {
+    expect(serverLine(config(), "local", "cloud")).toBe("Server: llm-server:8080 · smart-diary-slm")
+    expect(serverLine(byDefault({ local_base_url: "http://me:secret@nas:8080/v1" }), "local", "cloud")).toBe("Server: nas:8080 · smart-diary-slm")
+    expect(serverLine(byDefault({ local_base_url: "nonsense" }), "local", "cloud")).toBeNull()
+    expect(serverLine(byDefault({ local_base_url: null }), "local", "cloud")).toBeNull()
+  })
+
+  it("never names the local server for the cloud model", () =>
+    expect(serverLine(config({ host: "llm-server:8080", is_local: true }), "cloud", "local")).toBeNull())
+
+  it("names none while no cloud model is configured", () => expect(serverLine(config({ cloud_available: false }), "cloud", "cloud")).toBeNull())
+})

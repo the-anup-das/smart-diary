@@ -1,11 +1,13 @@
-import { type TestResult, testLine } from "@/lib/serverSettings"
+import { type TestResult, testLine, testNote } from "@/lib/serverSettings"
 
-/** How a connection test went, on one line. */
+/** How a connection test went, on one line, and what else the server says about it. */
 export function ModelTestResult({ result }: { result: TestResult }) {
+  const note = testNote(result)
   return (
-    <p className={`min-w-0 break-words text-xs font-medium fade-in ${result.ok ? "text-success" : "text-danger"}`} role="status">
-      {testLine(result)}
-    </p>
+    <div className="min-w-0 break-words text-xs fade-in" role="status">
+      <p className={`font-medium ${result.ok ? "text-success" : "text-danger"}`}>{testLine(result)}</p>
+      {note && <p className="mt-0.5 text-gray-500">{note}</p>}
+    </div>
   )
 }
 

@@ -23,9 +23,10 @@ const withPWA = withPWAInit({
         // The day being written, the preferences, the server settings and the session are never kept: a slow
         // server would make the page load an old copy and save against it. The list sits
         // inside the function because the function is copied into the service worker as text.
+        // Nor is anything that says where the diary goes and what the memory holds.
         // An entry's earlier versions are not kept either: a restore changes them.
         urlPattern: ({ url, request }: { url: URL; request: Request }) => {
-          const neverCached = ["/api/entries/by-date", "/api/entries/today", "/api/users/me", "/api/server/settings", "/api/auth/"];
+          const neverCached = ["/api/entries/by-date", "/api/entries/today", "/api/users/me", "/api/server/settings", "/api/ai/egress", "/api/ai/config", "/api/memory/", "/api/auth/"];
           return (
             request.method === "GET" &&
             url.pathname.startsWith("/api/") &&

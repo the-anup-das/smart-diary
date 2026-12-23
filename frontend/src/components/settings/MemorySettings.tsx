@@ -1,0 +1,62 @@
+"use client"
+import * as React from "react"
+import { Button } from "@/components/ui/Button"
+import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
+import { type MemoryStatus, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
+
+/** What the long-term memory holds, and a button to build it again, for example after its model was changed. */
+export function MemorySettings() {
+  const [status, setStatus] = React.useState<MemoryStatus | null>(null)
+  const [loading, setLoading] = React.useState(true)
+  const [starting, setStarting] = React.useState(false)
+  const [error, setError] = React.useState("")
+
+  React.useEffect(() => {
+    void loadMemoryStatus().then((loaded) => {
+      setStatus(loaded)
+      setLoading(false)
+    })
+  }, [])
+
+  const running = status?.rebuild.state === "running"
+  React.useEffect(() => {
+    if (running) return pollRebuild((next) => setStatus((before) => withRebuild(before, next)))
+  }, [running])
+
+  const handleRebuild = async () => {
+    if (!status || !window.confirm(REBUILD_QUESTION)) return
+    setStarting(true)
+    setError("")
+    const answer = await startRebuild()
+    if (answer.started) {
+      setStatus({ ...status, rebuild: { state: "running", done: 0, total: answer.total, error: null } })
+    } else {
+      // It may be running all the same: started in another tab, or the answer was lost.
+      const now = await loadMemoryStatus()
+      if (now) setStatus(now)
+      if (now?.rebuild.state !== "running") setError(answer.error)
+    }
+    setStarting(false)
+  }
+
+  const progress = status && rebuildLine(status.rebuild)
+  return (
+    <Card className="glass-panel">
+      <CardHeader>
+        <CardTitle className="text-xl">Memory</CardTitle>
+        <p className="text-sm text-gray-500 break-words">
+          {status ? memoryLine(status) : loading ? "Loading…" : "The state of your long-term memory could not be loaded."}
+        </p>
+      </CardHeader>
+      {status && (
+        <CardContent className="space-y-3">
+          <Button variant="secondary" onClick={handleRebuild} disabled={running || starting}>Rebuild memory</Button>
+          <div className="space-y-1 text-sm break-words" role="status">
+            {error && <p className="text-danger">{error}</p>}
+            {progress && !starting && <p className={progress.ok ? "text-gray-500" : "text-danger"}>{progress.text}</p>}
+          </div>
+        </CardContent>
+      )}
+    </Card>
+  )
+}
