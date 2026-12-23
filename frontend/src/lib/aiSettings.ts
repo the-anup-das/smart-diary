@@ -38,6 +38,13 @@ export function choiceView(state: AISettings) {
   return { config, chosen, saved, status: choiceStatus(state.prefs, chosen, saved, state.unread) }
 }
 
+/** What stands under the report when it may not be for the choice on screen. */
+export function reportNote(state: AISettings): string | null {
+  const { status } = choiceView(state)
+  if (status === "open") return "This is for your saved choice. Save to apply the new one."
+  return status === "unknown" && !state.saving ? "It is not known whether your new choice was saved, so this may change." : null
+}
+
 /** What stands next to the Save button. "Successfully" only when the server is known to have all that is on screen. */
 export function statusText({ prefs, saving, attempt, unread }: AISettings): { text: string; tone: "good" | "bad" | "plain" } | null {
   if (saving) return null

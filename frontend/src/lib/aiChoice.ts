@@ -46,12 +46,13 @@ export function cloudNote(config: AIConfig | null | undefined): string | null {
   return `Analyses, chat, weekly reviews, reset scripts and decisions use the cloud model configured on the server${config.cloud_model ? ` (${config.cloud_model})` : ""}.`
 }
 
-/** What stands under the fallback switch: what it does, or that its position is not known. */
+/** What stands under the fallback switch: what it does, or that the server has not said whether that is so. */
 export function fallbackNote(config: AIConfig | null | undefined, fallback: boolean | null): string {
-  if (fallback === null) return config === undefined ? "Checking…" : "Could not check whether the cloud is used as a fallback."
-  if (config?.fallback_paused) return "Paused. When the local model fails, the request is not sent to the cloud."
-  if (config?.cloud_available === false) return "No cloud model is configured on this server, so there is nothing to fall back to."
-  return `When the local model fails or returns unusable output, the same request is sent to ${config?.cloud_model || "the cloud model"}.`
+  if (config === undefined) return "Checking…"
+  if (config === null || fallback === null) return "Could not check whether the cloud is used as a fallback."
+  if (config.fallback_paused) return "Paused. When the local model fails, the request is not sent to the cloud."
+  if (config.cloud_available === false) return "No cloud model is configured on this server, so there is nothing to fall back to."
+  return `When this is on: when the local model fails or returns unusable output, the same request is sent to ${config.cloud_model || "the cloud model"}.`
 }
 
 /** Why the cloud is not used although the switch allows it. Older servers do not say. */

@@ -2,9 +2,9 @@ import { type EgressReport, egressView } from "@/lib/egress"
 
 /**
  * Where this person's text goes, as the server reports it for the saved settings: undefined while it is asked,
- * null when it did not answer. `pending` while the page shows a choice that is not saved.
+ * null when it did not answer. `note` says when that may not be for the choice on screen.
  */
-export function EgressPanel({ report, pending }: { report: EgressReport | null | undefined; pending: boolean }) {
+export function EgressPanel({ report, note }: { report: EgressReport | null | undefined; note: string | null }) {
   const { text, leaving } = egressView(report)
 
   return (
@@ -22,7 +22,7 @@ export function EgressPanel({ report, pending }: { report: EgressReport | null |
           </ul>
         )}
         <p>{text}</p>
-        {pending && <p className="text-xs text-gray-500">This is for your saved choice. Save to apply the new one.</p>}
+        {note && <p className="text-xs text-gray-500">{note}</p>}
       </div>
     </section>
   )

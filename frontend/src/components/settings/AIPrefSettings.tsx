@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
 import { type AIConfig, cloudNote, fallbackNote, pausedNote, serverLine } from "@/lib/aiChoice"
-import { askWhileVisible, choiceView, createAISettings, currentEgress, statusText } from "@/lib/aiSettings"
+import { askWhileVisible, choiceView, createAISettings, currentEgress, reportNote, statusText } from "@/lib/aiSettings"
 import { openChange, shown } from "@/lib/savedPreferences"
 import { runModelTest, type TestResult } from "@/lib/serverSettings"
 import { EgressPanel } from "./EgressPanel"
@@ -40,7 +40,7 @@ export function AIPrefSettings() {
       <CardContent className="space-y-6">
 
         <ModelPanel choice={choice} unread={state.unread} updatePref={updatePref} lastConfig={state.config.last} userId={state.userId} onRetry={settings.retry} />
-        <EgressPanel report={currentEgress(state)} pending={choice.status === "open"} />
+        <EgressPanel report={currentEgress(state)} note={reportNote(state)} />
 
         {prefs && <>
         <div className="space-y-1">

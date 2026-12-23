@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { askWhileVisible, choiceView, createAISettings, currentConfig, currentEgress, statusText } from "./aiSettings"
+import { askWhileVisible, choiceView, createAISettings, currentConfig, currentEgress, reportNote, statusText } from "./aiSettings"
 import { shown } from "./savedPreferences"
 
 type Prefs = Record<string, unknown>
@@ -233,6 +233,41 @@ describe("the AI settings", () => {
     s.reads = true
     await card.ask()
     expect(status(card)).toBe("saved")
+  })
+})
+
+describe("reportNote", () => {
+  const PENDING = "This is for your saved choice. Save to apply the new one."
+  const DOUBT = "It is not known whether your new choice was saved, so this may change."
+
+  it("says whether the report is for the choice on screen", async () => {
+    const { s, card } = await opened()
+    const note = () => reportNote(card.getState())
+    expect(note()).toBeNull()
+    card.edit("ai_mode", "cloud")
+    expect(note()).toBe(PENDING)
+    s.patch = "lost"
+    const notes: unknown[] = []
+    const stop = card.subscribe(() => void notes.push(card.getState().saving && note()))
+    await card.save()
+    stop()
+    // Nothing is in doubt while the save is still on its way.
+    expect(notes.filter(Boolean)).toEqual([])
+    expect(note()).toBe(DOUBT)
+    expect(currentEgress(card.getState())?.all_local).toBe(true)
+    await card.ask()
+    expect(note()).toBe(PENDING)
+    s.patch = "answered"
+    await card.save()
+    expect(note()).toBeNull()
+  })
+
+  it("is silent about a lost save of something else", async () => {
+    const { s, card } = await opened({ ai_mode: "local", local_llm_fallback: false })
+    s.patch = "lost"
+    card.edit("pause_ai", true)
+    await card.save()
+    expect([text(card), reportNote(card.getState())]).toEqual([UNKNOWN, null])
   })
 })
 

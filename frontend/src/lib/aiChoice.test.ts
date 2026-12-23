@@ -84,11 +84,16 @@ describe("cloudNote", () => {
 
 describe("the notes of the fallback switch", () => {
   it("say what it does, or that its position is not known", () => {
-    expect(fallbackNote(config(), true)).toBe("When the local model fails or returns unusable output, the same request is sent to gpt-4o-mini.")
+    for (const fallback of [true, false]) {
+      expect(fallbackNote(config(), fallback)).toBe("When this is on: when the local model fails or returns unusable output, the same request is sent to gpt-4o-mini.")
+    }
+    expect(fallbackNote(config({ cloud_model: undefined }), true)).toMatch(/is sent to the cloud model\.$/)
     expect(fallbackNote(config({ cloud_available: false }), true)).toBe("No cloud model is configured on this server, so there is nothing to fall back to.")
-    expect(fallbackNote(null, false)).toBe("When the local model fails or returns unusable output, the same request is sent to the cloud model.")
-    expect(fallbackNote(null, null)).toBe("Could not check whether the cloud is used as a fallback.")
-    expect(fallbackNote(undefined, null)).toBe("Checking…")
+    for (const fallback of [true, false, null]) {
+      expect(fallbackNote(undefined, fallback)).toBe("Checking…")
+      expect(fallbackNote(null, fallback)).toBe("Could not check whether the cloud is used as a fallback.")
+    }
+    expect(fallbackNote(config({ server_defaults: undefined }), null)).toBe("Could not check whether the cloud is used as a fallback.")
   })
 
   it("say when the owner has to choose a server first", () => {
@@ -97,6 +102,14 @@ describe("the notes of the fallback switch", () => {
     expect(pausedNote(paused, true)).toBe("The cloud is not used as a fallback until the owner has chosen an address and a model under Server.")
     for (const off of [false, null]) expect(pausedNote(paused, off)).toBeNull()
     for (const other of [config({ fallback_paused: false }), config(), null, undefined]) expect(pausedNote(other, true)).toBeNull()
+  })
+
+  it("never say that a request goes to the cloud while the server has not said so", () => {
+    for (const unknown of [undefined, null]) {
+      for (const fallback of [true, false, null]) {
+        expect([fallbackNote(unknown, fallback), pausedNote(unknown, fallback), cloudNote(unknown)].join(" ")).not.toMatch(/is sent to|use the cloud model/)
+      }
+    }
   })
 
   it("never say that a request goes to the cloud while the fallback is paused", () => {
