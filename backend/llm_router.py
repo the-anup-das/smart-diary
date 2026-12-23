@@ -189,12 +189,20 @@ def resolve_route(preferences: dict | None = None) -> RouteConfig:
     )
 
 
+def refusal(route: RouteConfig) -> str | None:
+    """Why nothing is sent on this route, or None. The list of hosts in Settings goes by this too."""
+    if route.base_url and not valid_http_url(route.base_url):
+        return f"The {route.provider} address is not a valid http(s) URL. It can be corrected under Settings, Server."
+    return None
+
+
 def _client_for(route: RouteConfig) -> OpenAI:
+    refused = refusal(route)
+    if refused:
+        raise LLMUnavailable(refused)
     key = (route.base_url, route.api_key, route.timeout_s)
     client = _clients.get(key)
     if client is None:
-        if route.base_url and not valid_http_url(route.base_url):
-            raise LLMUnavailable(f"The {route.provider} address is not a valid http(s) URL. It can be corrected under Settings, Server.")
         # Without an address the SDK would take the one in the environment, which may not be the one in force.
         client = OpenAI(api_key=route.api_key, base_url=route.base_url or OPENAI_BASE_URL, timeout=route.timeout_s, max_retries=1)
         _clients[key] = client

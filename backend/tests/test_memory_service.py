@@ -286,3 +286,16 @@ def test_what_stands_in_the_way_of_a_rebuild(mem0, monkeypatch, capfd, failure, 
     assert memory_service.storing_problem("user-1", "Dinner with my sister") == problem
     out, err = capfd.readouterr()
     assert "sk-secret" not in out + err
+
+
+@pytest.mark.parametrize("variable", ["LOCAL_LLM_BASE_URL", "EMBEDDING_BASE_URL"])
+def test_nothing_is_sent_to_an_address_the_app_cannot_use(mem0, monkeypatch, capfd, variable):
+    """The HTTP library is less strict, so mem0 would send to some of them."""
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://box:8080/v1")
+    monkeypatch.setenv(variable, "http://box:8080/v 1")
+    local = {"ai_mode": "local"}
+    assert memory_service.ingest_diary_entry("user-1", "Dinner with my sister", "2026-12-20", local) is False
+    problem = "the address of the model cannot be used." if variable == "LOCAL_LLM_BASE_URL" else "the address of the embedding model cannot be used."
+    assert memory_service.storing_problem("user-1", "Dinner with my sister", local) == problem
+    assert memory_service.search_memories("user-1", "sister", preferences=local) == ""
+    assert mem0.embedder.seen == []

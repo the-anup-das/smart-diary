@@ -61,6 +61,7 @@ def flow(report, id_):
     ("box.lan:1", True), ("box.internal", True), ("box.home.arpa", True), ("NAS.Local.", True), ("169.254.1.1", True),
     ("[::1]:8080", True), ("::1", True), ("[fe80::1]", True), ("fd00::1", True), ("[2606:4700::1111]:443", False),
     ("[::ffff:8.8.8.8]", False), ("[::ffff:10.0.0.5]", True),  # an IPv4 address written as IPv6
+    ("100.64.0.1", True), ("100.101.102.103:8080", True), ("100.127.255.255", True), ("100.63.255.255", False), ("100.128.0.1", False),  # Tailscale
     ("notlocal.com", False), ("mylan.com", False), ("8.8.8.8:80", False),
     ("134744072", False), ("0x08080808", False),               # other spellings of 8.8.8.8
     ("api。openai。com", False), ("", False),                    # the HTTP library reads these dots as ordinary ones

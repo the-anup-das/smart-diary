@@ -1,0 +1,160 @@
+"""The list of hosts is the truth: whatever the settings are, it names the hosts that requests go to, and no others.
+
+Every combination of a person's preferences, the environment file and the saved settings is tried. Where requests go is not
+worked out here: the real router and mem0's real clients send them, into a transport that notes the host and refuses.
+"""
+from itertools import product
+
+import httpx
+import langsmith.utils
+import openai
+import pytest
+from mem0.configs.embeddings.base import BaseEmbedderConfig
+from mem0.embeddings import openai as mem0_embedder
+from mem0.llms import openai as mem0_llm
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import egress
+import llm_router
+import memory_service
+import models
+import server_settings
+from egress import egress_report
+
+BUILT_IN, NAS, SAVED, OWN = "http://llm-server:8080/v1", "http://nas:8080/v1", "http://saved:8080/v1", "http://desk:1234/v1"
+RENTED, ROUTER, GATEWAY = "https://gpu.example.com/v1", "https://openrouter.ai/api/v1", "http://gateway:4000/v1"
+EMBEDDER, STT = "http://embed-server:8081/v1", "http://stt-server:8000/v1"
+TYPING_ERROR, NO_ADDRESS = "http://box:808O/v1", "not a url"
+SPACE = "http://spaced:8080/v 1"  # the HTTP library would send to it
+
+LEAVES = {
+    "api.openai.com": True, "openrouter.ai": True, "gpu.example.com": True, "gateway:4000": False, "llm-server:8080": False, "nas:8080": False,
+    "saved:8080": False, "embed-server:8081": False,
+}
+QUESTION = [{"role": "user", "content": "x"}]
+
+PEOPLE = [
+    {"ai_mode": mode, "local_llm_base_url": address, "local_llm_model": model, "local_llm_fallback": fallback}
+    for mode, (address, model), fallback in product(
+        (None, "cloud", "local"), ((None, None), (OWN, None), (NO_ADDRESS, None), (None, "own-model")), (None, True, False))
+]
+CLOUDS = [(None, None), (None, "sk-1"), (ROUTER, "sk-1"), (GATEWAY, None), (TYPING_ERROR, "sk-1")]  # address, key
+LOCAL_MODELS = [(None, None), ("env-model", None), (None, "saved-model")]  # in the environment, saved
+
+
+@pytest.fixture()
+def save():
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    models.Base.metadata.create_all(bind=engine)
+    with sessionmaker(bind=engine, autoflush=False, autocommit=False)() as session:
+        def _save(settings):
+            unset = [key for key in server_settings.PUBLIC_KEYS if key not in settings]
+            server_settings.update(session, set_=settings, unset=unset, secrets={}, user_id="1")
+        yield _save
+    engine.dispose()
+
+
+@pytest.fixture()
+def environment(monkeypatch):
+    for name in ("LOCAL_LLM_API_KEY", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT", "OPENAI_TIMEOUT", "OPENROUTER_API_KEY", "EMBEDDING_API_KEY",
+                 "EMBEDDING_MODEL", "EMBEDDING_DIMS", "QDRANT_HOST", "SMTP_HOST"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(egress.telemetry, "MEM0_TELEMETRY", False)
+    monkeypatch.setattr(langsmith.utils, "tracing_is_enabled", lambda: False)
+    monkeypatch.setattr(egress.database, "engine", create_engine("postgresql://u:p@db/diary"))
+
+    def set_(**variables):
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value or "")
+    return set_
+
+
+@pytest.fixture()
+def sent(monkeypatch):
+    """The hosts that get a request, in order, when each of them refuses: for a reflection, for facts and for an embedding."""
+    contacted, known = [], {}
+
+    def refuse(request):
+        contacted.append(request.url.netloc.decode())
+        return httpx.Response(400, json={"error": {"message": "no"}})
+
+    transport = httpx.Client(transport=httpx.MockTransport(refuse))
+    real = openai.OpenAI
+    for module in (llm_router, mem0_llm, mem0_embedder):
+        monkeypatch.setattr(module, "OpenAI", lambda **options: real(**options, http_client=transport))
+    llm_router.reset_caches()
+
+    class Memory:
+        """mem0 without its store. Storing an entry only asks for the facts here, because searching shows where embeddings go."""
+
+        def __init__(self, config):
+            self.llm = mem0_llm.OpenAILLM(config["llm"]["config"])
+            self.embedder = mem0_embedder.OpenAIEmbedding(BaseEmbedderConfig(**config["embedder"]["config"]))
+
+        def add(self, messages, **options):
+            self.llm.generate_response(messages)
+
+        def search(self, query, **options):
+            self.embedder.embed(query)
+
+    monkeypatch.setattr(memory_service.Memory, "from_config", Memory)
+
+    def hosts(send):
+        contacted.clear()
+        try:
+            send()
+        except llm_router.LLMUnavailable:
+            pass
+        return tuple(contacted)
+
+    def _sent(person):
+        route = llm_router.resolve_route(person)
+        decides = route, llm_router.cloud_route(), server_settings.current().embedder_endpoint()
+        if decides not in known:
+            known[decides] = (hosts(lambda: llm_router.LLMRouter(route).text(QUESTION)),
+                              hosts(lambda: memory_service.ingest_diary_entry("1", "x", "2026-12-20", person)),
+                              hosts(lambda: memory_service.search_memories("1", "x", preferences=person)))
+        return known[decides]
+
+    yield _sent
+    llm_router.reset_caches()
+    memory_service.reset_clients()
+
+
+def check(person, sent, case):
+    reflection, facts, embedding = sent(person)
+    report = egress_report(person, STT)
+    case = (person, case, sent(person), report)
+
+    expected = {id_: (hosts[0], LEAVES[hosts[0]]) for id_, hosts in (
+        ("reflection", reflection[:1]), ("fallback", reflection[1:]), ("memory_facts", facts), ("memory_embeddings", embedding)) if hosts}
+    if llm_router.wants_local(person) and not llm_router.valid_http_url(server_settings.current().local_base_url):
+        if reflection:  # the first one was the fallback
+            expected["fallback"] = expected.pop("reflection")
+        expected["reflection"] = ("no usable address", False)
+    expected["voice"] = ("stt-server:8000", False)
+
+    assert {flow["id"]: (flow["host"], flow["leaves"]) for flow in report["flows"]} == expected, case
+    assert len(report["flows"]) == len(expected), case
+    assert report["all_local"] is not any(leaves for _, leaves in expected.values()), case
+
+
+def test_the_report_names_the_hosts_that_requests_go_to(save, environment, sent, capsys):
+    kinds, seen = set(), set()
+    for env_address, saved_address, (env_model, saved_model), cloud, embedder, local_by_default in product(
+        (None, BUILT_IN, NAS, RENTED, TYPING_ERROR, SPACE), (None, SAVED), LOCAL_MODELS, CLOUDS, (None, EMBEDDER, NO_ADDRESS, SPACE), (False, True),
+    ):
+        environment(LOCAL_LLM_BASE_URL=env_address, LOCAL_LLM_MODEL=env_model, OPENAI_BASE_URL=cloud[0], OPENAI_API_KEY=cloud[1],
+                    EMBEDDING_BASE_URL=embedder, USE_LOCAL_LLM="true" if local_by_default else None)
+        save({key: value for key, value in (("local_base_url", saved_address), ("local_model", saved_model)) if value})
+        in_force = server_settings.current(), server_settings.has_chosen_local_address(), server_settings.has_chosen_local_model()
+        if in_force in seen:  # nothing else about the server decides where requests go
+            continue
+        seen.add(in_force)
+        for person in PEOPLE:
+            check(person, sent, (in_force, cloud))
+            kinds.add(tuple(map(len, sent(person))))
+    # What the combinations covered: one host for everything, a fallback, and nothing sent at all.
+    assert {(1, 1, 1), (2, 1, 1), (0, 0, 0)} <= kinds

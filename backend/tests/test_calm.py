@@ -54,7 +54,7 @@ def client(db_session, monkeypatch):
     app.include_router(calm.router)
     app.dependency_overrides[get_db] = lambda: db_session
     app.dependency_overrides[verify_session] = lambda: TEST_USER
-    monkeypatch.setattr(calm, "_safe_memories", lambda user_id, text: "")
+    monkeypatch.setattr(calm, "_safe_memories", lambda user_id, text, preferences: "")
     return TestClient(app)
 
 
@@ -367,7 +367,7 @@ def test_export_and_import_round_trip_calm_sessions(db_session, monkeypatch):
     app.include_router(calm.router)
     app.dependency_overrides[get_db] = lambda: db_session
     app.dependency_overrides[verify_session] = lambda: TEST_USER
-    monkeypatch.setattr(calm, "_safe_memories", lambda user_id, text: "")
+    monkeypatch.setattr(calm, "_safe_memories", lambda user_id, text, preferences: "")
     api = TestClient(app)
 
     _add_analyzed_entry(db_session)
@@ -396,3 +396,12 @@ def test_export_and_import_round_trip_calm_sessions(db_session, monkeypatch):
     other_entry = db_session.query(models.JournalEntry).filter(models.JournalEntry.user_id == OTHER_USER).one()
     other_session = db_session.query(models.CalmSession).filter(models.CalmSession.user_id == OTHER_USER).one()
     assert other_session.entry_id == other_entry.id and other_entry.id != exported["entry_id"]
+
+
+def test_the_memory_is_searched_with_the_persons_own_choice_of_model(monkeypatch):
+    """Whether anything is sent depends on it, and the list of hosts in Settings goes by it."""
+    import memory_service
+    asked = []
+    monkeypatch.setattr(memory_service, "search_memories", lambda **options: asked.append(options) or "facts")
+    assert calm._safe_memories(TEST_USER, "x" * 500, {"ai_mode": "local"}) == "facts"
+    assert asked == [{"user_id": TEST_USER, "query": "x" * 400, "limit": 5, "preferences": {"ai_mode": "local"}}]

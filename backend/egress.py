@@ -1,7 +1,7 @@
 """Which hosts receive what: the list behind "What leaves your network" in Settings.
 
-People decide from this list what they write. It therefore goes by where a request is sent, not by whether it would
-succeed: without a key the text is still sent, and the provider refuses it.
+People decide from this list what they write. It therefore goes by where a request is sent, not by whether it succeeds,
+and asks the code that sends it whether anything is sent at all.
 """
 import ipaddress
 import os
@@ -10,11 +10,13 @@ import re
 import langsmith.utils
 
 import database
-import memory_service  # noqa: F401  (before mem0: it turns the usage statistics off unless they were chosen)
+import memory_service  # before mem0: it turns the usage statistics off unless they were chosen
 import server_settings
-from llm_router import cloud_route, resolve_route, shown_host
+from llm_router import cloud_route, refusal, resolve_route, shown_host
 from mem0.memory import telemetry
 
+_REFLECTION = "Reflections, chat, reviews and decisions"
+_TAILSCALE = ipaddress.ip_network("100.64.0.0/10")  # many people reach their own machines through it
 _PRIVATE_NAME = re.compile(
     r"(?!0x|\d+$)[\w-]+"  # one label, such as a container's name; a number would be an IP address in another spelling
     r"|.+\.(local|lan|internal|home\.arpa)")
@@ -32,19 +34,24 @@ def is_private_host(host: str) -> bool:
         address = ipaddress.ip_address(host)
     except ValueError:
         return bool(_PRIVATE_NAME.fullmatch(host.rstrip(".")))
-    return address.is_loopback or address.is_private or address.is_link_local
+    return address.is_loopback or address.is_private or address.is_link_local or address in _TAILSCALE
 
 
 def egress_report(preferences: dict, stt_base_url: str | None) -> dict:
     """Every host that this person's text, voice or account data is sent to, and whether it is on another network."""
-    route = resolve_route(preferences)
+    route, cloud = resolve_route(preferences), cloud_route()
     embedder_address, _ = server_settings.current().embedder_endpoint()
 
-    flows = [_flow("reflection", "Reflections, chat, reviews and decisions", route.host)]
-    if route.fallback_to_cloud:
-        flows.append(_flow("fallback", "Reflections, chat, reviews and decisions", cloud_route().host, "Only when your own model fails."))
-    flows.append(_flow("memory_facts", "Building long-term memory", route.host))
-    flows.append(_flow("memory_embeddings", "Indexing long-term memory", shown_host(embedder_address)))
+    flows = []
+    if not refusal(route):
+        flows.append(_flow("reflection", _REFLECTION, route.host))
+    elif route.provider == "local":  # the page takes a missing line to mean that there is no cloud model
+        flows.append({"id": "reflection", "label": _REFLECTION, "host": "no usable address", "leaves": False, "note": None})
+    if route.fallback_to_cloud and not refusal(cloud):
+        flows.append(_flow("fallback", _REFLECTION, cloud.host, "Only when your own model fails."))
+    if not memory_service.not_sent(preferences):
+        flows.append(_flow("memory_facts", "Building long-term memory", route.host))
+        flows.append(_flow("memory_embeddings", "Indexing long-term memory", shown_host(embedder_address)))
     if stt_base_url:
         flows.append(_flow("voice", "Voice recordings", shown_host(stt_base_url)))
     flows += _other_flows()

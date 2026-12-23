@@ -185,7 +185,7 @@ def test_chat_shows_and_prompts_with_the_entry_day(client, db_session, monkeypat
 @pytest.mark.parametrize("body, day", [({"date": LOCAL_DAY}, LOCAL_DAY), ({}, UTC_DAY)])
 def test_calm_session_attaches_to_the_entry_of_the_sent_day(client, db_session, monkeypatch, body, day):
     written = {d: _entry(db_session, d).id for d in (UTC_DAY, LOCAL_DAY)}
-    monkeypatch.setattr(calm, "_safe_memories", lambda user_id, text: "")
+    monkeypatch.setattr(calm, "_safe_memories", lambda user_id, text, preferences: "")
     monkeypatch.setattr(calm, "build_reset_plan", lambda *args: (dict(calm.GENERIC_PLAN), {}))
     session = client.post("/api/calm/sessions", json=body).json()["session"]
     assert session["entryId"] == written[day]

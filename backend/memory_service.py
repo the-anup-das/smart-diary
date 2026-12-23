@@ -20,7 +20,8 @@ import threading
 from contextlib import contextmanager
 
 import server_settings
-from llm_router import NO_KEY, OPENAI_BASE_URL, resolve_route, without_keys
+from addresses import usable_address
+from llm_router import NO_KEY, OPENAI_BASE_URL, refusal, resolve_route, without_keys
 
 # mem0 reads this when it is imported, and sends usage statistics to its makers unless it is off.
 os.environ.setdefault("MEM0_TELEMETRY", "false")
@@ -109,6 +110,20 @@ def reset_clients() -> None:
     _memory_clients.clear()
 
 
+def not_sent(preferences: dict | None = None) -> str | None:
+    """Why no text is sent for the memory now, for the person to read, or None. mem0 does not check this itself.
+
+    Storing an entry sends it to the embedder and to the model, which looks for facts. Searching sends to the embedder
+    only, but mem0 needs a usable address for both before it does anything.
+    """
+    address, _ = server_settings.current().embedder_endpoint()
+    if address and not usable_address(address):
+        return "the address of the embedding model cannot be used."
+    if refusal(resolve_route(preferences)):
+        return "the address of the model cannot be used."
+    return None
+
+
 class _LossFilter(logging.Filter):
     """mem0 logs most failures and goes on, so its answer does not tell that something was lost. This notes those
     messages for the thread that asks, which logs them itself, without our keys. All others pass unchanged."""
@@ -145,6 +160,10 @@ def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferenc
     Called after every successful diary analysis.
     Returns whether all of it was stored. An entry without any lasting facts counts as stored.
     """
+    problem = not_sent(preferences)
+    if problem:
+        print(f"[MemoryService] Entry not ingested: {problem}", flush=True)
+        return False
     memory = get_memory(preferences)
     if not memory:
         return False
@@ -170,6 +189,9 @@ def storing_problem(user_id: str, entry_text: str, preferences: dict | None = No
     It tries what mem0 needs for an entry: the embedder, a search with its vector (which the store refuses if the
     size is wrong) and a short answer from the model as a JSON object.
     """
+    problem = not_sent(preferences)
+    if problem:
+        return problem
     memory = get_memory(preferences)
     if not memory:
         return "the memory store cannot be reached."
@@ -192,6 +214,10 @@ def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict 
     Searches the memory store for facts relevant to a decision topic.
     Returns a formatted string ready to inject into the agent prompt.
     """
+    problem = not_sent(preferences)
+    if problem:
+        print(f"[MemoryService] Memories not searched: {problem}", flush=True)
+        return ""
     memory = get_memory(preferences)
     if not memory:
         return ""
