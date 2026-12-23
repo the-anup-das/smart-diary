@@ -262,17 +262,17 @@ def _add_usage(a: dict, b: dict) -> dict:
     return {k: a.get(k, 0) + b.get(k, 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens")}
 
 
-def _strip_schema(node) -> None:
-    if isinstance(node, dict):
-        for key in ("description", "title", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "examples"):
-            node.pop(key, None)
-        if node.get("type") == "object" and "properties" in node:
-            node.setdefault("additionalProperties", False)
-        for value in node.values():
-            _strip_schema(value)
-    elif isinstance(node, list):
-        for item in node:
-            _strip_schema(item)
+def _strip_schema(schema: dict) -> None:
+    """Goes from one schema to those inside it, and not through their names: a field can be called `description` itself."""
+    for key in ("description", "title", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "examples"):
+        schema.pop(key, None)
+    if schema.get("type") == "object" and "properties" in schema:
+        schema.setdefault("additionalProperties", False)
+    inside = [part for key in ("properties", "$defs") for part in schema.get(key, {}).values()]
+    inside += [part for key in ("anyOf", "oneOf", "allOf", "prefixItems") for part in schema.get(key, [])]
+    inside += [schema[key] for key in ("items", "additionalProperties") if isinstance(schema.get(key), dict)]
+    for part in inside:
+        _strip_schema(part)
 
 
 def lean_json_schema(schema: type[BaseModel]) -> dict:
