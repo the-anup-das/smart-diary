@@ -2,13 +2,25 @@ import { fetchFresh } from "./fetcher"
 import { detailOf } from "./serverSettings"
 
 export type Rebuild = { state: "idle" | "running" | "done" | "failed"; done: number; total: number; error: string | null; failed_entries?: number }
-export type MemoryStatus = { embedding_model: string; embedding_host: string; memories: number; analysed_entries: number; rebuild: Rebuild }
+/** While the memory cannot be reached, `available` is false and `memories` is 0 whatever it holds. Older servers do not say. */
+export type MemoryStatus = {
+  embedding_model: string
+  embedding_host: string
+  memories: number
+  analysed_entries: number
+  available?: boolean
+  rebuild: Rebuild
+}
 
 export const REBUILD_QUESTION =
   "Rebuild your long-term memory? This reads every analysed entry again with the current model and can take a while."
 
 export const memoryLine = (status: MemoryStatus) =>
-  `Long-term memory: ${status.memories} facts from ${status.analysed_entries} analysed entries, indexed with ${status.embedding_model}.`
+  status.available === false
+    ? "Your long-term memory cannot be reached right now."
+    : `Long-term memory: ${status.memories} facts from ${status.analysed_entries} analysed entries, indexed with ${status.embedding_model}.`
+
+export const canRebuild = (status: MemoryStatus) => status.available !== false && status.rebuild.state !== "running"
 
 /** How the rebuild is going or went, or null when there was none. */
 export function rebuildLine({ state, done, total, error, failed_entries }: Rebuild): { ok: boolean; text: string } | null {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { type MemoryStatus, type Rebuild, loadMemoryStatus, memoryLine, pollRebuild, rebuildLine, startRebuild, withRebuild } from "./memoryRebuild"
+import { type MemoryStatus, type Rebuild, canRebuild, loadMemoryStatus, memoryLine, pollRebuild, rebuildLine, startRebuild, withRebuild } from "./memoryRebuild"
 
 const rebuild = (over: Partial<Rebuild> = {}): Rebuild => ({ state: "idle", done: 0, total: 0, error: null, failed_entries: 0, ...over })
 const status = (over: Partial<Rebuild> = {}): MemoryStatus => ({
@@ -24,6 +24,21 @@ const down = (async () => {
 describe("the memory card's text", () => {
   it("says what the memory holds", () =>
     expect(memoryLine(status())).toBe("Long-term memory: 42 facts from 12 analysed entries, indexed with text-embedding-3-small."))
+
+  it("gives no counts while the memory cannot be reached, and offers no rebuild", () => {
+    const away = { ...status(), memories: 0, available: false }
+    expect(memoryLine(away)).toBe("Your long-term memory cannot be reached right now.")
+    expect(canRebuild(away)).toBe(false)
+  })
+
+  it("offers a rebuild when none is running, also on a server that does not say whether the memory can be reached", () => {
+    for (const reachable of [status(), { ...status(), available: true }]) {
+      expect(memoryLine(reachable)).toMatch(/^Long-term memory: 42 facts/)
+      expect(canRebuild(reachable)).toBe(true)
+    }
+    expect(canRebuild(status({ state: "running" }))).toBe(false)
+    expect(canRebuild(status({ state: "failed" }))).toBe(true)
+  })
 
   it("says how a rebuild goes", () => {
     expect(rebuildLine(rebuild())).toBeNull()

@@ -2,7 +2,7 @@
 import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
-import { type MemoryStatus, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, REBUILD_SILENT, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
+import { type MemoryStatus, canRebuild, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, REBUILD_SILENT, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
 
 /** What the long-term memory holds, and a button to build it again, for example after its model was changed. */
 export function MemorySettings() {
@@ -58,7 +58,7 @@ export function MemorySettings() {
       </CardHeader>
       {status && (
         <CardContent className="space-y-3">
-          <Button variant="secondary" onClick={handleRebuild} disabled={running || starting}>Rebuild memory</Button>
+          <Button variant="secondary" onClick={handleRebuild} disabled={!canRebuild(status) || starting}>Rebuild memory</Button>
           <div className="space-y-1 text-sm break-words" role="status">
             {error && <p className="text-danger">{error}</p>}
             {progress && !starting && <p className={progress.ok ? "text-gray-500" : "text-danger"}>{progress.text}</p>}
