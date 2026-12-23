@@ -67,7 +67,8 @@ def cost(client):
 
 
 def test_no_prices_means_no_estimate(client, cloud_rows):
-    assert cost(client) == (False, None, NOT_KNOWN)
+    """The amount is a number all the same: pages from before `cost_known` was there format it, and stop working on null."""
+    assert cost(client) == (False, 0.0, NOT_KNOWN)
     assert usage(client)["cloud_tokens"] == 1_500_000
 
 
@@ -85,7 +86,7 @@ def test_prices_in_the_environment_file_are_used(client, cloud_rows, monkeypatch
 def test_blank_prices_as_the_compose_files_pass_them_are_no_prices(client, cloud_rows, db_session, monkeypatch):
     monkeypatch.setenv("CLOUD_PRICE_IN_PER_M", "")
     monkeypatch.setenv("CLOUD_PRICE_OUT_PER_M", "")
-    assert cost(client) == (False, None, NOT_KNOWN)
+    assert cost(client) == (False, 0.0, NOT_KNOWN)
     save_prices(db_session, price_in_per_m=2.0, price_out_per_m=8.0)
     assert cost(client) == (True, 6.0, FROM_PRICES)
 
@@ -100,7 +101,7 @@ def test_the_note_names_settings_once_a_price_is_saved_there(client, cloud_rows,
 @pytest.mark.parametrize("price", ["price_in_per_m", "price_out_per_m"])
 def test_one_price_alone_is_not_enough(client, cloud_rows, db_session, price):
     save_prices(db_session, **{price: 2.0})
-    assert cost(client) == (False, None, NOT_KNOWN)
+    assert cost(client) == (False, 0.0, NOT_KNOWN)
 
 
 def test_a_price_of_zero_is_a_price(client, cloud_rows, db_session):

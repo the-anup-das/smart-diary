@@ -569,7 +569,7 @@ def get_user_usage(user_id: str = Depends(verify_session), db: Session = Depends
     cost_known = price_in is not None and price_out is not None
     sources = server_settings.public_view()["sources"]
     from_environment = sources["price_in_per_m"] == sources["price_out_per_m"] == "environment"
-    cost = round((cloud_prompt * price_in + cloud_completion * price_out) / 1_000_000, 4) if cost_known else None
+    cost = round((cloud_prompt * price_in + cloud_completion * price_out) / 1_000_000, 4) if cost_known else 0.0  # a number, for pages that do not know cost_known
 
     return {
         "success": True,
