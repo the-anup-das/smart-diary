@@ -31,7 +31,7 @@ import run_migrations
 import server_settings
 from database import get_db
 from ownership import lock_owner_choice
-from routers import auth, entries, users
+from routers import analyze, auth, entries, users
 from startup import run_startup
 
 SERVER_URL = os.getenv("TEST_POSTGRES_URL")
@@ -414,17 +414,21 @@ def engine(new_database):
     return engine
 
 
-def client(engine, before_commit=None, after_flush=None, user_id="user-1"):
-    """The API for one person who is signed in, with a database session per request as in the app."""
+def client(engine, before_commit=None, after_flush=None, user_id="user-1", loaded=False):
+    """The API for one person who is signed in, with a database session per request as in the app.
+    With `loaded`, that session already holds the account when the route starts."""
     def session():
         with Session(engine, autoflush=False) as db:
             if before_commit:
                 event.listen(db, "before_commit", before_commit)
             if after_flush:
                 event.listen(db, "after_flush", after_flush)
+            if loaded:
+                db.info["account"] = db.get(models.User, user_id)  # held here, or the session would forget it
             yield db
 
     app = FastAPI()
+    app.include_router(analyze.router)
     app.include_router(auth.router)
     app.include_router(entries.router)
     app.include_router(users.router)
@@ -531,6 +535,30 @@ def test_two_preference_patches_both_survive(engine):
         engine, "select 1 from users for update", lambda: patch("theme", "dark"), lambda: patch("goal", 300))
     assert [a.status_code for a in answers] == [200, 200]
     assert rows(engine, "select preferences from users") == [({"theme": "dark", "goal": 300},)]
+
+
+@pytest.mark.parametrize("change", [
+    lambda api: api.patch("/api/users/me/preferences", json={"set": {"theme": "dark"}}),
+    lambda api: api.put("/api/users/me", json={"preferences": {"theme": "dark"}}),
+    lambda api: api.post("/api/users/checkin", json={"mood": 7, "date": DAY}),
+    lambda api: api.patch(f"/api/energy/actions/one?date={DAY}"),
+], ids=["one setting", "the whole profile", "mood check-in", "energy action"])
+def test_a_change_made_while_a_request_waits_survives_it(engine, change):
+    """The request read the account before it waited for the lock, and must not write that copy back."""
+    actions = {f"energy_micro_actions_{DAY}": {"actions": [{"id": "one", "completed": False}]}}
+    store = text("update users set preferences = cast(:preferences as json)")
+    with engine.begin() as c:
+        c.execute(store, {"preferences": json.dumps(actions)})
+    with ThreadPoolExecutor(1) as pool, engine.connect() as other:
+        other.execute(text("select 1 from users for update"))
+        answer = pool.submit(change, client(engine, loaded=True))
+        wait_until_blocked(engine, 1)
+        other.execute(store, {"preferences": json.dumps(actions | {"mind_guide": "written meanwhile"})})
+        other.commit()
+        assert answer.result().status_code == 200, answer.result().text
+    [(preferences,)] = rows(engine, "select preferences from users")
+    assert preferences["mind_guide"] == "written meanwhile"
+    assert preferences != actions | {"mind_guide": "written meanwhile"}  # and the request's own change is there
 
 
 def test_two_people_registering_at_once_make_one_owner(new_database, monkeypatch):
