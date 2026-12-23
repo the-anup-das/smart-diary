@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { ListedModels, ModelTestResult } from "./ModelTestResult"
 
 
 export function AIPrefSettings() {
@@ -246,21 +247,9 @@ function ModelPanel({ prefs, updatePref, config }: { prefs: any; updatePref: (k:
         <Button variant="secondary" onClick={runTest} disabled={testing || !config}>
           {testing ? "Testing…" : "Test connection"}
         </Button>
-        {result && (
-          <p className={`text-xs font-medium fade-in ${result.ok ? "text-success" : "text-danger"}`} role="status">
-            {result.ok
-              ? `✓ ${result.served_model || result.model} answered in ${result.latency_ms}ms` +
-                (result.json_schema === true ? " · JSON schema supported" : result.json_schema === false ? " · JSON schema not supported, JSON mode with repair will be used" : "") +
-                (result.model_found === false ? " · the model name is not in the server's list" : "")
-              : `✗ ${result.error || "no answer"}`}
-          </p>
-        )}
+        {result && <ModelTestResult result={result} />}
       </div>
-      {result?.ok && result.models_listed?.length > 0 && (
-        <p className="text-[11px] text-gray-400 font-mono truncate" title={result.models_listed.join(", ")}>
-          server lists: {result.models_listed.slice(0, 6).join(", ")}{result.models_listed.length > 6 ? ", …" : ""}
-        </p>
-      )}
+      <ListedModels result={result} />
       <p className="text-[11px] text-gray-400 leading-relaxed">
         A local server is anything that speaks the OpenAI API: <code className="font-mono bg-black/5 dark:bg-white/10 px-1 rounded">docker compose --profile local-ai up llm-server</code> starts
         the bundled llama.cpp server with the fine-tuned model; LM Studio, Ollama and vLLM work the same way. Save to apply.

@@ -6,10 +6,17 @@ import { AIPrefSettings } from "@/components/settings/AIPrefSettings"
 import { DataSettings } from "@/components/settings/DataSettings"
 import { UsageDashboard } from "@/components/settings/UsageDashboard"
 import { TargetsSettings } from "@/components/settings/TargetsSettings"
-import { User, Palette, Brain, Shield, Coins, Target } from "lucide-react"
+import { ServerSettings } from "@/components/settings/ServerSettings"
+import { loadServerSettings } from "@/lib/serverSettings"
+import { User, Palette, Brain, Shield, Coins, Target, Server } from "lucide-react"
 
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = React.useState("profile");
+  const [isOwner, setIsOwner] = React.useState(false);
+
+  React.useEffect(() => {
+    loadServerSettings().then(server => setIsOwner(server?.role === "owner"));
+  }, []);
 
   const tabs = [
     { id: "profile", label: "Profile", icon: User },
@@ -17,6 +24,7 @@ export default function SettingsPage() {
     { id: "ai", label: "AI Preferences", icon: Brain },
     { id: "usage", label: "Usage & Billing", icon: Coins },
     { id: "data", label: "Data & Security", icon: Shield },
+    ...(isOwner ? [{ id: "server", label: "Server", icon: Server }] : []),
   ];
 
   return (
@@ -53,6 +61,7 @@ export default function SettingsPage() {
           { activeTab === "ai" && <AIPrefSettings /> }
           { activeTab === "usage" && <UsageDashboard /> }
           { activeTab === "data" && <DataSettings /> }
+          { activeTab === "server" && <ServerSettings /> }
         </main>
       </div>
     </div>
