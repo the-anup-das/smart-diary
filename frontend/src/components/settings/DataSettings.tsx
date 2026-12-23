@@ -6,6 +6,7 @@ import { Download, AlertTriangle, Upload } from "lucide-react"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
 import { eraseDrafts } from "@/lib/accountDrafts"
 import { importMessage } from "@/lib/importMessage"
+import { clearOfflineCache } from "@/lib/offlineCache"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 export function DataSettings() {
@@ -113,6 +114,7 @@ export function DataSettings() {
       const res = await fetch("/api/users/me", { method: "DELETE" })
       if(res.ok) {
          if (me?.id) eraseDrafts(me.id)
+         await clearOfflineCache()
          window.location.href = "/login"
       } else {
          alert("Failed to delete account")
