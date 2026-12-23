@@ -114,7 +114,7 @@ def get_me(user_id: str = Depends(verify_session), db: Session = Depends(get_db)
 
 @router.put("/api/users/me")
 def update_me(data: UserUpdate, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
@@ -140,7 +140,7 @@ class PreferencesPatch(BaseModel):
 
 @router.patch("/api/users/me/preferences")
 def patch_preferences(data: PreferencesPatch, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     try:

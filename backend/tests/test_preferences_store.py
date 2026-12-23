@@ -2,7 +2,8 @@
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -112,3 +113,26 @@ def test_put_endpoint_keeps_server_owned_keys(client):
     res = client.put("/api/users/me", json={"preferences": {"typography": "sans", "arrival_moods": {}}})
     assert res.status_code == 200, res.text
     assert _stored(client) == {key: {"kept": key} for key in SERVER_KEYS} | {"typography": "sans"}
+
+
+def _user_select(db_session, send):
+    """The SQL, as PostgreSQL would receive it, of the first statement a request issues."""
+    issued = []
+
+    def record(state):
+        issued.append(str(state.statement.compile(dialect=postgresql.dialect())))
+
+    event.listen(db_session, "do_orm_execute", record)
+    try:
+        assert send().status_code == 200
+    finally:
+        event.remove(db_session, "do_orm_execute", record)
+    assert "FROM users" in issued[0]
+    return issued[0]
+
+
+def test_preference_writes_lock_the_user_row_and_reads_do_not(client, db_session):
+    body = {"preferences": {"typography": "sans"}}
+    assert "FOR UPDATE" in _user_select(db_session, lambda: client.put("/api/users/me", json=body))
+    assert "FOR UPDATE" in _user_select(db_session, lambda: client.patch("/api/users/me/preferences", json={"set": {}}))
+    assert "FOR UPDATE" not in _user_select(db_session, lambda: client.get("/api/users/me"))
