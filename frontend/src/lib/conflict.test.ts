@@ -63,3 +63,110 @@ describe("resolveConflict", () => {
     expect(resolveConflict('<img src="/a.png">', "<p>/a.png</p>").kind).toBe("both")
   })
 })
+
+describe("resolveConflict without a common text", () => {
+  it("shows what both texts start and end with once", () => {
+    const [start, end] = ["<h2>Tuesday</h2><p>Slept well.</p>", "<p>Good night.</p>"]
+    expect(resolveConflict(`${start}<p>phone</p>${end}`, `${start}<p>laptop</p>${end}`)).toEqual({
+      content: `${start}<p>laptop</p>${end}<hr><p>phone</p>`,
+      kind: "both",
+    })
+  })
+
+  it("adds nothing when one text only has more in the middle", () => {
+    const [less, more] = ["<p>a</p><p>c</p>", "<p>a</p><p>b</p><p>c</p>"]
+    expect(resolveConflict(less, more)).toEqual({ content: more, kind: "theirs" })
+    expect(resolveConflict(more, less)).toEqual({ content: more, kind: "mine" })
+  })
+
+  it("does not count one block as both the start and the end", () => {
+    expect(resolveConflict("<p>ok</p><p>ok</p><p>x</p>", "<p>ok</p><p>y</p><p>ok</p>").content)
+      .toBe("<p>ok</p><p>y</p><p>ok</p><hr><p>ok</p><p>x</p>")
+  })
+})
+
+describe("resolveConflict with the last common text", () => {
+  const common = "<p>Morning.</p>"
+
+  it("takes the side that changed when the other did not", () => {
+    expect(resolveConflict("<p>Good morning.</p>", common, common)).toEqual({ content: "<p>Good morning.</p>", kind: "mine" })
+    expect(resolveConflict(common, "<p>Good morning.</p>", common)).toEqual({ content: "<p>Good morning.</p>", kind: "theirs" })
+  })
+
+  it("adds only the words that continue the last common block", () => {
+    expect(resolveConflict("<p>Morning. Tea <em>and</em> toast.</p>", "<p>Morning. Run.</p>", common)).toEqual({
+      content: "<p>Morning. Run.</p><hr><p>Tea <em>and</em> toast.</p>",
+      kind: "both",
+    })
+  })
+
+  it("adds only new blocks, wherever they were written", () => {
+    const base = "<p>a</p><p>b</p>"
+    expect(resolveConflict("<p>a</p><p>mine</p><p>b</p><p></p>", "<p>a</p><p>b</p><p>theirs</p>", base).content)
+      .toBe("<p>a</p><p>b</p><p>theirs</p><hr><p>mine</p>")
+  })
+
+  it("adds only new list items", () => {
+    const list = (...items: string[]) => `<ul>${items.map((i) => `<li><p>${i}</p></li>`).join("")}</ul>`
+    expect(resolveConflict(list("milk", "eggs"), list("milk", "bread"), list("milk")).content)
+      .toBe(`${list("milk", "bread")}<hr>${list("eggs")}`)
+  })
+
+  it("does not add a block that the other side added too", () => {
+    expect(resolveConflict("<p>slept well</p><p>new</p>", "<p>slep well</p><p>new</p><p>more</p>", "<p>slep well</p>").content)
+      .toBe("<p>slep well</p><p>new</p><p>more</p><hr><p>slept well</p>")
+  })
+
+  it("keeps the whole block when it is not simply longer", () => {
+    for (const mine of ["<p>Mornings.</p>", "<p>Morning.s</p>", "<p>In the Morning.</p>", '<p style="x">Morning. Tea.</p>', "<h2>Morning. Tea.</h2>"]) {
+      expect(resolveConflict(mine, "<p>Evening.</p>", common).content).toBe(`<p>Evening.</p><hr>${mine}`)
+    }
+  })
+
+  it("repeats nothing when two pages take turns", () => {
+    let server = common
+    const pages = { a: { text: common, base: common }, b: { text: common, base: common } }
+    const words: string[] = []
+    for (let turn = 1; turn <= 4; turn++) {
+      for (const name of ["a", "b"] as const) {
+        const page = pages[name]
+        words.push(`${name}${turn}`)
+        page.text = page.text.replace(/<\/p>$/, ` ${name}${turn}</p>`)
+        if (server !== page.base) page.text = resolveConflict(page.text, server, page.base).content
+        server = page.base = page.text
+      }
+    }
+    for (const word of ["Morning.", ...words]) expect(server.split(word)).toHaveLength(2)
+  })
+
+  it("never drops a new word from either side", () => {
+    let seed = 7
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    let word = 0
+    const change = (blocks: string[]) => {
+      const next = [...blocks]
+      for (let i = random(4); i >= 0; i--) {
+        const at = random(next.length + 1)
+        const kind = random(4)
+        const added = `w${++word}w`
+        if (kind === 0 || at === next.length) next.splice(at, 0, random(3) ? `<p>${added}</p>` : `<ul><li><p>${added}</p></li></ul>`)
+        else if (kind === 1) next[at] = next[at].replace(/<\/p>(?!.*<\/p>)/, ` ${added}</p>`)
+        else if (kind === 2) next[at] = next[at].replace("<p>", `<p>${added} `)
+        else next.splice(at, 1)
+      }
+      return next
+    }
+    const words = (html: string) => html.match(/w\d+w/g) ?? []
+    for (let round = 0; round < 500; round++) {
+      const base = change(change(["<p>start</p>"]))
+      const [mine, theirs] = [change(base).join(""), change(base).join("")]
+      const known = new Set(words(base.join("")))
+      for (const common of [base.join(""), undefined]) {
+        const { content } = resolveConflict(mine, theirs, common)
+        const kept = new Set(words(content))
+        const lost = [...words(mine), ...words(theirs)].filter((w) => !kept.has(w) && (common === undefined || !known.has(w)))
+        expect({ mine, theirs, common, lost }).toEqual({ mine, theirs, common, lost: [] })
+      }
+    }
+  })
+})
