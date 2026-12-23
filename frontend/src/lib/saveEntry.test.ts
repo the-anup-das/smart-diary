@@ -51,8 +51,8 @@ describe("saveEntry", () => {
     expect(signal).toBeInstanceOf(AbortSignal)
   })
 
-  it("recognises a server from before entries had versions", async () => {
-    expect(await saveEntry(input, respond(200, { success: true, id: "e1" }))).toEqual({ status: "failed", reason: "outdated_server" })
+  it.each([404, 405])("recognises a server from before entries had versions, which does not have the address, by its %i", async (status) => {
+    expect(await saveEntry(input, respond(status, { detail: "Method Not Allowed" }))).toEqual({ status: "failed", reason: "outdated_server" })
   })
 
   it("tells an entry that is too long from another refusal", async () => {
@@ -82,7 +82,7 @@ describe("saveEntry", () => {
     }) as unknown as typeof fetch
     await saveEntry(input, capture)
     const [url, init] = calls[0]
-    expect(url).toBe("/api/entries")
+    expect(url).toBe("/api/entries/versioned")
     expect(init.method).toBe("POST")
     expect(init.headers).toEqual({ "Content-Type": "application/json" })
     expect(JSON.parse(init.body as string)).toEqual({ content: "<p>a</p>", date: "2026-12-24", base_version: 1 })

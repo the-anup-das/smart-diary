@@ -126,6 +126,29 @@ def test_text_of_another_account_is_refused(client, db_session):
     assert client.post("/api/entries", json={**day, "user_id": TEST_USER}).status_code == 200
 
 
+@pytest.mark.parametrize("address", ["/api/entries", "/api/entries/versioned"])
+def test_both_save_addresses_behave_the_same(client, monkeypatch, address):
+    """Pages save to the second address, which releases that ignore the version do not have."""
+    monkeypatch.setattr(entries, "MAX_ENTRY_CHARS", 20)
+    def save(content, **more):
+        r = client.post(address, json={"content": content, "date": "2026-12-20", **more})
+        return r.status_code, r.json()
+    status, first = save("<p>a</p>", base_version=0, user_id=TEST_USER)
+    assert status == 200 and first == {"success": True, "id": first["id"], "version": 1, "day": "2026-12-20"}
+    assert save("<p>b</p>", base_version=1) == (200, {**first, "version": 2})
+    assert save("<p>c</p>", base_version=1) == (409, {"detail": {
+        "code": "stale_entry", "id": first["id"], "version": 2, "content": "<p>b</p>"}})
+    assert save("<p>c</p>") == (200, {**first, "version": 3})   # without a version it overwrites
+    assert save("<p>d</p>", user_id="user-2")[0] == 401
+    assert save("x" * 21)[0] == 422
+    assert client.get("/api/entries/by-date", params={"date": "2026-12-20"}).json()["content"] == "<p>c</p>"
+
+
+def test_the_versioned_address_needs_a_session(client):
+    client.app.dependency_overrides.pop(verify_session)
+    assert client.post("/api/entries/versioned", json={"content": "<p>a</p>"}).status_code == 401
+
+
 def test_versions_continue_only_within_one_writers_day(client, db_session):
     for user, day in (("user-2", "2026-12-20"), (TEST_USER, "2026-12-19")):
         db_session.add(models.JournalEntry(user_id=user, content="x", entry_day=day, version=7, is_deleted=True))

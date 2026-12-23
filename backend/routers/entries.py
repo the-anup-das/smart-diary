@@ -57,7 +57,9 @@ def get_entry_by_date(date: str, user_id: str = Depends(verify_session), db: Ses
     """Load the entry for a specific past day (backfill editing)."""
     return _day_response(db, user_id, days.resolve_day(date))
 
+# Pages save to the second address: releases that ignore the version do not have it, so they cannot replace a day.
 @router.post("/api/entries")
+@router.post("/api/entries/versioned")
 def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     if data.user_id is not None and data.user_id != user_id:
         raise HTTPException(status_code=401, detail="Someone else is signed in.")

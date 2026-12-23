@@ -18,7 +18,8 @@ export type OpenDay = {
 }
 
 type View = { day: string; page: DayPage; entry: Entry | null; sentAway: boolean }
-type Entry = { owner: string | null; day: string; saver: EntrySaver }
+/** `comparedAt`: the number of doubts about the server when its text for this day was last known here. */
+type Entry = { owner: string | null; day: string; saver: EntrySaver; comparedAt: number | null }
 
 /**
  * Every day with unsaved text has one saver here, whether a page shows it or not, so a day is
@@ -42,26 +43,24 @@ export function createSavers(opts: {
   let identifying: Promise<string | null> | null = null
   let running: Promise<void> | null = null
   let started = false
-  // A server from before entries had versions replaces a day with whatever it is sent. So nothing
-  // is sent until an answer has shown a version, and again after anything that could mean that
+  // A server from before entries had versions changes a day without raising its version. So a day is
+  // compared with the server before it is first sent, and again after anything that could mean that
   // the server was replaced meanwhile.
-  let server: "unknown" | "current" | "outdated" = "unknown"
+  let doubts = 0
+  let outdated = false
 
   async function load(day: string): Promise<LoadResult> {
     const result = await (opts.load ?? loadEntry)(day)
-    if (result.status === "loaded") server = "current"
+    if (result.status === "loaded") outdated = false
     else if (result.status === "outdated") tellOutdated()
-    else if (result.status === "failed") doubtServer()
+    else if (result.status === "failed") doubts++
     return result
   }
 
-  function doubtServer() {
-    if (server === "current") server = "unknown"
-  }
-
   function tellOutdated() {
-    if (server === "outdated") return
-    server = "outdated"
+    doubts++
+    if (outdated) return
+    outdated = true
     for (const { page, entry } of pages) if (entry) page.onEvent({ status: "outdated" })
   }
 
@@ -74,6 +73,7 @@ export function createSavers(opts: {
     const entry: Entry = {
       owner,
       day,
+      comparedAt: null,
       saver: createEntrySaver({
         day,
         store: draftsOf(() => entry.owner, store),
@@ -82,20 +82,29 @@ export function createSavers(opts: {
         save: async (input) => {
           if (entry.owner === null) return { status: "failed", reason: "unknown_user" }
           if (entry.owner !== remembered()) return { status: "unauthorized" }
-          if (server !== "current") {
-            const { status } = await load(entry.day)
+          let { baseVersion } = input
+          const now = doubts
+          if (entry.comparedAt !== now) {
+            const answer = await load(entry.day)
+            const { status } = answer
             if (status === "unauthorized") void identify()
             if (status === "outdated") return { status: "failed", reason: "outdated_server" }
             if (status !== "loaded") return status === "failed" ? { status, reason: "network" } : { status }
+            entry.comparedAt = now
+            // No entry has version 0, so the server answers with its text and refuses if someone else has signed in.
+            // The loaded text is not used, because it may be theirs.
+            if (!entry.saver.isServerText(answer.content)) baseVersion = 0
           }
-          const result = await save({ ...input, userId: entry.owner })
-          if (result.status === "saved" || result.status === "conflict") server = "current"
+          const result = await save({ ...input, baseVersion, userId: entry.owner })
           if (result.status === "failed") {
             if (result.reason === "outdated_server") tellOutdated()
-            else doubtServer()
+            else doubts++
           }
           // The session ended, or someone else has signed in.
-          if (result.status === "unauthorized") void identify()
+          if (result.status === "unauthorized") {
+            doubts++
+            void identify()
+          }
           return result
         },
         onSettled: () => settle(entry),
@@ -188,11 +197,14 @@ export function createSavers(opts: {
         settle(entry)
       } else if (saver.needsLoad()) {
         if (owner === null) return
+        const now = doubts
         const answer = asEntry(await load(entry.day))
         const open = [...pages].find((p) => p.entry === entry)
         if (!answer || !open || !saver.needsLoad()) return
-        if (answer.version !== null) saver.open(open.page, answer)
-        else if (!saver.isServerText(answer.content)) {
+        if (answer.version !== null) {
+          entry.comparedAt = now
+          saver.open(open.page, answer)
+        } else if (!saver.isServerText(answer.content)) {
           saver.open(open.page, answer)
           open.page.onEvent({ status: "outdated" })
         }
@@ -238,11 +250,12 @@ export function createSavers(opts: {
       const attach = (entry: Entry) => {
         view.entry = entry
         entry.saver.attach(page)
-        if (server === "outdated") page.onEvent({ status: "outdated" })
+        if (outdated) page.onEvent({ status: "outdated" })
         tellPages()
       }
       const show = async (): Promise<void> => {
         const before = remembered()
+        const now = doubts
         const [owner, answer] = await Promise.all([identify(), load(day)])
         // The day may have been loaded for the person who was signed in before.
         const result = before === null || before === owner ? answer : await load(day)
@@ -254,6 +267,7 @@ export function createSavers(opts: {
         view.entry = add(owner, day)
         const seen = mergedAway.findIndex((m) => m.owner === owner && m.day === day)
         if (seen >= 0) mergedAway.splice(seen, 1)
+        if (result.status === "loaded") view.entry.comparedAt = now
         // Text is not shown before it is known whose it is. The page is loaded again once it is.
         view.entry.saver.open(page, owner !== null ? asEntry(result) : null, seen >= 0)
         if (result.status === "outdated") page.onEvent({ status: "outdated" })
@@ -286,9 +300,13 @@ export function createSavers(opts: {
       if (started) return
       started = true
       void retry()
-      setInterval(retry, RETRY_EVERY_MS)
+      setInterval(() => {
+        // The server can also be replaced, and replaced again, while this window asks for nothing.
+        doubts++
+        void retry()
+      }, RETRY_EVERY_MS)
       window.addEventListener("online", () => {
-        doubtServer()
+        doubts++
         void retry()
       })
       window.addEventListener("pagehide", leave)
@@ -299,7 +317,7 @@ export function createSavers(opts: {
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") leave()
         else {
-          doubtServer()
+          doubts++
           void retry()
         }
       })

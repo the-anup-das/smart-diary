@@ -7,8 +7,8 @@
  */
 import { identifyUser, rememberedUser, rememberUser } from "./currentUser"
 import { draftsOf, readDrafts } from "./drafts"
-import type { LoadResult } from "./loadEntry"
-import type { SaveInput, SaveResult } from "./saveEntry"
+import { loadEntry } from "./loadEntry"
+import { saveEntry } from "./saveEntry"
 import { createSavers, type DayPage, type OpenDay } from "./savers"
 
 export type Setup = {
@@ -22,6 +22,13 @@ export type Setup = {
   accounts?: boolean
   /** The days have no entry yet. */
   empty?: boolean
+  /** The server changes places with one from before entries had versions, and back. */
+  olderServer?: boolean
+  /**
+   * While the older server runs, the same person also writes on a page from before. Each change of
+   * server then takes a while, as it does in reality, so no request sent before it arrives after it.
+   */
+  olderPage?: boolean
 }
 
 export type Outcome = {
@@ -31,6 +38,8 @@ export type Outcome = {
   repeated: string[]
   /** Words that are in someone else's diary. */
   leaked: string[]
+  /** Saves of these pages that the older server carried out. */
+  replaced: string[]
   /** People and days with a draft that was never cleared. */
   drafts: string[]
   words: number
@@ -124,26 +133,50 @@ function createRandom(seed: number) {
   return { random, pick }
 }
 
-/** The server's rules for a day: a save on an old version is answered with the current text. */
+type Answer = { status: number; body: object }
+
+/**
+ * The server's rules for a day: a save on an old version is answered with the current text.
+ * While it is `old`, it has no address for such saves, replaces a day without asking, leaves
+ * the version as it was and names none in its answers.
+ */
 function createServer(log: (line: string) => void) {
   const entries = new Map<string, { content: string; version: number }>()
-  return {
+  const replaced: string[] = []
+  const server = {
     entries,
-    load(user: string | null, day: string): LoadResult {
-      if (!user) return { status: "unauthorized" }
-      return { status: "loaded", id: null, version: 0, content: "", ...entries.get(`${user} ${day}`) }
-    },
-    save(user: string | null, { day, content, baseVersion, userId }: SaveInput): SaveResult {
-      if (!user || (userId && userId !== user)) return { status: "unauthorized" }
-      const id = `${user} ${day}`
+    replaced,
+    old: false,
+    up: true,
+    answer(user: string | null, url: string, init: RequestInit = {}): Answer | null {
+      if (!server.up) return null
+      const { pathname, searchParams } = new URL(url, "http://diary")
+      const isSave = init.method === "POST"
+      if (isSave && server.old && pathname !== "/api/entries") return { status: 405, body: { detail: "Method Not Allowed" } }
+      if (!user) return { status: 401, body: {} }
+      if (!isSave) {
+        const id = `${user} ${searchParams.get("date")}`
+        const { version = 0, content = "" } = entries.get(id) ?? {}
+        return { status: 200, body: { id: version ? id : null, content, ...(server.old ? {} : { version }) } }
+      }
+
+      const { date, content, base_version, user_id } = JSON.parse(init.body as string)
+      const id = `${user} ${date}`
       const entry = entries.get(id)
-      if (entry && entry.version !== baseVersion) return { status: "conflict", id, ...entry }
+      if (server.old) {
+        entries.set(id, { content, version: entry?.version ?? 1 })
+        replaced.push(`${id}: ${content}`)
+        return { status: 200, body: { success: true, id } }
+      }
+      if (user_id && user_id !== user) return { status: 401, body: {} }
+      if (entry && entry.version !== base_version) return { status: 409, body: { detail: { code: "stale_entry", id, ...entry } } }
       const version = !entry ? 1 : entry.content === content ? entry.version : entry.version + 1
       entries.set(id, { content, version })
       log(`    server: ${id} version ${version}: ${content}`)
-      return { status: "saved", id, version }
+      return { status: 200, body: { success: true, id, version } }
     },
   }
+  return server
 }
 
 const times = (html: string, word: string) => html.split(new RegExp(`\\b${word}\\b`)).length - 1
@@ -218,6 +251,12 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
       const id = await request(tab, () => device.signedIn, null, 10_000)
       return { ok: id !== null, json: async () => ({ id }) }
     }) as unknown as typeof fetch
+    /** `limit` is the one the app sets with an AbortSignal, which knows only real time. */
+    const fetchWithin = (limit: number) => (async (url: string, init?: RequestInit) => {
+      const answer = await request(tab, () => server.answer(device.signedIn, url, init), null, limit)
+      if (!answer) throw new TypeError("fetch failed")
+      return { status: answer.status, ok: answer.status === 200, json: async () => answer.body }
+    }) as unknown as typeof fetch
     const tab: Tab = {
       name: `${device.name} tab ${++tabCount}`,
       device,
@@ -229,9 +268,8 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
         store,
         remembered: () => rememberedUser(store),
         identify: () => identifyUser(askWhoIsSignedIn, store),
-        save: (input) =>
-          request<SaveResult>(tab, () => server.save(device.signedIn, input), { status: "failed", reason: "network" }, 20_000),
-        load: (day) => request<LoadResult>(tab, () => server.load(device.signedIn, day), { status: "failed" }, 10_000),
+        save: (input) => saveEntry(input, fetchWithin(20_000)),
+        load: (day) => loadEntry(day, fetchWithin(10_000)),
       }),
     }
     const own = (listeners.current = new Map())
@@ -310,9 +348,32 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
     tab.device.network = network
   }
 
+  /** A page from before saves a day it has just loaded, so the older server only gets words added. */
+  function writeOnOlderPage() {
+    const word = `w${written.length + 1}x`
+    const day = anyDay()
+    const id = `A ${day}`
+    const { content, version } = server.entries.get(id) ?? { content: "", version: 1 }
+    written.push({ word, user: "A", day })
+    server.entries.set(id, { content: `${content}<p>${word}</p>`, version })
+    log(`a page from before writes ${word}: ${content}<p>${word}</p>`)
+  }
+
+  async function changeServer(old: boolean) {
+    if (setup.olderPage) {
+      server.up = false
+      await clock.advance(30_000)
+      server.up = true
+    }
+    server.old = old
+    log(`the server is now ${old ? "from before entries had versions" : "the new one"}`)
+  }
+
   const anyDay = () => (random() < 0.75 ? DAYS[1] : DAYS[0])
 
   async function step() {
+    if (setup.olderServer && random() < 0.15) await changeServer(!server.old)
+    if (setup.olderPage && server.old && random() < 0.25) writeOnOlderPage()
     const tab = pick(tabs)
     const { device } = tab
     const action = random()
@@ -349,6 +410,7 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
   /** Everything works again, everybody signs in, and every tab opens every day. */
   async function recover() {
     log("everything works again")
+    if (server.old) await changeServer(false)
     for (const device of devices) {
       device.network = "ok"
       device.full = false
@@ -409,6 +471,7 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
     leaked: expected
       .filter(({ word, user, day }) => people.some((other) => other !== user && times(entryOf(other, day), word) > 0))
       .map(label),
+    replaced: server.replaced,
     drafts: devices.flatMap(({ name, storage }) =>
       [null, ...people].flatMap((user) =>
         Object.keys(readDrafts(draftsOf(() => user, {

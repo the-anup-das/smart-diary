@@ -7,6 +7,9 @@ export type SaveResult =
 /** `userId`: whose text it is. The server refuses it when someone else has signed in since. */
 export type SaveInput = { content: string; day: string; baseVersion: number | null; userId?: string | null }
 
+// Servers from before entries had versions replace a day without asking. They do not have this address.
+const ADDRESS = "/api/entries/versioned"
+
 /** Saves a day's entry. Never throws: every outcome is a SaveResult. */
 export async function saveEntry(
   input: SaveInput,
@@ -14,7 +17,7 @@ export async function saveEntry(
 ): Promise<SaveResult> {
   let res: Response
   try {
-    res = await fetchImpl("/api/entries", {
+    res = await fetchImpl(ADDRESS, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: input.content, date: input.day, base_version: input.baseVersion,
@@ -27,6 +30,7 @@ export async function saveEntry(
   }
 
   if (res.status === 401) return { status: "unauthorized" }
+  if (res.status === 404 || res.status === 405) return { status: "failed", reason: "outdated_server" }
 
   // A proxy or a crashed server may answer with something that is not JSON.
   const body = await res.json().catch(() => null)
@@ -35,8 +39,7 @@ export async function saveEntry(
     if (typeof body?.id === "string" && typeof body.version === "number") {
       return { status: "saved", id: body.id, version: body.version }
     }
-    // Servers from before entries had versions answer like this, and have replaced the day.
-    return { status: "failed", reason: typeof body?.id === "string" ? "outdated_server" : "bad_response" }
+    return { status: "failed", reason: "bad_response" }
   }
 
   const detail = body?.detail

@@ -26,6 +26,8 @@ const CASES: Case[] = [
   { name: "two accounts, two tabs", setup: { accounts: true, tabsPerDevice: 2 } },
   { name: "refused storage", setup: { refuse: true, middle: true } },
   { name: "refused storage, two tabs", setup: { refuse: true, tabsPerDevice: 2 } },
+  { name: "a server that is sometimes older", setup: { devices: 2, olderServer: true } },
+  { name: "a server that is sometimes older, with a page from before", setup: { olderServer: true, olderPage: true } },
 ]
 
 /**
@@ -36,7 +38,8 @@ const FOUND_BEFORE: { seed: number; setup: Setup; cause: string; repeats?: boole
   { seed: 47886193, setup: { tabsPerDevice: 2 }, cause: "another tab's draft was put back and its text then taken for ours" },
   { seed: 89429267, setup: { tabsPerDevice: 2 }, cause: "a closed page followed a draft without its own text", repeats: true },
   { seed: 179824652, setup: { tabsPerDevice: 2 }, cause: "a closed page followed a draft without its own text", repeats: true },
-  { seed: 72696420, setup: { tabsPerDevice: 2, middle: true }, cause: "a slow load brought an older version than the draft's" },
+  { seed: 72696420, setup: { tabsPerDevice: 2, middle: true }, cause: "a slow load brought an older version than the draft's", repeats: true },
+  { seed: 858934335, setup: { tabsPerDevice: 2, middle: true }, cause: "a slow load brought an older version than the draft's" },
   { seed: 98338142, setup: { accounts: true }, cause: "a draft without an owner was put over someone else's day" },
   { seed: 530573, setup: { accounts: true }, cause: "a slow answer named the person who was signed in before" },
   { seed: 60699135, setup: { tabsPerDevice: 2 }, cause: "two tabs added the same words" },
@@ -45,12 +48,13 @@ const FOUND_BEFORE: { seed: number; setup: Setup; cause: string; repeats?: boole
   { seed: 452547093, setup: { accounts: true }, cause: "a slow answer named the person who was signed in before" },
   { seed: 80655015, setup: { devices: 2 }, cause: "a later version was compared with too old a text" },
   { seed: 7689349, setup: { devices: 2 }, cause: "a later version was compared with too old a text" },
+  { seed: 18063239, setup: { olderServer: true, olderPage: true }, cause: "the server went back and forth while the page asked for nothing" },
 ]
 
 /** Fails with the seed, what went wrong and everything that happened. */
 async function check(seed: number, setup: Setup, neverRepeats: boolean) {
-  const { lost, leaked, drafts, repeated, trace } = await simulate(seed, setup)
-  const problems = { lost, leaked, drafts, repeated: neverRepeats ? repeated : [] }
+  const { lost, leaked, replaced, drafts, repeated, trace } = await simulate(seed, setup)
+  const problems = { lost, leaked, replaced, drafts, repeated: neverRepeats ? repeated : [] }
   if (Object.values(problems).every((found) => found.length === 0)) return
   throw new Error([`seed ${seed}, setup ${JSON.stringify(setup)}`, JSON.stringify(problems, null, 2), ...trace].join("\n"))
 }

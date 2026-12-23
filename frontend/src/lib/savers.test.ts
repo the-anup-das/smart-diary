@@ -327,6 +327,24 @@ describe("two people on one device", () => {
     expect(server.text(DAY, "A")).toBe("<p>x. Private.</p>")
   })
 
+  it("never adds the other person's day to a text when it asks the server again before a save", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>x</p>")
+    server.write(DAY, "<p>B's day</p>", 1, "B")
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    server.up = false
+    page.text = "<p>x. Private.</p>"
+    await page.saver().flush()
+    server.up = true
+    server.signedIn = "B" // in another tab
+    await page.saver().flush()
+    await tick()
+    expect(page.text).toBe("<p>x. Private.</p>")
+    expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
+    expect(page.events).toContainEqual({ status: "replaced" })
+  })
+
   it("sends a page away once its text is stored, so the other person cannot read it", async () => {
     const server = createServer()
     server.write(DAY, "<p>x</p>")
@@ -517,7 +535,10 @@ describe("a day that could not be loaded", () => {
 describe("a server that is older than the page", () => {
   const TEXT = "<p>written on another device</p>"
 
-  /** Before versions: a save replaces the day, whatever it was written on, and no answer has a version. */
+  /**
+   * Before versions: a save replaces the day, whatever it was written on, and leaves its version as it was.
+   * No answer has a version, and the address for saves that name one does not exist.
+   */
   function createHttpServer() {
     const server = {
       old: true,
@@ -532,11 +553,12 @@ describe("a server that is older than the page", () => {
           const row = server.rows.get(new URL(url, "http://x").searchParams.get("date")!)
           return reply(200, { content: row?.content ?? "", id: row ? "e" : null, ...versioned(row?.version ?? 0) })
         }
+        if (server.old && url !== "/api/entries") return reply(405, { detail: "Method Not Allowed" })
         server.saves++
         const { date, content, base_version } = JSON.parse(init.body as string)
         const row = server.rows.get(date) ?? { content: "", version: 0 }
         if (!server.old && row.version !== base_version) return reply(409, { detail: { code: "stale_entry", id: "e", ...row } })
-        const version = row.version + 1
+        const version = server.old ? row.version : row.version + 1
         server.rows.set(date, { content, version })
         return reply(200, { success: true, id: "e", ...versioned(version) })
       }) as typeof fetch,
@@ -549,7 +571,7 @@ describe("a server that is older than the page", () => {
   it("shows its text and never changes it, however much is typed, retried and left", async () => {
     const server = createHttpServer()
     const app = windowOn(server)
-    putDraft(OTHER, { content: "<p>a stored draft</p>", baseVersion: 2, savedAt: 1 }, draftsOf(() => "A", app.store))
+    putDraft(OTHER, { content: "<p>a stored draft</p>", baseVersion: 2, savedAt: 1, base: TEXT }, draftsOf(() => "A", app.store))
     const page = await app.open(DAY)
     expect(page.text).toBe(TEXT)
     expect(page.events.at(-1)).toEqual({ status: "outdated" })
@@ -589,17 +611,95 @@ describe("a server that is older than the page", () => {
     expect(page.events.some((e) => e.status === "outdated")).toBe(true)
   })
 
-  it("stops after one save whose answer has no version", async () => {
+  it("does not change its text when the server was replaced unnoticed, and saves once it is new again", async () => {
     const server = createHttpServer()
     server.old = false
-    const page = await windowOn(server).open(DAY)
-    server.old = true // unnoticed: nothing failed in between
+    const app = windowOn(server)
+    const page = await app.open(DAY)
+    server.old = true // nothing failed in between
     page.text = "<p>written on another device. One</p>"
     await page.saver().flush()
     page.text = "<p>written on another device. One two</p>"
     await page.saver().flush()
-    expect(server.saves).toBe(1)
-    expect(page.events.some((e) => e.status === "outdated")).toBe(true)
+    expect(server.saves).toBe(0)
+    expect(server.rows.get(DAY)!.content).toBe(TEXT)
+    expect(page.events.filter((e) => e.status === "outdated")).toHaveLength(1)
+    expect(page.events.at(-1)).toEqual({ status: "failed", stored: true })
+    expect(drafts(app.store)[DAY].content).toBe("<p>written on another device. One two</p>")
+
+    server.old = false
+    await app.savers.retry()
+    expect(server.rows.get(DAY)!.content).toBe("<p>written on another device. One two</p>")
+    expect(page.events.at(-1)).toMatchObject({ status: "saved" })
+  })
+
+  describe("while someone writes on a page from before", () => {
+    const EVENING = `${TEXT}<p>A whole evening.</p>`
+    const BOTH = `${EVENING}<hr><p>One line.</p>`
+
+    /** A line that could not be sent to the older server, and an evening of writing that did not raise the version. */
+    async function writeOnBoth() {
+      const server = createHttpServer()
+      server.old = false
+      const app = windowOn(server)
+      const page = await app.open(DAY)
+      server.old = true
+      page.text = `${TEXT}<p>One line.</p>`
+      await page.saver().flush()
+      server.rows.set(DAY, { content: EVENING, version: 4 })
+      return { server, app, page }
+    }
+
+    it("keeps both texts when the open page saves again", async () => {
+      const { server, app, page } = await writeOnBoth()
+      server.old = false
+      await app.savers.retry()
+      expect(server.rows.get(DAY)!.content).toBe(BOTH)
+      expect(page.text).toBe(BOTH)
+      expect(page.events).toContainEqual({ status: "conflict", kind: "both" })
+    })
+
+    it("keeps both texts when the draft is opened on a new page", async () => {
+      const { server, app } = await writeOnBoth()
+      server.old = false
+      const page = await windowOn(server, app.store).open(DAY)
+      expect(page.text).toBe(BOTH)
+      expect(server.rows.get(DAY)!.content).toBe(BOTH)
+    })
+
+    it("keeps both texts when the draft is sent without a page", async () => {
+      const { server, app } = await writeOnBoth()
+      server.old = false
+      const next = windowOn(server, app.store)
+      next.signIn("A")
+      await next.savers.retry()
+      expect(server.rows.get(DAY)!.content).toBe(BOTH)
+    })
+
+    it("compares each day itself, not only the one that is opened", async () => {
+      const { server, app, page } = await writeOnBoth()
+      page.close()
+      await tick()
+      server.old = false
+      await app.open(OTHER)
+      await app.savers.retry()
+      expect(server.rows.get(DAY)!.content).toBe(BOTH)
+    })
+  })
+
+  it("does not take a deleted day for another text", async () => {
+    const server = createHttpServer()
+    server.old = false
+    const app = windowOn(server)
+    const page = await app.open(DAY)
+    server.up = false
+    page.text = `${TEXT}<p>One line.</p>`
+    await page.saver().flush()
+    server.up = true
+    server.rows.delete(DAY)
+    await app.savers.retry()
+    expect(server.rows.get(DAY)!.content).toBe(`${TEXT}<p>One line.</p>`)
+    expect(page.events.some((e) => e.status === "conflict")).toBe(false)
   })
 
   it("fills a page that could not be loaded, and goes on once the server has versions", async () => {
