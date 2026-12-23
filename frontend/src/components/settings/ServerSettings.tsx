@@ -19,11 +19,13 @@ import {
   chooseProvider,
   ENVIRONMENT_HAS_EMBEDDER,
   fieldText,
+  handBackEmbedder,
   hasChange,
   keyAfterReload,
   keyField,
   keyToSend,
   loadServerSettings,
+  LOST_AND_LOADED,
   memoryChoice,
   memorySaved,
   NO_KEY_EDIT,
@@ -42,7 +44,7 @@ const inputClass = "w-full rounded-xl border border-black/10 dark:border-white/1
 const linkClass = "text-xs font-medium text-primary hover:underline cursor-pointer"
 const noteClass = "text-xs text-gray-500"
 
-type Save = (change: Change) => Promise<{ view: ServerView | null; error: string | null }>
+type Save = (change: Change) => Promise<{ view: ServerView | null; error: string | null; lost: boolean }>
 /** `blocked` while nothing may be sent, `reloads` counts how often the settings were loaded again. */
 type CardProps = { view: ServerView; save: Save; blocked: boolean; reloads: number; loadAgain: (() => void) | null }
 
@@ -70,14 +72,16 @@ export function ServerSettings() {
       setReloads((n) => n + 1)
     }
     setOutdated(!loaded)
+    return loaded !== null
   }
   const save: Save = async (change) => {
     setSaving(true)
     const answer = await saveServerSettings(change)
     if (answer.view) setView(answer.view)
-    else if (answer.unsure) await reload()
+    const lost = answer.outcome === "lost"
+    const loaded = (lost || answer.outcome === "changed") && (await reload())
     setSaving(false)
-    return answer
+    return { view: answer.view, error: lost && loaded ? LOST_AND_LOADED : answer.error, lost }
   }
   const loadAgain = async () => {
     setSaving(true)
@@ -104,18 +108,22 @@ export function ServerSettings() {
 function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: readonly SettingKey[], secret?: SecretName) {
   const [edits, setEdits] = React.useState<Edits>({})
   const [key, setKeyEdit] = React.useState<KeyEdit>(NO_KEY_EDIT)
-  const [message, setMessage] = React.useState<{ ok: boolean; text: string } | null>(null)
+  const [message, setMessage] = React.useState<{ ok: boolean; text: string; lost?: boolean } | null>(null)
   const [testing, setTesting] = React.useState(false)
   const [result, setResult] = React.useState<TestResult | null>(null)
-  // Raised by every edit: the answer to a test of older values is dropped.
+  // Raised by every edit and reload: the answer to a test of older values is dropped.
   const versionRef = React.useRef(0)
 
   const [seenReloads, setSeenReloads] = React.useState(reloads)
   if (seenReloads !== reloads) {
     setSeenReloads(reloads)
     setResult(null)
+    if (message?.lost) setMessage({ ...message, text: LOST_AND_LOADED })
     if (secret) setKeyEdit(keyAfterReload(view, secret, edits, key))
   }
+  React.useLayoutEffect(() => {
+    versionRef.current += 1
+  }, [reloads])
 
   const touched = () => {
     versionRef.current += 1
@@ -139,13 +147,13 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
 
   const submit = async (describe: (after: ServerView) => { ok: boolean; text: string } = () => ({ ok: true, text: "Saved." })) => {
     setMessage(null)
-    const { view: after, error } = await save(change)
+    const { view: after, error, lost } = await save(change)
     if (after) {
       setEdits((now) => withoutSent(now, edits))
       setKeyEdit((now) => (now === key ? NO_KEY_EDIT : now))
       setMessage(describe(after))
     } else {
-      setMessage({ ok: false, text: error ?? "" })
+      setMessage({ ok: false, text: error ?? "", lost })
     }
   }
 
@@ -202,28 +210,21 @@ function LocalCard(props: CardProps) {
 function MemoryCard(props: CardProps) {
   const { view } = props
   const card = useCard(props, ["embedding_base_url", "embedding_model", "embedding_dims"], "embedding_api_key")
-  const [choseOwn, setChoseOwn] = React.useState(false)
-  const { own, incomplete, environmentWins } = memoryChoice(view, card.edits, choseOwn)
+  const { own, incomplete, environmentWins } = memoryChoice(view, card.edits)
   const unusedKey = unusedEmbedderKey(view, card.key)
 
-  const choose = (ownServer: boolean) => {
-    setChoseOwn(ownServer)
+  // A key belongs to the choice it was typed under.
+  const choose = (next: Edits) => {
     card.editKey(NO_KEY_EDIT)
-    card.replaceEdits(chooseEmbedder(view, card.edits, ownServer))
+    card.replaceEdits(next)
   }
-
-  const submit = () =>
-    card.submit((after) => {
-      setChoseOwn(false)
-      return memorySaved(own, after)
-    })
 
   return (
     <div className="space-y-2">
       <SettingsCard title="Memory indexing" description="Turns entries into the long-term memory that chat and analyses look things up in.">
         <div className="flex flex-col sm:flex-row rounded-xl border border-black/10 dark:border-white/15 overflow-hidden text-sm" role="radiogroup" aria-label="Memory indexing">
           {[false, true].map((ownServer) => (
-            <button key={String(ownServer)} type="button" role="radio" aria-checked={own === ownServer} onClick={() => choose(ownServer)}
+            <button key={String(ownServer)} type="button" role="radio" aria-checked={own === ownServer} onClick={() => own !== ownServer && choose(chooseEmbedder(view, card.edits, ownServer))}
               className={`flex-1 px-4 py-2 cursor-pointer transition-colors ${own === ownServer ? "bg-primary text-white" : "hover:bg-black/5 dark:hover:bg-white/5"}`}>
               {ownServer ? "Use my own server" : "Use the cloud provider"}
             </button>
@@ -231,8 +232,8 @@ function MemoryCard(props: CardProps) {
         </div>
         {own ? (
           <>
-            <TextField card={card} name="embedding_base_url" label="Address" />
-            <KeyInput card={card} secret="embedding_api_key" optional disabled={incomplete} />
+            <TextField card={card} name="embedding_base_url" label="Address" onHandBack={() => choose(handBackEmbedder(view, card.edits))} />
+            <KeyInput card={card} secret="embedding_api_key" optional />
           </>
         ) : (
           <div className="space-y-1">
@@ -244,7 +245,7 @@ function MemoryCard(props: CardProps) {
         <TextField card={card} name="embedding_model" label="Model name" />
         <TextField card={card} name="embedding_dims" label="Vector size" inputMode="numeric" />
         <TestRow card={card} target="embedding" disabled={incomplete} />
-        <SaveRow card={card} onSave={submit} disabled={incomplete} />
+        <SaveRow card={card} onSave={() => card.submit((after) => memorySaved(own, after))} disabled={incomplete} />
       </SettingsCard>
       <p className={`${noteClass} px-2`}>Changing this starts a new, empty memory. Each person can rebuild theirs under Data &amp; Security.</p>
     </div>
@@ -309,7 +310,7 @@ function ProviderFields({ card, presets, presetLabel, address, secret }: {
         </label>
         {selected.hint && <p className={noteClass}>{selected.hint}</p>}
       </div>
-      <TextField card={card} name={address} label="Address" readOnly={!canType} onEdit={() => setCustom(true)} onHandBack={() => setCustom(false)} />
+      <TextField card={card} name={address} label="Address" readOnly={!canType} onEdit={() => setCustom(true)} onHandBack={() => { setCustom(false); card.edit({ [address]: "" }) }} />
       <KeyInput card={card} secret={secret} optional={!selected.needsKey} />
     </>
   )
@@ -328,7 +329,7 @@ function TextField({ card, name, label, readOnly, inputMode, onEdit, onHandBack 
           placeholder={view.sources[name] === "saved" ? "" : fieldText(view, name, {})}
           onChange={(e) => { onEdit?.(); card.edit({ [name]: e.target.value }) }} autoComplete="off" spellCheck={false} />
       </label>
-      <SourceNote card={card} name={name} onHandBack={() => { onHandBack?.(); card.edit({ [name]: "" }) }} />
+      <SourceNote card={card} name={name} onHandBack={onHandBack ?? (() => card.edit({ [name]: "" }))} />
     </div>
   )
 }
@@ -349,7 +350,7 @@ function SourceNote({ card, name, onHandBack }: { card: CardState; name: Setting
   return <button type="button" className={linkClass} onClick={onHandBack}>{note.handBack}</button>
 }
 
-function KeyInput({ card, secret, optional, disabled }: { card: CardState; secret: SecretName; optional?: boolean; disabled?: boolean }) {
+function KeyInput({ card, secret, optional }: { card: CardState; secret: SecretName; optional?: boolean }) {
   const { view, edits, key, editKey } = card
   const inputId = React.useId()
   // Read-only until it is used: browsers fill a saved sign-in password into a field like this one.
@@ -361,7 +362,7 @@ function KeyInput({ card, secret, optional, disabled }: { card: CardState; secre
     <div className="space-y-1">
       {field.input ? <label htmlFor={inputId} className="block text-xs text-gray-500">{label}</label> : <p className="text-xs text-gray-500">{label}</p>}
       {field.input && (
-        <input id={inputId} type="password" autoComplete="off" className={`${inputClass} disabled:opacity-60`} value={keyToSend(view, secret, edits, key).typed} readOnly={!ready} disabled={disabled}
+        <input id={inputId} type="password" autoComplete="off" className={`${inputClass} disabled:opacity-60`} value={keyToSend(view, secret, edits, key).typed} readOnly={!ready} disabled={field.disabled}
           onPointerDown={() => setReady(true)} onFocus={() => setReady(true)}
           onChange={(e) => editKey(typeKey(view, secret, edits, key, e.target.value))} spellCheck={false} />
       )}
@@ -389,7 +390,7 @@ function TestRow({ card, target, disabled }: { card: CardState; target: Target; 
         <Button type="button" variant="secondary" size="sm" onClick={() => card.test(target)} disabled={disabled || card.blocked || card.testing || !testable}>
           {card.testing ? "Testing…" : "Test"}
         </Button>
-        {!testable && <p className={noteClass}>Save first, then test.</p>}
+        {!testable && !disabled && <p className={noteClass}>Save first, then test.</p>}
         {card.result && <ModelTestResult result={card.result} />}
       </div>
       <ListedModels result={card.result} />
