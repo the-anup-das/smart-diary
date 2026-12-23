@@ -353,14 +353,14 @@ In Windows PowerShell, write `curl.exe` instead of `curl` in the commands below.
    - Address: `http://embed-server:8081/v1`
    - Model name: `qwen3-embedding-0.6b`
 
-   Press **Test**. It fills in the vector size, 1024. Then **Save**.
+   Press **Test**. It fills in the vector size, 1024. Then **Save**. If the size is left empty, Notebook asks the server for it.
 4. **Each person rebuilds their own memory**, because the new one starts empty: **Settings > Data & Security > Rebuild memory**. This reads every analysed entry again with the model that person has chosen, so it can take long, and with a cloud model it costs tokens. **Pause AI Analysis** must be off. If Notebook restarts meanwhile, start it again.
 
-**The old memory is still there.** Each embedding model has a memory of its own, and a rebuild empties and fills only the current one. What the earlier model stored stays in Qdrant, unused, until the account is deleted. When everyone has rebuilt, the owner can remove it for all. On the machine that runs Notebook, list what is there:
+**The old memory is still there.** Each embedding model, and each vector size, has a memory of its own, and a rebuild empties and fills only the current one. What the earlier model stored stays in Qdrant, unused, until the account is deleted. When everyone has rebuilt, the owner can remove it for all. On the machine that runs Notebook, list what is there:
 ```bash
 curl http://localhost:6333/collections
 ```
-`diary_memories` belongs to `text-embedding-3-small`, the usual cloud model. The others have their model's name at the end, such as `diary_memories_qwen3_embedding_0_6b`. A name that ends in `_entities` belongs to the name before it, and goes or stays with it.
+`diary_memories` belongs to `text-embedding-3-small`, the usual cloud model. The others have their model's name at the end, such as `diary_memories_qwen3_embedding_0_6b`. If the same model was used with another vector size later, that memory has the size after the name, such as `diary_memories_qwen3_embedding_0_6b_512`. A name that ends in `_entities` belongs to the name before it, and goes or stays with it.
 
 **Touch only names that begin with `diary_memories`.** Everything else belongs to other programs or to mem0, the memory library.
 
@@ -369,7 +369,7 @@ curl http://localhost:6333/collections
 curl -X DELETE http://localhost:6333/collections/diary_memories
 curl -X DELETE http://localhost:6333/collections/diary_memories_entities
 ```
-If there was no `_entities`, the second answer says `false`. To remove the memory of another model that is no longer in use, put its name into both lines instead.
+If there was no `_entities`, the second answer says `false`. To remove the memory of another model that is no longer in use, put its name into both lines instead. Where a model has several names in the list, the one in use is the one with the vector size that **Server** shows; if no name has that size at the end, it is the one without a size.
 
 If you removed the wrong one, restart the backend, and everyone rebuilds. Your entries are not touched.
 
@@ -401,8 +401,21 @@ OWNER_EMAIL=you@example.com
   ```
 - Change the line whenever the owner changes their address in Settings.
 - Two addresses that differ only in capitals count as the same.
+- **If the wrong person had become the owner,** and everyone uses that person's old local AI address since the upgrade, setting `OWNER_EMAIL` corrects that too: the new owner's address is used instead, or the one in the environment file. An address that somebody has saved under **Server** since then stays. The log says what happened.
+
+**If the owner deletes their account,** the person who has been writing here the longest becomes the owner. The server settings and the saved keys stay. When the last account is deleted, the saved API keys are deleted with it, because whoever signs up next becomes the owner. Keys in the environment file stay there.
 
 **To close sign-up,** turn off **Allow new people to sign up** under **Settings > Server > Accounts**, or set `ALLOW_REGISTRATION=false` in the environment file and run your command again. Accounts that exist keep working, and the first account can always be created.
+
+### Signing Out
+Both buttons are under **Settings > Profile**.
+- **Sign out** ends the session in this browser and closes your diary in its other tabs.
+- **Sign out everywhere** ends all your sessions, on every device, this one too. Use it after losing a phone or signing in on a computer that is not yours.
+- **A password reset does the same:** whoever was signed in with the old password has to sign in again.
+
+A page that is open somewhere else can still be read for up to a minute, and a device without a connection keeps what it stored for offline reading until it is online again.
+
+The link for a password reset begins with `APP_URL` from the environment file. Set it to what people type to open Notebook, for example `APP_URL=http://192.168.1.10:3000`. Without an email server, the link is in the backend's log.
 
 ### Distil the Model Yourself
 
@@ -427,7 +440,9 @@ OWNER_EMAIL=you@example.com
 
 **Local** keeps your text at home only if the address the owner entered as local is at home. If it leads elsewhere, the first two lines are in the list with that address.
 
-Your own network means private addresses such as `192.168.1.20`, names without a dot, names that end in `.local`, `.lan`, `.internal` or `.home.arpa`, and Tailscale addresses (`100.64.0.0` to `100.127.255.255`). Any other name counts as outside, also if it leads to your home.
+Your own network means private addresses such as `192.168.1.20`, names without a dot, names that end in `.local`, `.lan`, `.internal` or `.home.arpa`, and Tailscale addresses (`100.64.0.0` to `100.127.255.255`). Any other name counts as outside, also if it leads to your home. Requests to your own network go there directly, also when `HTTP_PROXY` or `ALL_PROXY` is set for Notebook.
+
+A change of your choice counts at once, also for a request that is still running: if you turn off the fallback while your own model works on an entry, that entry does not go to the cloud. What was already sent cannot be called back.
 
 **Pause AI Analysis** stops the analysis after **Save & Reflect**. Chat, decisions, the weekly review and the daily prompts still use the model you have chosen, the last two as soon as their page is opened.
 
@@ -444,7 +459,7 @@ Not in the list:
 What the long-term memory keeps, in the setups that have one:
 - **Deleted entries:** facts learned from an entry you delete stay in the memory until you use **Settings > Data & Security > Rebuild memory**. **Pause AI Analysis** must be off for that.
 - **After a change of the embedding model:** a rebuild clears only the memory of the current model. What the earlier model stored stays until your account is deleted or the owner [removes the old memory](#keep-the-long-term-memory-local).
-- **Deleted accounts:** deleting an account removes all of its memories. If Qdrant cannot be reached at that moment, the backend's log says how to remove them.
+- **Deleted accounts:** deleting an account removes all of its memories. If Qdrant cannot be reached at that moment, the next start of Notebook tries again, and the backend's log says how to remove them by hand.
 
 ---
 
@@ -471,7 +486,7 @@ services:
 ### Import & Export
 Notebook provides a built-in JSON archive system located in **Settings > Data & Security**:
 - **Export:** Downloads a complete JSON file containing all your entries, AI feedback, and open loops.
-- **Import:** Allows you to restore your library from a JSON archive. This is useful for moving to a new server or recovering from a data loss. *Note: Importing will merge data with your current entries.*
+- **Import:** Allows you to restore your library from a JSON archive. This is useful for moving to a new server or recovering from a data loss. *Note: Importing will merge data with your current entries.* An import does not change your choice of AI model: which one reads your entries, and whether the cloud may step in, stays as it is on this server.
 
 ### Back Up Before You Upgrade
 This version changes your database the first time it starts: it adds "Earlier versions" to History, an owner, and the settings under **Server**. Make a backup first.
@@ -708,7 +723,7 @@ docker exec diary-postgres dropdb -U diary_user diary_db_old
 - `backend/routers/calm.py` and `backend/skills/three_minute_reset/`: the 3-Minute Reset sessions and its planner prompt.
 - `backend/routers/focus.py`: the Focus Reset overview, plans, urges and check-ins, plus the Mind Fitness summary, builders and guide.
 - `backend/skills/decision_agent.py`: the LangGraph Swarm engine.
-- `backend/memory_service.py`: Mem0 and Qdrant integration.
+- `backend/memory_service.py`: Mem0 and Qdrant integration. `backend/forgetting.py` removes the memories of deleted accounts, also after a restart.
 - `backend/server_settings.py`, `backend/ownership.py` and `backend/egress.py`: the owner's settings, who the owner is, and the list of what leaves the network.
 - `backend/alembic/versions/`: schema migrations, applied automatically at startup.
 - `backend/tests/`: offline API tests (`cd backend && python -m pytest tests -q`).
