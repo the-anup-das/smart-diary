@@ -4,9 +4,10 @@ import os
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+import memory_service
 import models
 import server_settings
-from llm_router import cloud_available, own_choice_replaced, own_local_address, own_local_model, wants_local
+from llm_router import own_choice_replaced, own_local_address, own_local_model, wants_local
 from ownership import OWNER, ensure_owner
 
 # Not a setting, so server_settings ignores it: a row that says it was decided whether the owner's old choice is taken over.
@@ -119,7 +120,7 @@ def _say_whose_choice_is_replaced(count: int) -> None:
         names, variables = (" and ".join(parts) for parts in zip(*missing))
         what_now = (f"Nobody has chosen a local {names} for this server, so when the local model fails they get an error: their requests "
                     f"do not fall back to the cloud model. Enter the local {names} under Settings, Server, or set {variables} in the environment file.")
-        if not server_settings.current().embedding_base_url and cloud_available():
+        if not server_settings.current().embedding_base_url and not memory_service.not_sent({"ai_mode": "local"}):
             what_now += " Memory indexing still uses the cloud provider, until an address for it is set there too."
     else:
         what_now = "Their requests go to this server's local address and model. To use others, change them under Settings, Server."

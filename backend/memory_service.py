@@ -21,7 +21,7 @@ from contextlib import contextmanager
 
 import server_settings
 from addresses import usable_address
-from llm_router import NO_KEY, OPENAI_BASE_URL, refusal, resolve_route, without_keys
+from llm_router import NO_KEY, OPENAI_BASE_URL, is_openai, refusal, resolve_route, without_keys
 
 # mem0 reads this when it is imported, and sends usage statistics to its makers unless it is off.
 os.environ.setdefault("MEM0_TELEMETRY", "false")
@@ -110,17 +110,20 @@ def reset_clients() -> None:
     _memory_clients.clear()
 
 
-def not_sent(preferences: dict | None = None) -> str | None:
+def not_sent(preferences: dict | None = None, searching: bool = False) -> str | None:
     """Why no text is sent for the memory now, for the person to read, or None. mem0 does not check this itself.
 
     Storing an entry sends it to the embedder and to the model, which looks for facts. Searching sends to the embedder
     only, but mem0 needs a usable address for both before it does anything.
     """
-    address, _ = server_settings.current().embedder_endpoint()
+    address, key = server_settings.current().embedder_endpoint()
+    route = resolve_route(preferences)
     if address and not usable_address(address):
         return "the address of the embedding model cannot be used."
-    if refusal(resolve_route(preferences)):
+    if route.base_url and not usable_address(route.base_url):
         return "the address of the model cannot be used."
+    if (is_openai(address) and not key) or (refusal(route) and not searching):
+        return "no cloud model is configured on this server."
     return None
 
 
@@ -214,7 +217,7 @@ def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict 
     Searches the memory store for facts relevant to a decision topic.
     Returns a formatted string ready to inject into the agent prompt.
     """
-    problem = not_sent(preferences)
+    problem = not_sent(preferences, searching=True)
     if problem:
         print(f"[MemoryService] Memories not searched: {problem}", flush=True)
         return ""

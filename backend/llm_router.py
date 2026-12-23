@@ -73,6 +73,11 @@ def _describe(error: Exception, api_key: str, limit: int = 240) -> str:
     return f"{type(error).__name__}: {without_keys(str(error), api_key)[:limit]}"
 
 
+def is_openai(address: str | None) -> bool:
+    """OpenAI itself, whether it is meant by no address or named by its own."""
+    return _server().address_host(address) == "https://api.openai.com:443"
+
+
 @dataclass(frozen=True)
 class RouteConfig:
     provider: str                     # "cloud" | "local"
@@ -88,8 +93,7 @@ class RouteConfig:
 
     @property
     def is_native_openai(self) -> bool:
-        """OpenAI itself, whether it is meant by no address or named by its own."""
-        return self.provider == "cloud" and _server().address_host(self.base_url) == "https://api.openai.com:443"
+        return self.provider == "cloud" and is_openai(self.base_url)
 
 
 def cloud_route() -> RouteConfig:
@@ -104,8 +108,11 @@ def cloud_route() -> RouteConfig:
 
 
 def cloud_available() -> bool:
+    return _has_what_it_needs(cloud_route())
+
+
+def _has_what_it_needs(route: RouteConfig) -> bool:
     """OpenAI needs a key. Another server may work without one."""
-    route = cloud_route()
     return route.api_key != NO_KEY or not route.is_native_openai
 
 
@@ -193,6 +200,8 @@ def refusal(route: RouteConfig) -> str | None:
     """Why nothing is sent on this route, or None. The list of hosts in Settings goes by this too."""
     if route.base_url and not valid_http_url(route.base_url):
         return f"The {route.provider} address is not a valid http(s) URL. It can be corrected under Settings, Server."
+    if not _has_what_it_needs(route):  # OpenAI would refuse the request, but it would have the text
+        return "No cloud model is configured on this server."
     return None
 
 

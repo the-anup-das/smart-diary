@@ -180,8 +180,10 @@ class Embedder:
 class Model:
     def __init__(self):
         self.answer = '{"memory": [{"text": "Has a sister"}, {"text": "Fears heights"}]}'
+        self.asked = 0
 
     def generate_response(self, messages, **kwargs):
+        self.asked += 1
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
@@ -299,3 +301,42 @@ def test_nothing_is_sent_to_an_address_the_app_cannot_use(mem0, monkeypatch, cap
     assert memory_service.storing_problem("user-1", "Dinner with my sister", local) == problem
     assert memory_service.search_memories("user-1", "sister", preferences=local) == ""
     assert mem0.embedder.seen == []
+
+
+NO_CLOUD = "no cloud model is configured on this server."
+
+
+def test_nothing_is_sent_while_no_cloud_model_is_configured(mem0, monkeypatch, capfd):
+    monkeypatch.delenv("OPENAI_API_KEY")
+    for preferences in ({"ai_mode": "cloud"}, {"ai_mode": "local"}):  # the embedder is the cloud provider in both
+        assert memory_service.search_memories("user-1", "sister", preferences=preferences) == ""
+        assert memory_service.ingest_diary_entry("user-1", "Dinner with my sister", "2026-12-20", preferences) is False
+        assert memory_service.storing_problem("user-1", "Dinner with my sister", preferences) == NO_CLOUD
+    assert mem0.embedder.seen == [] and mem0.model.asked == 0
+    assert memory_service.get_all_memories("user-1") == [] and memory_service.delete_all_memories("user-1") is True  # these need neither
+
+
+@pytest.mark.parametrize("address", ["https://api.openai.com/v1", "https://API.openai.com:443/v1"])
+def test_openai_named_as_the_embedder_needs_a_key_too(mem0, monkeypatch, capfd, address):
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", address)
+    assert memory_service.ingest_diary_entry("user-1", "Dinner", "2026-12-20", {"ai_mode": "local"}) is False
+    assert mem0.embedder.seen == []
+
+
+def test_an_embedder_of_its_own_is_searched_without_a_cloud_model(mem0, monkeypatch, capfd):
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://embed-server:8081/v1")
+    memory_service.search_memories("user-1", "sister", preferences={"ai_mode": "cloud"})
+    assert mem0.embedder.seen == ["sister"]
+    assert memory_service.ingest_diary_entry("user-1", "Dinner", "2026-12-20", {"ai_mode": "cloud"}) is False
+    assert mem0.embedder.seen == ["sister"] and mem0.model.asked == 0  # the facts would go to the cloud
+    assert memory_service.ingest_diary_entry("user-1", "Dinner", "2026-12-20", {"ai_mode": "local"}) is True
+
+
+@pytest.mark.parametrize("variables", [{"OPENAI_BASE_URL": "http://gateway:4000/v1"}, {"EMBEDDING_API_KEY": "sk-embed"}])
+def test_another_server_without_a_key_and_a_key_for_the_embedder_alone(mem0, monkeypatch, capfd, variables):
+    monkeypatch.delenv("OPENAI_API_KEY")
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    assert memory_service.ingest_diary_entry("user-1", "Dinner", "2026-12-20", {"ai_mode": "local"}) is True

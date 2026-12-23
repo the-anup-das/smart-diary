@@ -537,3 +537,52 @@ def test_a_web_page_is_not_a_model(serve, test):
     serve(lambda request: httpx.Response(200, text="<html>A web page</html>", headers={"Content-Type": "text/html"}))
     result = test("http://box:5000", "m")
     assert result["ok"] is False and "did not answer like" in result["error"]
+
+
+# ---------------------------------------------------------------- nothing configured
+
+ASK = [{"role": "user", "content": "my diary"}]
+WAYS_TO_ASK = [lambda r: r.text(ASK), lambda r: list(r.stream(ASK)), lambda r: r.structured(Verdict, ASK)]
+
+
+@pytest.fixture()
+def requests(monkeypatch):
+    """Every request that leaves the router; each is refused."""
+    seen, real = [], lr.OpenAI
+
+    def refuse(request):
+        seen.append(request.url.host)
+        return httpx.Response(401, json={"error": {"message": "no"}})
+
+    monkeypatch.setattr(lr, "OpenAI", lambda **options: real(**options, http_client=httpx.Client(transport=httpx.MockTransport(refuse))))
+    return seen
+
+
+@pytest.mark.parametrize("ask", WAYS_TO_ASK)
+@pytest.mark.parametrize("address", ["", OPENAI])
+def test_without_a_cloud_model_the_diary_is_not_sent(requests, monkeypatch, ask, address):
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("OPENAI_BASE_URL", address)
+    with pytest.raises(lr.LLMUnavailable, match="^No cloud model is configured on this server.$"):
+        ask(lr.get_router({"ai_mode": "cloud"}))
+    assert requests == []
+
+
+@pytest.mark.parametrize("ask", WAYS_TO_ASK)
+def test_a_key_removed_later_stops_the_requests(requests, monkeypatch, ask):
+    with pytest.raises(lr.LLMUnavailable):
+        ask(lr.get_router({}))
+    assert requests == ["api.openai.com"]
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    with pytest.raises(lr.LLMUnavailable, match="No cloud model"):
+        ask(lr.get_router({}))
+    assert requests == ["api.openai.com"]
+
+
+@pytest.mark.parametrize("ask", WAYS_TO_ASK)
+def test_another_cloud_server_is_asked_without_a_key(requests, monkeypatch, ask):
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gateway:4000/v1")
+    with pytest.raises(lr.LLMUnavailable):
+        ask(lr.get_router({}))
+    assert requests == ["gateway"]

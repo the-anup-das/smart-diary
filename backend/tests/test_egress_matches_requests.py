@@ -41,6 +41,7 @@ PEOPLE = [
         (None, "cloud", "local"), ((None, None), (OWN, None), (NO_ADDRESS, None), (None, "own-model")), (None, True, False))
 ]
 CLOUDS = [(None, None), (None, "sk-1"), (ROUTER, "sk-1"), (GATEWAY, None), (TYPING_ERROR, "sk-1")]  # address, key
+EMBEDDERS = [(None, None), (None, "sk-2"), (EMBEDDER, None), (SPACE, None)]  # address, key of its own
 LOCAL_MODELS = [(None, None), ("env-model", None), (None, "saved-model")]  # in the environment, saved
 
 
@@ -58,7 +59,7 @@ def save():
 
 @pytest.fixture()
 def environment(monkeypatch):
-    for name in ("LOCAL_LLM_API_KEY", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT", "OPENAI_TIMEOUT", "OPENROUTER_API_KEY", "EMBEDDING_API_KEY",
+    for name in ("LOCAL_LLM_API_KEY", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT", "OPENAI_TIMEOUT", "OPENROUTER_API_KEY",
                  "EMBEDDING_MODEL", "EMBEDDING_DIMS", "QDRANT_HOST", "SMTP_HOST"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(egress.telemetry, "MEM0_TELEMETRY", False)
@@ -133,7 +134,7 @@ def check(person, sent, case):
     if llm_router.wants_local(person) and not llm_router.valid_http_url(server_settings.current().local_base_url):
         if reflection:  # the first one was the fallback
             expected["fallback"] = expected.pop("reflection")
-        expected["reflection"] = ("no usable address", False)
+        expected["reflection"] = ("an unusable address", False)
     expected["voice"] = ("stt-server:8000", False)
 
     assert {flow["id"]: (flow["host"], flow["leaves"]) for flow in report["flows"]} == expected, case
@@ -144,10 +145,10 @@ def check(person, sent, case):
 def test_the_report_names_the_hosts_that_requests_go_to(save, environment, sent, capsys):
     kinds, seen = set(), set()
     for env_address, saved_address, (env_model, saved_model), cloud, embedder, local_by_default in product(
-        (None, BUILT_IN, NAS, RENTED, TYPING_ERROR, SPACE), (None, SAVED), LOCAL_MODELS, CLOUDS, (None, EMBEDDER, NO_ADDRESS, SPACE), (False, True),
+        (None, BUILT_IN, NAS, RENTED, TYPING_ERROR, SPACE), (None, SAVED), LOCAL_MODELS, CLOUDS, EMBEDDERS, (False, True),
     ):
         environment(LOCAL_LLM_BASE_URL=env_address, LOCAL_LLM_MODEL=env_model, OPENAI_BASE_URL=cloud[0], OPENAI_API_KEY=cloud[1],
-                    EMBEDDING_BASE_URL=embedder, USE_LOCAL_LLM="true" if local_by_default else None)
+                    EMBEDDING_BASE_URL=embedder[0], EMBEDDING_API_KEY=embedder[1], USE_LOCAL_LLM="true" if local_by_default else None)
         save({key: value for key, value in (("local_base_url", saved_address), ("local_model", saved_model)) if value})
         in_force = server_settings.current(), server_settings.has_chosen_local_address(), server_settings.has_chosen_local_model()
         if in_force in seen:  # nothing else about the server decides where requests go
@@ -156,5 +157,5 @@ def test_the_report_names_the_hosts_that_requests_go_to(save, environment, sent,
         for person in PEOPLE:
             check(person, sent, (in_force, cloud))
             kinds.add(tuple(map(len, sent(person))))
-    # What the combinations covered: one host for everything, a fallback, and nothing sent at all.
-    assert {(1, 1, 1), (2, 1, 1), (0, 0, 0)} <= kinds
+    # What the combinations covered: one host for everything, a fallback, nothing at all, no memory, and only a search.
+    assert {(1, 1, 1), (2, 1, 1), (0, 0, 0), (1, 0, 0), (0, 0, 1)} <= kinds

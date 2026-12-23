@@ -2,15 +2,18 @@
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
+import memory_service
 import models
 import server_settings
 import startup
+from egress import egress_report
 from llm_router import resolve_route
 from startup import adopt_legacy_local_prefs, run_startup
 
@@ -20,7 +23,7 @@ OLD_CHOICE = {"ai_mode": "local", "local_llm_base_url": BOX, "local_llm_model": 
 
 @pytest.fixture(autouse=True)
 def empty_environment(monkeypatch):
-    for name in ("OWNER_EMAIL", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT", "EMBEDDING_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_KEY", "USE_LOCAL_LLM", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_API_KEY"):
+    for name in ("OWNER_EMAIL", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT", "EMBEDDING_BASE_URL", "EMBEDDING_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_KEY", "USE_LOCAL_LLM", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_API_KEY"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -294,10 +297,13 @@ def test_the_log_says_what_to_do_when_nobody_chose_a_local_server(db_session, ca
 @pytest.mark.parametrize("environment, uses_the_cloud", [
     ({"OPENAI_API_KEY": "sk-1"}, True),
     ({"OPENAI_BASE_URL": "https://openrouter.ai/api/v1"}, True),
+    ({"EMBEDDING_API_KEY": "sk-embed"}, True),  # a key for the embedder alone, and no cloud model
     ({"OPENAI_API_KEY": "sk-1", "EMBEDDING_BASE_URL": "http://embed:8081/v1"}, False),
+    ({"OPENAI_API_KEY": "sk-1", "LOCAL_LLM_BASE_URL": "http://box:808O/v1"}, False),  # mem0 needs an address for the model too
     ({}, False),
 ])
 def test_the_log_says_when_memory_still_uses_the_cloud(db_session, capsys, monkeypatch, environment, uses_the_cloud):
+    """The log, the list of hosts in Settings and what is sent agree."""
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
     add_user(db_session, "a", role="owner")
@@ -305,6 +311,14 @@ def test_the_log_says_when_memory_still_uses_the_cloud(db_session, capsys, monke
     run_startup(db_session)
     out = capsys.readouterr().out
     assert ("Memory indexing still uses the cloud provider" in out) is uses_the_cloud
+
+    person = db_session.get(models.User, "user-desk").preferences
+    listed = [flow["host"] for flow in egress_report(person, None)["flows"] if flow["id"] == "memory_embeddings"]
+    searched = []
+    monkeypatch.setattr(memory_service, "get_memory", lambda preferences: SimpleNamespace(search=lambda query, **options: searched.append(query) or {}))
+    memory_service.search_memories("user-desk", "my question", preferences=person)
+    embeds = uses_the_cloud or "EMBEDDING_BASE_URL" in environment
+    assert bool(searched) is embeds and len(listed) == embeds and (listed == ["embed:8081"]) is ("EMBEDDING_BASE_URL" in environment)
     assert "do not fall back to the cloud model" in out and "text is not sent" not in out
 
 

@@ -12,6 +12,7 @@ import langsmith.utils
 import database
 import memory_service  # before mem0: it turns the usage statistics off unless they were chosen
 import server_settings
+from addresses import UNREADABLE
 from llm_router import cloud_route, refusal, resolve_route, shown_host
 from mem0.memory import telemetry
 
@@ -46,11 +47,12 @@ def egress_report(preferences: dict, stt_base_url: str | None) -> dict:
     if not refusal(route):
         flows.append(_flow("reflection", _REFLECTION, route.host))
     elif route.provider == "local":  # the page takes a missing line to mean that there is no cloud model
-        flows.append({"id": "reflection", "label": _REFLECTION, "host": "no usable address", "leaves": False, "note": None})
+        flows.append({"id": "reflection", "label": _REFLECTION, "host": UNREADABLE, "leaves": False, "note": None})
     if route.fallback_to_cloud and not refusal(cloud):
         flows.append(_flow("fallback", _REFLECTION, cloud.host, "Only when your own model fails."))
     if not memory_service.not_sent(preferences):
         flows.append(_flow("memory_facts", "Building long-term memory", route.host))
+    if not memory_service.not_sent(preferences, searching=True):
         flows.append(_flow("memory_embeddings", "Indexing long-term memory", shown_host(embedder_address)))
     if stt_base_url:
         flows.append(_flow("voice", "Voice recordings", shown_host(stt_base_url)))

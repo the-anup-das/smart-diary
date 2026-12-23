@@ -83,12 +83,13 @@ def test_cloud_mode_reports_what_leaves(monkeypatch):
     ]}
 
 
-def test_local_mode_with_cloud_embedder_is_not_all_local():
+def test_local_mode_with_cloud_embedder_is_not_all_local(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
     report = egress_report(LOCAL, None)
     assert report["all_local"] is False and leaving(report) == ["memory_embeddings"]
 
 
-def test_the_embedder_is_the_cloud_provider_in_use(monkeypatch):
+def test_the_embedder_is_the_cloud_provider_in_use(monkeypatch):  # which may need no key
     monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
     assert flow(egress_report(LOCAL, None), "memory_embeddings")["host"] == "openrouter.ai"
 
@@ -121,12 +122,22 @@ def test_no_fallback_without_a_cloud_key(monkeypatch):
     assert report["all_local"] is True and "fallback" not in [f["id"] for f in report["flows"]]
 
 
-def test_a_fresh_install_with_nothing_configured_still_sends_text_to_openai():
-    """There is no key, but the text is sent all the same, and OpenAI refuses the request. The panel says so. Voice is off."""
-    report = egress_report({}, None)
-    assert report["all_local"] is False
-    assert [(f["id"], f["host"], f["leaves"]) for f in report["flows"]] == [
-        ("reflection", "api.openai.com", True), ("memory_facts", "api.openai.com", True), ("memory_embeddings", "api.openai.com", True)]
+def test_on_a_fresh_install_with_nothing_configured_nothing_leaves():
+    """Nothing is sent without a cloud model, and voice is off. The page takes the empty list to mean just that."""
+    assert egress_report({}, None) == {"all_local": True, "flows": []}
+    assert [f["id"] for f in egress_report({}, STT)["flows"]] == ["voice"]
+
+
+def test_a_local_model_alone_builds_no_memory():
+    """Without an embedder nothing is stored, so the model is not asked for facts either."""
+    report = egress_report(LOCAL, None)
+    assert report["all_local"] is True and [f["id"] for f in report["flows"]] == ["reflection"]
+
+
+def test_an_embedder_alone_is_still_searched(monkeypatch):
+    """The question is indexed to search the memory, before the missing cloud model is noticed."""
+    monkeypatch.setenv("EMBEDDING_BASE_URL", EMBEDDER)
+    assert [f["id"] for f in egress_report({"ai_mode": "cloud"}, None)["flows"]] == ["memory_embeddings"]
 
 
 def test_a_login_in_an_address_is_not_shown(monkeypatch):
