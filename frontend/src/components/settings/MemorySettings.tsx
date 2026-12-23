@@ -2,7 +2,7 @@
 import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
-import { type MemoryStatus, canRebuild, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, REBUILD_SILENT, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
+import { type MemoryStatus, canRebuild, isSwitchedOff, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, REBUILD_SILENT, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
 import { usePersonFetch } from "@/lib/usePersonFetch"
 
 /** What the long-term memory holds, and a button to build it again, for example after its model was changed. */
@@ -58,7 +58,7 @@ export function MemorySettings() {
           {status ? memoryLine(status) : loading ? "Loading…" : "The state of your long-term memory could not be loaded."}
         </p>
       </CardHeader>
-      {status && (
+      {status && !isSwitchedOff(status) && (
         <CardContent className="space-y-3">
           <Button variant="secondary" onClick={handleRebuild} disabled={!canRebuild(status) || starting}>Rebuild memory</Button>
           <div className="space-y-1 text-sm break-words" role="status">

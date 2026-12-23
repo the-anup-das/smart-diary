@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { rememberedUser, rememberUser } from "./currentUser"
-import { deleteAccount } from "./deleteAccount"
+import { deleteAccount, deletionQuestion } from "./deleteAccount"
 
 describe("deleteAccount", () => {
   const stored = new Map<string, string>()
@@ -55,5 +55,12 @@ describe("deleteAccount", () => {
   it("asks for nothing while it is not known whose page it is", async () => {
     expect(await deleteAccount({ id: null })).toBe(false)
     expect(asked).toEqual([])
+  })
+
+  it("tells the owner what happens to the server", () => {
+    const question = "Are you SURE you want to permanently delete your account and all entries? This action cannot be undone."
+    expect(deletionQuestion(false)).toBe(question)
+    expect(deletionQuestion(true)).toBe(`${question}\n\nYou are the owner. The person who has been writing here the longest becomes the owner. ` +
+      "If you are the last person, the saved API keys are deleted too.")
   })
 })

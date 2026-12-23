@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { type MemoryStatus, type Rebuild, canRebuild, loadMemoryStatus, memoryLine, pollRebuild, rebuildLine, startRebuild, withRebuild } from "./memoryRebuild"
+import { type MemoryStatus, type Rebuild, canRebuild, isSwitchedOff, loadMemoryStatus, memoryLine, pollRebuild, rebuildLine, startRebuild, withRebuild } from "./memoryRebuild"
 
 const rebuild = (over: Partial<Rebuild> = {}): Rebuild => ({ state: "idle", done: 0, total: 0, error: null, failed_entries: 0, ...over })
 const status = (over: Partial<Rebuild> = {}): MemoryStatus => ({
@@ -29,6 +29,15 @@ describe("the memory card's text", () => {
     const away = { ...status(), memories: 0, available: false }
     expect(memoryLine(away)).toBe("Your long-term memory cannot be reached right now.")
     expect(canRebuild(away)).toBe(false)
+  })
+
+  it("tells a memory that is switched off from one that cannot be reached", () => {
+    const off = { ...status(), memories: 0, available: false, enabled: false }
+    expect(memoryLine(off)).toBe("Long-term memory is switched off on this server.")
+    expect(isSwitchedOff(off)).toBe(true)
+    const away = { ...off, enabled: true }
+    expect(memoryLine(away)).toBe("Your long-term memory cannot be reached right now.")
+    expect([isSwitchedOff(away), isSwitchedOff(status())]).toEqual([false, false])
   })
 
   it("offers a rebuild when none is running, also on a server that does not say whether the memory can be reached", () => {
@@ -87,7 +96,11 @@ describe("startRebuild", () => {
 describe("withRebuild", () => {
   it("shows a rebuild that vanished as stopped: the server was restarted", () => {
     const running = status({ state: "running", done: 3, total: 12 })
-    expect(withRebuild(running, status()).rebuild).toMatchObject({ state: "failed", error: "the server was restarted." })
+    expect(withRebuild(running, status()).rebuild).toMatchObject({ state: "failed", error: "the server was restarted. Your memory may be incomplete. Start the rebuild again." })
+    expect(rebuildLine(withRebuild(running, status()).rebuild)).toEqual({
+      ok: false,
+      text: "The rebuild stopped: the server was restarted. Your memory may be incomplete. Start the rebuild again.",
+    })
     expect(withRebuild(running, status({ state: "done" }))).toEqual(status({ state: "done" }))
     expect(withRebuild(status(), status())).toEqual(status())
     expect(withRebuild(null, status())).toEqual(status())

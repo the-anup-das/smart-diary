@@ -4,9 +4,10 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { Download, AlertTriangle, Upload } from "lucide-react"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
-import { deleteAccount } from "@/lib/deleteAccount"
+import { deleteAccount, deletionQuestion } from "@/lib/deleteAccount"
 import { importMessage } from "@/lib/importMessage"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { loadServerSettings } from "@/lib/serverSettings"
 import { usePerson, usePersonFetch } from "@/lib/usePersonFetch"
 import { MemorySettings } from "./MemorySettings"
 
@@ -88,7 +89,7 @@ export function DataSettings() {
       
       if (res.ok) {
         const result = await res.json()
-        alert(importMessage(result))
+        alert(importMessage(result, data))
         window.location.reload()
       } else if (res.status !== 401) { // then the page goes to whoever is signed in
         alert("Failed to import data. Please check the file format.")
@@ -101,8 +102,10 @@ export function DataSettings() {
   }
 
   const handleDelete = async () => {
-    const confirmed = window.confirm("Are you SURE you want to permanently delete your account and all entries? This action cannot be undone.")
-    if (!confirmed) return
+    setDeleting(true)
+    const server = await loadServerSettings()
+    setDeleting(false)
+    if (!window.confirm(deletionQuestion(server?.role === "owner"))) return
 
     const finalConfirm = window.prompt("Type 'DELETE' to confirm account deletion.")
     if (finalConfirm !== "DELETE") {

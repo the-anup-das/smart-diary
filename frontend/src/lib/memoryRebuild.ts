@@ -2,22 +2,28 @@ import { fetchFresh } from "./fetcher"
 import { detailOf } from "./serverSettings"
 
 export type Rebuild = { state: "idle" | "running" | "done" | "failed"; done: number; total: number; error: string | null; failed_entries?: number }
-/** While the memory cannot be reached, `available` is false and `memories` is 0 whatever it holds. Older servers do not say. */
+/**
+ * While the memory cannot be reached or is switched off, `available` is false and `memories` is 0 whatever it holds.
+ * `enabled` is false when it is switched off. Older servers say neither.
+ */
 export type MemoryStatus = {
   embedding_model: string
   embedding_host: string
   memories: number
   analysed_entries: number
   available?: boolean
+  enabled?: boolean
   rebuild: Rebuild
 }
 
 export const REBUILD_QUESTION =
   "Rebuild your long-term memory? This reads every analysed entry again with the current model and can take a while."
 
+export const isSwitchedOff = (status: MemoryStatus) => status.enabled === false
+
 export const memoryLine = (status: MemoryStatus) =>
-  status.available === false
-    ? "Your long-term memory cannot be reached right now."
+  isSwitchedOff(status) ? "Long-term memory is switched off on this server."
+    : status.available === false ? "Your long-term memory cannot be reached right now."
     : `Long-term memory: ${status.memories} facts from ${status.analysed_entries} analysed entries, indexed with ${status.embedding_model}.`
 
 export const canRebuild = (status: MemoryStatus) => status.available !== false && status.rebuild.state !== "running"
@@ -52,7 +58,7 @@ export async function startRebuild(fetchImpl: typeof fetch): Promise<{ started: 
 /** The status after `before`. The server forgets a rebuild only when it is restarted, which also ends the rebuild. */
 export const withRebuild = (before: MemoryStatus | null, status: MemoryStatus): MemoryStatus =>
   before?.rebuild.state === "running" && status.rebuild.state === "idle"
-    ? { ...status, rebuild: { ...before.rebuild, state: "failed", error: "the server was restarted." } }
+    ? { ...status, rebuild: { ...before.rebuild, state: "failed", error: "the server was restarted. Your memory may be incomplete. Start the rebuild again." } }
     : status
 
 export const REBUILD_SILENT = "No answer from the server. The rebuild may still be running."
