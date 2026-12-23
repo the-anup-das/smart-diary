@@ -22,9 +22,7 @@ router = APIRouter()
 def _get_date_range(range_str: str):
     """Compute start date based on the range filter."""
     now = datetime.utcnow()
-    if range_str == "day":
-        return now.replace(hour=0, minute=0, second=0, microsecond=0)
-    elif range_str == "week":
+    if range_str == "week":
         return now - timedelta(days=7)
     elif range_str == "month":
         return now - timedelta(days=30)
@@ -36,10 +34,7 @@ def _get_date_range(range_str: str):
 def _get_previous_range(range_str: str):
     """Compute start/end date for the PREVIOUS period (for trend comparison)."""
     now = datetime.utcnow()
-    if range_str == "day":
-        start = (now - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-        end = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    elif range_str == "week":
+    if range_str == "week":
         start = now - timedelta(days=14)
         end = now - timedelta(days=7)
     elif range_str == "month":
@@ -52,6 +47,23 @@ def _get_previous_range(range_str: str):
         return None, None
     return start, end
 
+
+def _current_period(range_str: str, local_today: date) -> list:
+    """Conditions selecting the entries of the chosen range. A day is the viewer's own; longer ranges go by timestamp."""
+    if range_str == "day":
+        return [models.JournalEntry.entry_day == local_today.isoformat()]
+    return [models.JournalEntry.date >= _get_date_range(range_str)]
+
+
+def _previous_period(range_str: str, local_today: date) -> list:
+    """Conditions selecting the period before the chosen range; empty when there is none."""
+    if range_str == "day":
+        return [models.JournalEntry.entry_day == (local_today - timedelta(days=1)).isoformat()]
+    start, end = _get_previous_range(range_str)
+    if not start:
+        return []
+    return [models.JournalEntry.date >= start, models.JournalEntry.date < end]
+
 @router.get("/api/insights")
 def get_insights(
     range: str = Query(default="week", pattern="^(day|week|month|year|all)$"),
@@ -59,7 +71,6 @@ def get_insights(
     user_id: str = Depends(verify_session),
     db: Session = Depends(get_db)
 ):
-    start_date = _get_date_range(range)
     offset = timedelta(minutes=tz_offset)
     local_today = (datetime.utcnow() + offset).date()
     
@@ -81,7 +92,7 @@ def get_insights(
         .options(joinedload(models.JournalEntry.feedback))
         .filter(
             models.JournalEntry.user_id == user_id,
-            models.JournalEntry.date >= start_date,
+            *_current_period(range, local_today),
             models.JournalEntry.is_deleted == False
         )
         .order_by(models.JournalEntry.date.asc())
@@ -172,14 +183,13 @@ def get_insights(
     
     # --- Mood trend vs. previous period ---
     mood_trend = None
-    prev_start, prev_end = _get_previous_range(range)
-    if prev_start and prev_end and analyzed_count > 0:
+    previous_period = _previous_period(range, local_today)
+    if previous_period and analyzed_count > 0:
         prev_entries = (
             db.query(models.JournalEntry)
             .filter(
                 models.JournalEntry.user_id == user_id,
-                models.JournalEntry.date >= prev_start,
-                models.JournalEntry.date < prev_end
+                *previous_period
             )
             .all()
         )
@@ -243,14 +253,13 @@ def get_insights(
     # --- Wellbeing profile: six capacities on one 0-100 scale, this period vs. the previous one ---
     current_feedbacks = [e.feedback for e in entries if e.feedback]
     previous_feedbacks = []
-    if prev_start and prev_end:
+    if previous_period:
         previous_feedbacks = [
             pe.feedback for pe in (
                 db.query(models.JournalEntry)
                 .filter(
                     models.JournalEntry.user_id == user_id,
-                    models.JournalEntry.date >= prev_start,
-                    models.JournalEntry.date < prev_end,
+                    *previous_period,
                     models.JournalEntry.is_deleted == False,
                 )
                 .all()

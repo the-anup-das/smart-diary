@@ -177,3 +177,20 @@ def test_weekly_review_names_entry_days_and_keeps_preferences_changed_meanwhile(
     preferences = db_session.get(models.User, TEST_USER).preferences
     assert preferences["theme"] == "dark"
     assert preferences["weekly_review_cache"]["data"]["narrative"] == "n"
+
+
+@pytest.mark.parametrize("now, tz_offset, today, yesterday", [
+    (datetime(2026, 12, 24, 3), -600, "2026-12-23", "2026-12-22"),  # 17:00 local, UTC already on the next day
+    (datetime(2026, 12, 23, 20), 780, "2026-12-24", "2026-12-23"),  # 09:00 local, UTC still on the day before
+])
+def test_the_day_range_is_the_viewers_own_day(client, db_session, monkeypatch, now, tz_offset, today, yesterday):
+    monkeypatch.setattr(FrozenDatetime, "utcnow", classmethod(lambda cls: now))
+    _entry(db_session, today, mood=8)
+    _entry(db_session, yesterday, mood=5)
+
+    data = client.get(f"/api/insights?range=day&tz_offset={tz_offset}").json()
+
+    assert [t["date"] for t in data["timeline"]] == [today]
+    assert data["targets"]["daily_words"]["current"] == 3
+    assert data["summary"]["moodTrend"] == 3.0
+    assert (data["wellbeing"]["entries"], data["wellbeing"]["previousEntries"]) == (1, 1)
