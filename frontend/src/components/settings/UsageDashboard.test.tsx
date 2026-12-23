@@ -8,7 +8,7 @@ const read = (stats: Parameters<typeof CostCard>[0]["stats"]) =>
 describe("the cost on the usage page", () => {
   it("is not given without prices, and the server says why", () => {
     const note = "No prices are saved for this model, so no estimate is shown."
-    expect(read({ cost_known: false, estimated_cost_usd: null, cost_note: note })).toBe(`|Estimated Cost|No estimate|${note}|`)
+    expect(read({ cost_known: false, estimated_cost_usd: 0, cost_note: note })).toBe(`|Estimated Cost|No estimate|${note}|`)
   })
 
   it("is given with where the prices come from", () => {

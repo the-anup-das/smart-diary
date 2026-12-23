@@ -8,9 +8,9 @@ interface UsageStats {
   completion_tokens: number
   total_tokens: number
   analysis_count: number
-  /** Missing from older servers, which always gave an estimate. */
+  /** Whether the estimate below means anything. Missing from older servers, which always gave one. */
   cost_known?: boolean
-  estimated_cost_usd: number | null
+  estimated_cost_usd: number
   cloud_tokens?: number
   local_tokens?: number
   local_analysis_count?: number
@@ -108,7 +108,7 @@ export function CostCard({ stats }: { stats: Pick<UsageStats, "cost_known" | "es
     <UsageCard
       icon={<Coins className="w-5 h-5 text-emerald-500" />}
       label="Estimated Cost"
-      value={stats.cost_known === false ? "No estimate" : `$${stats.estimated_cost_usd?.toFixed(4)}`}
+      value={stats.cost_known === false ? "No estimate" : `$${stats.estimated_cost_usd.toFixed(4)}`}
       subtext={stats.cost_note ?? ""}
     />
   )
