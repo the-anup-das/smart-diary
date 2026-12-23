@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 import models
 from database import get_db
-from revisions import MAX_REVISIONS, snapshot_if_needed
+from revisions import MAX_REVISIONS, is_blank, snapshot_if_needed
 from routers import entries, users
 from routers.auth import verify_session
 
@@ -379,6 +379,38 @@ def test_an_imported_day_continues_the_version_count_of_its_deleted_entry(import
     for version in (1, 2):
         assert save(import_client, "<p>typed into the old page</p>", base=version).status_code == 409
     assert live_entries(db_session)[0].content == "<p>from the archive</p>"
+
+
+@pytest.mark.parametrize("content, blank", [
+    ("", True), ("<p></p>", True), ("<p>&nbsp; <br></p><hr>", True), ("<p>\u200b</p>", True),
+    ("<p>a</p>", False), ("<p>चाय</p>", False), ("<p>&lt;</p>", False), ("<p>🙂</p>", False), ('<p></p><IMG src="x">', False),
+])
+def test_what_counts_as_a_blank_entry(content, blank):
+    assert is_blank(content) is blank
+
+
+def test_imported_text_takes_the_place_of_a_blank_entry(client, db_session):
+    blank = save(client, "<p>&nbsp;</p>").json()
+    body = import_entries(client, row("a", "<p>from the archive</p>", feedback={"moodScore": 6}))
+    assert body["entries_imported"] == 1
+    entry, = live_entries(db_session)
+    assert (entry.id, entry.content, entry.version) == (blank["id"], "<p>from the archive</p>", 2)
+    assert entry.feedback.mood_score == 6 and stored_revisions(db_session) == []
+    assert save(client, "<p>typed on the blank page</p>", base=1).status_code == 409
+
+
+def test_a_blank_row_never_hides_or_joins_a_text(client, db_session):
+    body = import_entries(client, row("a", "<p></p>"), row("b", "<p>words</p>"), row("c", "<p> </p>"))
+    assert body["entries_imported"] == 2
+    entry, = live_entries(db_session)
+    assert (entry.content, entry.version) == ("<p>words</p>", 2) and stored_revisions(db_session) == []
+
+
+def test_an_entry_that_is_only_an_image_keeps_its_place(client, db_session):
+    save(client, '<img src="x">')
+    import_entries(client, row("a", "<p>from the archive</p>"))
+    assert live_entries(db_session)[0].content == '<img src="x">'
+    assert stored_revisions(db_session) == [("<p>from the archive</p>", "import")]
 
 
 def test_importing_the_same_day_twice_stores_no_duplicate(import_client, db_session):

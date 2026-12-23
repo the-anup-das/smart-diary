@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session, joinedload
 from datetime import datetime
 from pydantic import BaseModel
 from database import get_db
-from day_entries import entry_for_day, locked, next_version
+from day_entries import entry_for_day, locked, next_version, replace_content
 import days
 import models
 from revisions import newest_first, plain_text, snapshot_if_needed
@@ -33,12 +33,6 @@ def _own_entry(db: Session, user_id: str, entry_id: str, lock: bool = False):
     if not entry:
         raise HTTPException(status_code=404, detail="Entry not found")
     return entry
-
-
-def _replace_content(entry: models.JournalEntry, content: str) -> None:
-    entry.content = content
-    entry.version += 1
-    entry.updated_at = datetime.utcnow()
 
 
 def _stale_entry(entry: models.JournalEntry) -> HTTPException:
@@ -78,7 +72,7 @@ def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: 
             raise _stale_entry(entry)
         if entry.content != data.content:
             snapshot_if_needed(db, entry, data.content, versioned=data.base_version is not None)
-            _replace_content(entry, data.content)
+            replace_content(entry, data.content)
     else:
         entry = models.JournalEntry(
             user_id=user_id, content=data.content, entry_day=day, date=days.day_anchor(day),
@@ -355,7 +349,7 @@ def restore_revision(entry_id: str, revision_id: str, user_id: str = Depends(ver
         raise HTTPException(status_code=404, detail="Version not found")
     if entry.content != revision.content:
         snapshot_if_needed(db, entry, revision.content, force_reason="restore", restoring=revision)
-        _replace_content(entry, revision.content)
+        replace_content(entry, revision.content)
     restored = {"success": True, "id": entry.id, "version": entry.version, "content": entry.content}  # as in upsert_entry
     db.commit()
     return restored

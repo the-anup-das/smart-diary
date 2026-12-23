@@ -1,4 +1,6 @@
-"""Finding the entry that holds a writer's day, for every router that writes one."""
+"""Finding and changing the entry that holds a writer's day, for every router that writes one."""
+from datetime import datetime
+
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -27,3 +29,9 @@ def next_version(db: Session, user_id: str, day: str) -> int:
         models.JournalEntry.user_id == user_id, models.JournalEntry.entry_day == day
     ).scalar()
     return (highest or 0) + 1
+
+
+def replace_content(entry: models.JournalEntry, content: str) -> None:
+    entry.content = content
+    entry.version += 1
+    entry.updated_at = datetime.utcnow()

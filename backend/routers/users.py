@@ -2,11 +2,11 @@ from fastapi import APIRouter, Depends, HTTPException, status, Response
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
-from day_entries import entry_for_day, next_version
+from day_entries import entry_for_day, next_version, replace_content
 import models
 import days
 from preferences_store import apply_preference_patch, merge_client_preferences
-from revisions import KEEP_ALWAYS, keep_imported_text
+from revisions import KEEP_ALWAYS, is_blank, keep_imported_text
 from .auth import verify_session
 from pydantic import BaseModel
 from typing import Dict, Any, Optional, List
@@ -299,10 +299,14 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
             own_day = None
         entry_date = _parse(entry_data.date) or own_day or datetime.utcnow()
         entry_day = (own_day or entry_date).strftime("%Y-%m-%d")
-        # A day holds one live entry. If it has one, the imported text is kept as an earlier version of it.
+        # A day holds one live entry. If it has one, the imported text is kept as an earlier version of it,
+        # or takes its place when it is blank.
         # An entry that was deleted when it was exported stays deleted and has no say in who holds the day.
         entry = None if entry_data.isDeleted else entry_for_day(db, user_id, entry_day, lock=True)
-        if entry:
+        if entry and is_blank(entry.content) and not is_blank(entry_data.content):
+            replace_content(entry, entry_data.content)
+            stored = True
+        elif entry:
             stored = keep_imported_text(db, entry, entry_data.content)
         else:
             entry = models.JournalEntry(

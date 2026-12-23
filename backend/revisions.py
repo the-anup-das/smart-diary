@@ -1,4 +1,5 @@
 """Earlier versions of an entry, kept so that replaced text can be brought back."""
+import html
 import re
 from datetime import datetime, timedelta
 
@@ -16,6 +17,12 @@ KEEP_ALWAYS = ("merge", "import", "conflict")
 
 def plain_text(content: str | None) -> str:
     return re.sub(r"<[^>]*>?", "", content or "")
+
+
+def is_blank(content: str | None) -> bool:
+    """No text and no image."""
+    text = html.unescape(plain_text(content)).replace("\u200b", "").replace("\ufeff", "")
+    return not text.strip() and "<img" not in (content or "").lower()
 
 
 def lost_chars(old: str, new: str) -> int:
@@ -92,9 +99,10 @@ def keep_imported_text(
 ) -> bool:
     """Keep text from an archive beside the entry that already holds its day. Does not commit.
 
-    Returns False when the text is already there: as the entry itself, or as a revision that is never trimmed.
+    Returns False when there is nothing to keep: the text is blank, or it is already there, as the entry itself or
+    as a revision that is never trimmed.
     """
-    if entry.content == content:
+    if entry.content == content or is_blank(content):
         return False
     db.flush()
     if _kept_for_good(db, entry, content):
