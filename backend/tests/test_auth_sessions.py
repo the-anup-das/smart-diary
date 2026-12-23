@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
+import bcrypt
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -141,6 +142,52 @@ def test_closed_signup_with_a_named_owner_lets_in_only_that_address_and_then_nob
         r = register(other_client, address)
         assert (r.status_code, r.json()) == (403, {"detail": CLOSED})
     assert client.get("/api/auth/options").json() == {"registration_open": False}
+
+
+# ── Another spelling of the address ─────────────────────────────────────────
+
+@pytest.fixture()
+def links(monkeypatch):
+    """The reset links that were sent, with the address each went to."""
+    sent = []
+    monkeypatch.setattr(auth, "_send_reset_link", lambda email, url: sent.append((email, url)))
+    return sent
+
+
+def add_account(db, address, password):
+    db.add(models.User(id=address, email=address, password=bcrypt.hashpw(password.encode(), bcrypt.gensalt(4)).decode()))
+    db.commit()
+
+
+def sign_in(client, address, password):
+    return client.post("/api/auth/login", json={"email": address, "password": password})
+
+
+def ask_for_link(client, address):
+    return client.post("/api/auth/forgot-password", json={"email": address})
+
+
+@pytest.mark.parametrize("typed", ["ann@x.io", "ANN@X.IO", "  Ann@x.io "])
+def test_the_only_account_with_an_address_is_found_however_it_is_typed(client, db_session, links, typed):
+    add_account(db_session, "Ann@x.io", "secret1")
+    assert sign_in(client, typed, "secret1").json() == {"success": True, "userId": "Ann@x.io"}
+    ask_for_link(client, typed)
+    [(address, _)] = links
+    assert address == "Ann@x.io"  # the account's own address, never the one that was typed
+
+
+def test_with_look_alikes_only_the_exact_address_counts(client, db_session, links):
+    add_account(db_session, "Ann@x.io", "secret1")
+    add_account(db_session, "ann@x.io", "secret2")
+    assert sign_in(client, "Ann@x.io", "secret1").json()["userId"] == "Ann@x.io"
+    assert sign_in(client, "ann@x.io", "secret2").json()["userId"] == "ann@x.io"
+    assert sign_in(client, "ann@x.io", "secret1").status_code == 401
+    ask_for_link(client, "ann@x.io")
+    assert [address for address, _ in links] == ["ann@x.io"]
+    # A third spelling could mean either of them, and is answered like an address nobody has.
+    assert sign_in(client, "ANN@x.io", "secret1").json() == sign_in(client, "nobody@x.io", "secret1").json()
+    assert ask_for_link(client, "ANN@x.io").json() == ask_for_link(client, "nobody@x.io").json() == ask_for_link(client, "ann@x.io").json()
+    assert [address for address, _ in links] == ["ann@x.io", "ann@x.io"]
 
 
 # ── Signing out ─────────────────────────────────────────────────────────────

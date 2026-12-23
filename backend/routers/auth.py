@@ -103,6 +103,18 @@ def _send_reset_link(email: str, reset_url: str):
         server.send_message(msg)
 
 
+def _account_for(db: Session, address: str) -> models.User | None:
+    """The account with this address as typed. Failing that, the only one it matches without regard to case and outer
+    spaces: signing up with another spelling is refused, so the person could not get in otherwise."""
+    from ownership import same_address  # here, because ownership imports this module
+
+    exact = db.query(models.User).filter(models.User.email == address).first()
+    if exact:
+        return exact
+    matches = [id for id, email in db.query(models.User.id, models.User.email) if same_address(email, address)]
+    return db.query(models.User).filter(models.User.id == matches[0]).first() if len(matches) == 1 else None
+
+
 def _has_accounts(db: Session) -> bool:
     return db.query(models.User.id).first() is not None
 
@@ -142,7 +154,7 @@ def register(user: UserCreate, response: Response, db: Session = Depends(get_db)
 
 @router.post("/api/auth/login", status_code=status.HTTP_200_OK, dependencies=[Depends(rate_limit("login", 10, 300))])
 def login(user: UserLogin, response: Response, db: Session = Depends(get_db)):
-    db_user = db.query(models.User).filter(models.User.email == user.email).first()
+    db_user = _account_for(db, user.email)
     is_valid = False
     if db_user:
         try:
@@ -172,7 +184,7 @@ def logout_all(response: Response, user_id: str = Depends(verify_session), db: S
 
 @router.post("/api/auth/forgot-password", status_code=status.HTTP_200_OK, dependencies=[Depends(rate_limit("forgot", 3, 900))])
 def forgot_password(payload: ForgotPassword, db: Session = Depends(get_db)):
-    db_user = db.query(models.User).filter(models.User.email == payload.email).first()
+    db_user = _account_for(db, payload.email)
     if db_user:
         reset_token = jwt.encode(
             {
@@ -186,7 +198,8 @@ def forgot_password(payload: ForgotPassword, db: Session = Depends(get_db)):
         )
         app_url = os.getenv("APP_URL", "http://localhost:3000").rstrip("/")
         try:
-            _send_reset_link(payload.email, f"{app_url}/reset-password?token={reset_token}")
+            # To the account's own address: the one that was typed can be somebody else's mailbox.
+            _send_reset_link(db_user.email, f"{app_url}/reset-password?token={reset_token}")
         except Exception as e:
             print(f"[password-reset] Failed to deliver reset email: {e}")
     # Identical response whether or not the account exists — don't leak membership
