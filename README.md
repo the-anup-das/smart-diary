@@ -280,6 +280,8 @@ To install one of them:
 - **OpenMediaVault:** copy `notebook.env.example` to `notebook.env`, fill it in, and run the command. The data goes to `/AppData/notebook`.
 - **Portainer:** under **Stacks**, add a stack with the text of `docker-compose.nas.yml`. Enter at least `JWT_SECRET` and your `OPENAI_API_KEY`, which can be empty, as environment variables, and deploy it.
 
+Then open `http://<address of the NAS>:3000` and register **at once**: the first account is the owner, whoever creates it.
+
 > [!WARNING]
 > **With `docker-compose.nas.yml`, never leave out `-f docker-compose.nas.yml`.** Without it, Docker starts the first setup from the same folder, with a database of its own, and the diary looks empty. It is still there: run your own command again. To rule this out, add the line `COMPOSE_FILE=docker-compose.nas.yml` to `.env`.
 
@@ -329,7 +331,7 @@ Chat, decisions and the 3-Minute Reset look things up in a long-term memory. A s
 - the topic of every decision you analyse
 - the first 400 characters of the entry when you start a 3-Minute Reset
 
-**`docker-compose.nas.yml` and Portainer have no long-term memory,** because Qdrant, which stores it, is not part of that setup. Nothing of the above is sent there. Skip this section, and do not run its commands. If you run a Qdrant of your own, set `QDRANT_HOST` to its name or address. That switches the memory on, and the list above applies to you too.
+**`docker-compose.nas.yml` and Portainer have no long-term memory,** because Qdrant, which stores it, is not part of that setup. Nothing of the above is sent there. Skip this section, and do not run its commands. If you run a Qdrant of your own, set `QDRANT_HOST` to its host name or address, without `http://` and without a port. That switches the memory on, and the list above applies to you too.
 
 In Windows PowerShell, write `curl.exe` instead of `curl` in the commands below.
 
@@ -358,10 +360,17 @@ In Windows PowerShell, write `curl.exe` instead of `curl` in the commands below.
 ```bash
 curl http://localhost:6333/collections
 ```
-`diary_memories` belongs to `text-embedding-3-small`, the usual cloud model. The others have their model's name at the end, such as `diary_memories_qwen3_embedding_0_6b`. Remove one **only if its model is no longer the one under Server**:
+`diary_memories` belongs to `text-embedding-3-small`, the usual cloud model. The others have their model's name at the end, such as `diary_memories_qwen3_embedding_0_6b`. A name that ends in `_entities` belongs to the name before it, and goes or stays with it.
+
+**Touch only names that begin with `diary_memories`.** Everything else belongs to other programs or to mem0, the memory library.
+
+**Go on only if the model under Settings > Server > Memory indexing is not `text-embedding-3-small`.** This removes the memory of that model and its `_entities`, for everyone:
 ```bash
 curl -X DELETE http://localhost:6333/collections/diary_memories
+curl -X DELETE http://localhost:6333/collections/diary_memories_entities
 ```
+If there was no `_entities`, the second answer says `false`. To remove the memory of another model that is no longer in use, put its name into both lines instead.
+
 If you removed the wrong one, restart the backend, and everyone rebuilds. Your entries are not touched.
 
 To start the model together with everything else from now on, add `COMPOSE_PROFILES=local-embed` to your settings file. With the bundled server too, it is `COMPOSE_PROFILES=local-ai,local-embed`.
@@ -426,7 +435,7 @@ Your own network means private addresses such as `192.168.1.20`, names without a
 1. The owner sets [a model of your own](#-your-own-model-local-ai) as the local model, turns on **Use the local model by default** and turns off the fallback.
 2. With `docker-compose.yml` or OpenMediaVault, the owner also [keeps the long-term memory local](#keep-the-long-term-memory-local). The other setups have none.
 3. Everyone who has chosen before chooses **Local** and turns off **Fall back to the cloud model**.
-4. Leave `OPENAI_API_KEY` empty, and remove a key saved under **Server**. Then there is no cloud model to fall back to.
+4. The owner leaves `OPENAI_API_KEY` empty, removes a key saved under **Server**, and sets **Cloud model** to **OpenAI** there. OpenAI without a key counts as no cloud model, and nothing is sent. Any other address counts as usable without a key, and text would still be sent there.
 5. Each person checks that the list says `Nothing`.
 
 Not in the list:
@@ -514,9 +523,9 @@ The app runs from the downloaded folder, so `git pull` alone can already start t
    git status --short
    ```
    If no line starts with ` M`, go on with step 3. If ` M docker-compose.yml` is there, `git diff docker-compose.yml` shows your changes. Move them out of the file, while Notebook keeps running:
-   - **A `JWT_SECRET` of your own:** put it into `.env` as `JWT_SECRET=...`. Nobody has to sign in again.
+   - **A `JWT_SECRET` of your own:** put it into `.env`. Replace the `JWT_SECRET` line that is there, because with two lines the last one counts. Nobody has to sign in again.
    - **A folder for the database:** put it into `docker-compose.override.yml`, as shown under [NAS Deployment](#nas-deployment-openmediavaultsynologyqnap). **Without this step the diary would look empty.**
-   - **Anything else** goes into the same file, in the same shape. For `ports`, write `ports: !override`, or the old ones are used too.
+   - **Anything else** goes into the same file, in the same shape. For `ports`, write `ports: !override`, or the old ones are used too. This needs Docker Compose 2.24.4 or newer; `docker compose version` shows yours.
 
    Then put the original back and check that your folder is still named:
    ```bash
@@ -541,7 +550,7 @@ The old compose file does not pass the two lines on. **Get the new file before t
    curl -fL -o docker-compose.nas.yml https://raw.githubusercontent.com/the-anup-das/smart-diary/main/docker-compose.nas.yml
    diff my-old-compose.yml docker-compose.nas.yml
    ```
-   If you had changed something, such as the folder of the database, make the same change in the new file. **Otherwise the diary would look empty.**
+   If you had changed something, such as the folder of the database, make the same change in the new file. **Otherwise the diary would look empty.** If you had added a Qdrant to it, also set `QDRANT_HOST` in `.env` to the name of that service: without it, the long-term memory is now off.
 3. Get the new images and start them:
    ```bash
    docker compose -f docker-compose.nas.yml pull
@@ -554,7 +563,7 @@ The old stack does not pass the two lines on. **Update the stack's text before t
 1. Make the backup described above. Then open **Stacks** and your stack.
 2. **If the stack has an Editor tab:**
    - Copy its text somewhere, and replace it with the new [`docker-compose.nas.yml`](./docker-compose.nas.yml). Make your own changes again, such as the folder of the database.
-   - Under **Environment variables**, add `DIARY_TIMEZONE`, and `OWNER_EMAIL` if you need it.
+   - Under **Environment variables**, add `DIARY_TIMEZONE`, and `OWNER_EMAIL` if you need it. If you had added a Qdrant, also add `QDRANT_HOST` with the name of that service.
    - Select **Update the stack**. If it offers to pull the images again, turn that on.
 3. **If the stack comes from Git:**
    - Under **Edit stack settings**, add the same variables. Leave **Redeploy** off, and save.
@@ -630,12 +639,18 @@ On `v0.1.6` this setup passes on only your OpenAI key. It ignores the other line
    CHAT_MODEL=name-of-your-model
    ```
    The last two send the text to your own server. Leave them as they are only if it may go to the provider they name.
+
+   With `docker-compose.nas.yml` or Portainer, and no Qdrant of your own, add this line too:
+   ```env
+   QDRANT_HOST=qdrant
+   ```
+   It keeps the memory off. Without it, `v0.1.6` builds one inside its container, keeps entries and facts there as text, and sends entries to the provider for indexing.
 2. Start it:
    - **`docker-compose.nas.yml`:** `docker compose -f docker-compose.nas.yml up -d`
    - **OpenMediaVault:** `docker compose --env-file notebook.env up -d`
    - **Portainer:** **Update the stack**. For a stack from Git, turn on **Redeploy** when you save the variables.
 
-**To return to the new version,** set `VERSION=latest`, **change `OPENAI_BASE_URL` and `CHAT_MODEL` back to what they were**, and start it the same way.
+**To return to the new version,** set `VERSION=latest`, **change `OPENAI_BASE_URL` and `CHAT_MODEL` back to what they were**, take out the `QDRANT_HOST` line if you added it, and start it the same way.
 
 #### On the Previous Version
 Reload every open page of the app.
