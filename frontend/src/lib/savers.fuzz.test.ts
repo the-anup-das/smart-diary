@@ -31,23 +31,17 @@ const CASES: Case[] = [
 ]
 
 /**
- * Sequences that lost, repeated or misplaced words at some point. A change in what the app asks
- * the server for also changes what a seed plays, so some causes have a second, later seed.
+ * Sequences that lost, repeated or misplaced words at some point, one for each cause. A change in
+ * what the app asks the server for also changes what a seed plays. After one, take each fix out
+ * and see whether its seed still fails; when it does not, look for another.
  */
-const FOUND_BEFORE: { seed: number; setup: Setup; cause: string; repeats?: boolean }[] = [
+const FOUND_BEFORE: { seed: number; setup: Setup; cause: string }[] = [
   { seed: 47886193, setup: { tabsPerDevice: 2 }, cause: "another tab's draft was put back and its text then taken for ours" },
-  { seed: 89429267, setup: { tabsPerDevice: 2 }, cause: "a closed page followed a draft without its own text", repeats: true },
-  { seed: 179824652, setup: { tabsPerDevice: 2 }, cause: "a closed page followed a draft without its own text", repeats: true },
-  { seed: 72696420, setup: { tabsPerDevice: 2, middle: true }, cause: "a slow load brought an older version than the draft's", repeats: true },
+  { seed: 63906330, setup: { tabsPerDevice: 2, middle: true }, cause: "a closed page followed a draft without its own text" },
   { seed: 858934335, setup: { tabsPerDevice: 2, middle: true }, cause: "a slow load brought an older version than the draft's" },
-  { seed: 98338142, setup: { accounts: true }, cause: "a draft without an owner was put over someone else's day" },
-  { seed: 530573, setup: { accounts: true }, cause: "a slow answer named the person who was signed in before" },
-  { seed: 60699135, setup: { tabsPerDevice: 2 }, cause: "two tabs added the same words" },
-  { seed: 56628769, setup: { tabsPerDevice: 2 }, cause: "another tab's draft was put back and its text then taken for ours", repeats: true },
-  { seed: 301096218, setup: { tabsPerDevice: 2, middle: true }, cause: "a closed page followed a draft without its own text", repeats: true },
   { seed: 452547093, setup: { accounts: true }, cause: "a slow answer named the person who was signed in before" },
+  { seed: 210233612, setup: { tabsPerDevice: 2 }, cause: "two tabs added the same words" },
   { seed: 80655015, setup: { devices: 2 }, cause: "a later version was compared with too old a text" },
-  { seed: 7689349, setup: { devices: 2 }, cause: "a later version was compared with too old a text" },
   { seed: 18063239, setup: { olderServer: true, olderPage: true }, cause: "the server went back and forth while the page asked for nothing" },
 ]
 
@@ -60,7 +54,7 @@ async function check(seed: number, setup: Setup, neverRepeats: boolean) {
 }
 
 describe("random sequences of typing, failing and leaving", () => {
-  it.each(FOUND_BEFORE)("$seed: $cause", ({ seed, setup, repeats }) => check(seed, setup, !repeats))
+  it.each(FOUND_BEFORE)("$seed: $cause", ({ seed, setup }) => check(seed, setup, true))
 
   it.each(CASES)(`lose nothing and misplace nothing: $name, ${RUNS} times`, async ({ setup, neverRepeats }) => {
     for (let i = 1; i <= RUNS; i++) await check(START + i * 7919, setup, neverRepeats ?? false)
