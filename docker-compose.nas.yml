@@ -45,6 +45,9 @@ services:
       # The address of the account that may change the server settings (empty: the first account), and whether others can sign up.
       - OWNER_EMAIL=${OWNER_EMAIL:-}
       - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
+      # US dollars per million tokens, for the cost estimate. Empty: no estimate until the owner enters prices in Settings.
+      - CLOUD_PRICE_IN_PER_M=${CLOUD_PRICE_IN_PER_M:-}
+      - CLOUD_PRICE_OUT_PER_M=${CLOUD_PRICE_OUT_PER_M:-}
     depends_on:
       db:
         condition: service_healthy
