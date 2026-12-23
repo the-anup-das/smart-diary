@@ -49,26 +49,51 @@ class Endpoint:
     covers: tuple = ()                   # the functions of the app that this tests, see test_no_use_of_a_model_is_left_out
     needs_a_model_now: bool = True       # and so asks again if the choice changes meanwhile
     hosts_if_it_fails: set | None = None  # the same when the model does not work, if that is different
+    complete: Callable = lambda answer: True  # whether an answer with status 200 has all it should
 
 
 def chat(api, made):
     return api.post("/api/chat", json={"question": "How was my running?", "date": TODAY})
 
 
+def reflected(answer):
+    feedback = answer.json()["feedback"]
+    return feedback["sentiment"] == "Tired" and len(feedback["energyData"]["micro_actions"]) == 3 and answer.json()["model"]["provider"] == "local"
+
+
+def decided(answer):
+    """All three rounds: the paths and factors, each path against each factor, and the summary."""
+    analysis = json.loads(answer.json()["analysis_result"])
+    weighed = [factor for path in analysis["paths"] for factor in path["factors"]]
+    return (len(analysis["paths"]) == 2 and len(weighed) == 4 and all(factor["positive_impact"] and factor["negative_impact"] for factor in weighed)
+            and analysis["summary"] and analysis["recommendation"] and len(analysis["blindspots"]) == 2)
+
+
+def rebuilt(answer):
+    status = memory_rebuild.status(next(iter(memory_rebuild._rebuilds)))
+    return (status["state"], status["done"], status["failed_entries"]) == ("done", 1, 0)
+
+
 ENDPOINTS = {
     "reflection": Endpoint(lambda api, made: api.post("/api/analyze", json={"date": TODAY}), {MODEL, EMBEDDER},
-                           ("routers/analyze.py analyze_entry",), hosts_if_it_fails={MODEL}),
-    "prompts": Endpoint(lambda api, made: api.get("/api/analyze/intentions"), {MODEL}, ("routers/analyze.py get_intentions",)),
-    "chat": Endpoint(chat, {MODEL, EMBEDDER}, ("routers/chat.py chat_with_diary",)),
+                           ("routers/analyze.py analyze_entry",), hosts_if_it_fails={MODEL}, complete=reflected),
+    "prompts": Endpoint(lambda api, made: api.get("/api/analyze/intentions"), {MODEL}, ("routers/analyze.py get_intentions",),
+                        complete=lambda answer: "error" not in answer.json() and answer.json()["intentions"] == ["Some words"] * 2),
+    "chat": Endpoint(chat, {MODEL, EMBEDDER}, ("routers/chat.py chat_with_diary",),
+                     complete=lambda answer: answer.text.split("\n", 1)[1] == "Some words"),
     "decision": Endpoint(lambda api, made: api.post(f"/api/decisions/{made.decision}/simulate", json=DECIDE), {MODEL, EMBEDDER},
-                         ("routers/decisions.py run_agent_simulation",)),
-    "weekly review": Endpoint(lambda api, made: api.get("/api/insights/weekly-review?refresh=true"), {MODEL}, ("routers/insights.py get_weekly_review",)),
+                         ("routers/decisions.py run_agent_simulation",), complete=decided),
+    "weekly review": Endpoint(lambda api, made: api.get("/api/insights/weekly-review?refresh=true"), {MODEL}, ("routers/insights.py get_weekly_review",),
+                              complete=lambda answer: answer.json()["review"]["narrative"] == "Some words" and answer.json()["cached"] is False),
     "reset": Endpoint(lambda api, made: api.post("/api/calm/sessions", json={"source": "entry", "date": TODAY}), {MODEL, EMBEDDER},
-                      ("routers/calm.py create_calm_session", "routers/calm.py _safe_memories")),
-    "rebuild of the memory": Endpoint(lambda api, made: api.post("/api/memory/rebuild"), {MODEL, EMBEDDER}, ("routers/memory.py rebuild_memory",)),
-    "connection test": Endpoint(lambda api, made: api.post("/api/ai/test", json={}), {MODEL}, needs_a_model_now=False),
+                      ("routers/calm.py create_calm_session", "routers/calm.py _safe_memories"),
+                      complete=lambda answer: answer.json()["session"]["personalized"] is True and answer.json()["session"]["loopThought"] == "Some words"),
+    "rebuild of the memory": Endpoint(lambda api, made: api.post("/api/memory/rebuild"), {MODEL, EMBEDDER}, ("routers/memory.py rebuild_memory",),
+                                      complete=rebuilt),
+    "connection test": Endpoint(lambda api, made: api.post("/api/ai/test", json={}), {MODEL}, needs_a_model_now=False,
+                                complete=lambda answer: answer.json()["ok"] is True and answer.json()["json_schema"] is not None),
     "voice": Endpoint(lambda api, made: api.post("/api/voice/transcribe", files={"audio": ("a.webm", b"x" * 2000, "audio/webm")}), {SPEECH},
-                      needs_a_model_now=False),
+                      needs_a_model_now=False, complete=lambda answer: answer.json() == {"text": "Some words"}),
 }
 
 # These take a router or make one for the scripts in evals/ and scratch/. Every endpoint passes them its own.
@@ -275,8 +300,10 @@ def test_local_without_the_fallback_reaches_local_hosts_only(person, sent, name,
     person.choose(ai_mode="local", local_llm_fallback=False)
     sent.model = model
     endpoint = ENDPOINTS[name]
-    answer = _call(endpoint, person)
-    assert set(sent.hosts) == (endpoint.hosts if model is reply else endpoint.hosts_if_it_fails or endpoint.hosts), (answer, sent.hosts)
+    answer = endpoint.call(person.api, person.made)
+    if model is reply:  # otherwise nothing shows that all requests of the endpoint were made
+        assert answer.status_code in (200, 202) and endpoint.complete(answer), answer.text
+    assert set(sent.hosts) == (endpoint.hosts if model is reply else endpoint.hosts_if_it_fails or endpoint.hosts), (answer.text, sent.hosts)
     assert leaves(person) == set()
 
 
