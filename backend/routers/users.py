@@ -283,6 +283,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
     # Map old IDs to new objects to maintain relations
     entry_id_map = {}
     entries_imported = 0
+    earlier_versions_imported = 0
     
     from datetime import datetime, timezone
 
@@ -308,6 +309,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
             stored = True
         elif entry:
             stored = keep_imported_text(db, entry, entry_data.content)
+            earlier_versions_imported += stored
         else:
             entry = models.JournalEntry(
                 user_id=user_id,
@@ -328,7 +330,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
             created_at = _parse(earlier.created_at)
             if created_at and created_at.tzinfo:
                 created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)  # stored as UTC without an offset
-            keep_imported_text(db, entry, earlier.content, created_at)
+            earlier_versions_imported += keep_imported_text(db, entry, earlier.content, created_at)
         
         has_feedback = db.query(models.FeedbackReport.id).filter(models.FeedbackReport.journal_entry_id == entry.id).first()
         if entry_data.feedback and not has_feedback:
@@ -436,6 +438,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
     return {
         "success": True,
         "entries_imported": entries_imported,
+        "earlier_versions_imported": earlier_versions_imported,
         "loops_imported": len(payload.openLoops),
         "calm_sessions_imported": len(payload.calmSessions or []),
         "focus_plans_imported": len(payload.focusPlans or []),

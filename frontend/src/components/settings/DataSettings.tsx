@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { Download, AlertTriangle, Upload } from "lucide-react"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
+import { importMessage } from "@/lib/importMessage"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 export function DataSettings() {
@@ -82,12 +83,7 @@ export function DataSettings() {
       
       if (res.ok) {
         const result = await res.json()
-        const extras = [
-          result.calm_sessions_imported ? `${result.calm_sessions_imported} reset sessions` : "",
-          result.focus_plans_imported ? `${result.focus_plans_imported} focus plans` : "",
-          result.mind_logs_imported ? `${result.mind_logs_imported} builder ticks` : "",
-        ].filter(Boolean)
-        alert(`Successfully imported ${result.entries_imported} entries and ${result.loops_imported} open loops${extras.length ? `, plus ${extras.join(", ")}` : ""}!`)
+        alert(importMessage(result))
         window.location.reload()
       } else {
         alert("Failed to import data. Please check the file format.")

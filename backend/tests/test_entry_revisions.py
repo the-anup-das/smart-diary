@@ -347,7 +347,7 @@ def test_a_deleted_entry_has_no_revisions_to_restore(client):
 
 def test_import_onto_an_existing_day_keeps_both_texts(import_client, db_session):
     body = import_entries(import_client, row("old-1", "<p>from the archive</p>"))
-    assert body["entries_imported"] == 1
+    assert (body["entries_imported"], body["earlier_versions_imported"]) == (1, 1)
     assert db_session.query(models.JournalEntry).filter_by(user_id="user-1").count() == 1
     entry, = live_entries(db_session)
     assert (entry.content, entry.version) == ("<p>already here</p>", 1)
@@ -392,7 +392,7 @@ def test_what_counts_as_a_blank_entry(content, blank):
 def test_imported_text_takes_the_place_of_a_blank_entry(client, db_session):
     blank = save(client, "<p>&nbsp;</p>").json()
     body = import_entries(client, row("a", "<p>from the archive</p>", feedback={"moodScore": 6}))
-    assert body["entries_imported"] == 1
+    assert (body["entries_imported"], body["earlier_versions_imported"]) == (1, 0)
     entry, = live_entries(db_session)
     assert (entry.id, entry.content, entry.version) == (blank["id"], "<p>from the archive</p>", 2)
     assert entry.feedback.mood_score == 6 and stored_revisions(db_session) == []
@@ -455,9 +455,9 @@ def test_text_kept_only_as_an_earlier_version_travels_with_the_archive(client, d
     ]}
 
     other = _client(db_session, "user-2")
-    for expected_count in (2, 0):   # the second import finds everything already there
+    for expected in ((2, 3), (0, 0)):   # the second import finds everything already there
         body = other.post("/api/users/import", json=archive).json()
-        assert body["entries_imported"] == expected_count
+        assert (body["entries_imported"], body["earlier_versions_imported"]) == expected
         entry, = live_entries(db_session, "user-2")
         assert entry.content == "<p>current</p>"
         kept = db_session.query(models.EntryRevision).filter_by(entry_id=entry.id)
