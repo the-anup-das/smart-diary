@@ -137,6 +137,8 @@ def test_fallback_is_reported(client, db_session, monkeypatch):
 
 
 def test_usage_prices_cloud_tokens_only(client, db_session, monkeypatch):
+    monkeypatch.setenv("CLOUD_PRICE_IN_PER_M", "0.15")
+    monkeypatch.setenv("CLOUD_PRICE_OUT_PER_M", "0.60")
     entry = _entry(db_session)
     db_session.add(models.FeedbackReport(journal_entry_id=entry.id, mood_score=5, prompt_tokens=1_000_000, completion_tokens=0, total_tokens=1_000_000, model_provider="local", model_name="slm"))
     other = _entry(db_session, "Another day.", days_ago=1)

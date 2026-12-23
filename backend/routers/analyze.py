@@ -8,6 +8,7 @@ from typing import Literal
 from database import SessionLocal, get_db
 import models
 import days
+import server_settings
 from preferences_store import prune_daily_keys
 from .auth import verify_session
 import os
@@ -544,11 +545,6 @@ def get_domain_history(user_id: str = Depends(verify_session), db: Session = Dep
     
     return {"success": True, "history": history}
 
-# Cloud pricing used for the estimate (gpt-4o-mini list prices). Local models cost nothing per token.
-CLOUD_PRICE_IN_PER_M = float(os.getenv("CLOUD_PRICE_IN_PER_M", "0.15"))
-CLOUD_PRICE_OUT_PER_M = float(os.getenv("CLOUD_PRICE_OUT_PER_M", "0.60"))
-
-
 @router.get("/api/user/usage")
 def get_user_usage(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     def feedback_sums(local: bool):
@@ -574,7 +570,11 @@ def get_user_usage(user_id: str = Depends(verify_session), db: Session = Depends
     cloud_completion = (cloud.completion or 0) + (calm_stats.completion or 0)
     cloud_total = (cloud.total or 0) + (calm_stats.total or 0)
     local_total = local.total or 0
-    total_cost = cloud_prompt * (CLOUD_PRICE_IN_PER_M / 1_000_000) + cloud_completion * (CLOUD_PRICE_OUT_PER_M / 1_000_000)
+
+    settings = server_settings.current()
+    price_in, price_out = settings.price_in_per_m, settings.price_out_per_m
+    cost_known = price_in is not None and price_out is not None
+    cost = round((cloud_prompt * price_in + cloud_completion * price_out) / 1_000_000, 4) if cost_known else None
 
     return {
         "success": True,
@@ -586,7 +586,11 @@ def get_user_usage(user_id: str = Depends(verify_session), db: Session = Depends
             "local_tokens": local_total,
             "analysis_count": (cloud.count or 0) + (local.count or 0),
             "local_analysis_count": local.count or 0,
-            "estimated_cost_usd": round(total_cost, 4),
-            "cost_note": "estimated at cloud list prices for cloud tokens only; local tokens are free",
+            "cost_known": cost_known,
+            "estimated_cost_usd": cost,
+            "cost_note": (
+                "Estimated from the prices saved in Server settings, for cloud tokens only." if cost_known
+                else "No prices are saved for this model, so no estimate is shown."
+            ),
         }
     }
