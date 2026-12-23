@@ -36,6 +36,7 @@ class EarlierVersionImport(BaseModel):
 class EntryImport(BaseModel):
     id: str
     date: Optional[str] = None
+    entryDay: Optional[Any] = None  # the writer's local day; without a usable one, the date decides
     content: str
     isDeleted: Optional[bool] = None
     earlierVersions: Optional[List[EarlierVersionImport]] = None
@@ -204,6 +205,7 @@ def export_data(user_id: str = Depends(verify_session), db: Session = Depends(ge
         entry_data = {
             "id": entry.id,
             "date": entry.date.isoformat() if entry.date else None,
+            "entryDay": entry.entry_day,
             "content": entry.content,
             "feedback": None
         }
@@ -292,11 +294,11 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
 
     for entry_data in payload.entries:
         try:
-            entry_date = datetime.fromisoformat(entry_data.date) if entry_data.date else datetime.utcnow()
-        except Exception:
-            entry_date = datetime.utcnow()
-            
-        entry_day = entry_date.strftime("%Y-%m-%d")
+            own_day = days.day_anchor(entry_data.entryDay)
+        except (TypeError, ValueError):
+            own_day = None
+        entry_date = _parse(entry_data.date) or own_day or datetime.utcnow()
+        entry_day = (own_day or entry_date).strftime("%Y-%m-%d")
         # A day holds one live entry. If it has one, the imported text is kept as an earlier version of it.
         # An entry that was deleted when it was exported stays deleted and has no say in who holds the day.
         entry = None if entry_data.isDeleted else entry_for_day(db, user_id, entry_day, lock=True)

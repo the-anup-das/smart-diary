@@ -454,6 +454,28 @@ def test_an_archive_without_earlier_versions_still_imports(client, db_session):
     assert body["entries_imported"] == 2 and stored_revisions(db_session) == []
 
 
+def test_an_entry_keeps_its_day_through_export_and_import(client, db_session):
+    evening = datetime(2026, 12, 21, 1)   # still the 20th for the writer
+    db_session.add(models.JournalEntry(user_id="user-1", content="<p>evening</p>", entry_day=DAY, date=evening))
+    db_session.add(models.JournalEntry(user_id="user-1", content="<p>undated</p>", entry_day="2026-11-05"))
+    db_session.commit()
+    db_session.execute(update(models.JournalEntry).where(models.JournalEntry.entry_day == "2026-11-05").values(date=None))
+    db_session.commit()
+    archive = client.get("/api/users/export").json()
+    assert {(e["date"], e["entryDay"]) for e in archive["entries"]} == {(evening.isoformat(), DAY), (None, "2026-11-05")}
+
+    assert _client(db_session, "user-2").post("/api/users/import", json=archive).status_code == 200
+    stored = db_session.query(models.JournalEntry).filter_by(user_id="user-2")
+    assert {(e.content, e.entry_day, e.date) for e in stored} == {
+        ("<p>evening</p>", DAY, evening), ("<p>undated</p>", "2026-11-05", datetime(2026, 11, 5, 12))}
+
+
+@pytest.mark.parametrize("entry_day", ["2026-13-45", "", 20261221, None])
+def test_an_unusable_day_in_an_archive_falls_back_to_the_date(client, db_session, entry_day):
+    import_entries(client, row("a", "<p>text</p>", entryDay=entry_day))
+    assert [e.content for e in live_entries(db_session)] == ["<p>text</p>"]
+
+
 def test_deleted_entries_stay_deleted_through_export_and_import(client, db_session):
     gone = save(client, "<p>deleted on purpose</p>").json()["id"]
     client.delete(f"/api/entries/{gone}")
