@@ -12,6 +12,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import http_clients
 import llm_router as lr
 import models
 import server_settings
@@ -433,7 +434,7 @@ def test_lean_schema():
 @pytest.fixture()
 def serve(monkeypatch):
     """Answers the connection tests from a function instead of the network. Returns the requests that were made."""
-    real = openai.DefaultHttpxClient
+    real = http_clients.DefaultHttpxClient
 
     def _serve(answer):
         requests = []
@@ -442,7 +443,7 @@ def serve(monkeypatch):
             requests.append(request)
             return answer(request)
 
-        monkeypatch.setattr(openai, "DefaultHttpxClient", lambda **options: real(transport=httpx.MockTransport(handle), **options))
+        monkeypatch.setattr(http_clients, "DefaultHttpxClient", lambda **options: real(transport=httpx.MockTransport(handle), **options))
         return requests
 
     return _serve
@@ -548,13 +549,13 @@ WAYS_TO_ASK = [lambda r: r.text(ASK), lambda r: list(r.stream(ASK)), lambda r: r
 @pytest.fixture()
 def requests(monkeypatch):
     """Every request that leaves the router; each is refused."""
-    seen, real = [], lr.OpenAI
+    seen, real = [], http_clients.DefaultHttpxClient
 
     def refuse(request):
         seen.append(request.url.host)
         return httpx.Response(401, json={"error": {"message": "no"}})
 
-    monkeypatch.setattr(lr, "OpenAI", lambda **options: real(**options, http_client=httpx.Client(transport=httpx.MockTransport(refuse))))
+    monkeypatch.setattr(http_clients, "DefaultHttpxClient", lambda **options: real(transport=httpx.MockTransport(refuse), **options))
     return seen
 
 

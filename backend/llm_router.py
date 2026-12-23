@@ -30,6 +30,7 @@ from openai import OpenAI
 from pydantic import BaseModel, ValidationError
 
 from addresses import UNREADABLE, plain_address, usable_address
+from http_clients import LeftTheHost, client_staying_at
 
 try:  # optional: mends trailing commas and truncated objects from small models
     import json_repair
@@ -213,7 +214,9 @@ def _client_for(route: RouteConfig) -> OpenAI:
     client = _clients.get(key)
     if client is None:
         # Without an address the SDK would take the one in the environment, which may not be the one in force.
-        client = OpenAI(api_key=route.api_key, base_url=route.base_url or OPENAI_BASE_URL, timeout=route.timeout_s, max_retries=1)
+        address = route.base_url or OPENAI_BASE_URL
+        client = OpenAI(api_key=route.api_key, base_url=address, timeout=route.timeout_s, max_retries=1,
+                        http_client=client_staying_at(address, timeout=route.timeout_s))
         _clients[key] = client
     return client
 
@@ -455,25 +458,19 @@ class _Probe(BaseModel):
     ok: bool
 
 
-class _LeftTheHost(Exception):
-    """A server under test sent the request on to another host."""
-
-
 def _probe_client(base_url: str | None, api_key: str, timeout: float) -> OpenAI:
-    """A client for one connection test. It follows a redirect on the same host only, so the key goes nowhere else."""
+    """A client for one connection test. The scheme and the port must stay the same too, because a key belongs to all three."""
     address = base_url or OPENAI_BASE_URL
-    host = _server().address_host(str(httpx.URL(address)))
 
-    def stay(request: httpx.Request) -> None:
-        if _server().address_host(str(request.url)) != host:
-            raise _LeftTheHost
+    def same_host(start: httpx.URL, target: httpx.URL) -> bool:
+        return _server().address_host(str(target)) == _server().address_host(str(start))
 
-    http_client = openai.DefaultHttpxClient(timeout=timeout, event_hooks={"request": [stay]})
+    http_client = client_staying_at(address, same_host, timeout=timeout)
     return OpenAI(api_key=api_key, base_url=address, timeout=timeout, max_retries=0, http_client=http_client)
 
 
 def _probe_error(error: Exception, api_key: str) -> str:
-    if isinstance(error.__cause__, _LeftTheHost):
+    if isinstance(error.__cause__, LeftTheHost):
         return "This server sends requests on to another address, so the test stopped. Enter that address instead."
     if isinstance(error, openai.OpenAIError):
         return _describe(error, api_key, 300)

@@ -22,6 +22,7 @@ from contextlib import contextmanager
 
 import server_settings
 from addresses import usable_address
+from http_clients import client_staying_at
 from llm_router import NO_KEY, OPENAI_BASE_URL, is_openai, refusal, resolve_route, without_keys
 
 # mem0 reads this when it is imported, and sends usage statistics to its makers unless it is off.
@@ -105,6 +106,8 @@ def get_memory(preferences: dict | None = None) -> Memory | None:
         os.environ.pop("OPENROUTER_API_KEY", None)
         try:
             client = Memory.from_config(config)
+            for part in (client.llm, client.embedding_model):  # mem0 makes these itself, and they would follow every redirect
+                part.client = part.client.with_options(http_client=client_staying_at(str(part.client.base_url)))
             _memory_clients[key] = client
         except Exception as e:  # noqa: BLE001
             print(f"[MemoryService] Failed to initialize mem0: {_without_our_keys(e)}", flush=True)

@@ -51,10 +51,14 @@ def built(monkeypatch):
     def from_config(config):
         llm = LlmFactory.create(config["llm"]["provider"], config["llm"]["config"])
         embedder = OpenAIEmbedding(BaseEmbedderConfig(**config["embedder"]["config"]))
-        return [(str(part.client.base_url).rstrip("/"), part.client.api_key) for part in (llm, embedder)]
+        return SimpleNamespace(llm=llm, embedding_model=embedder)
+
+    def _built(preferences=None):
+        memory = memory_service.get_memory(preferences)
+        return [(str(part.client.base_url).rstrip("/"), part.client.api_key) for part in (memory.llm, memory.embedding_model)]
 
     monkeypatch.setattr(memory_service.Memory, "from_config", from_config)
-    return memory_service.get_memory
+    return _built
 
 
 def test_openai_is_named_when_no_address_is_set(built, monkeypatch):
@@ -163,8 +167,12 @@ class Store:
         del self.rows[vector_id]
 
 
+REPLACED = SimpleNamespace(base_url="http://replaced/v1", with_options=lambda http_client: REPLACED)  # the OpenAI client that mem0 makes
+
+
 class Embedder:
     config = SimpleNamespace(embedding_dims=3)
+    client = REPLACED
 
     def __init__(self):
         self.failing, self.seen = (), []
@@ -180,6 +188,8 @@ class Embedder:
 
 
 class Model:
+    client = REPLACED
+
     def __init__(self):
         self.answer = '{"memory": [{"text": "Has a sister"}, {"text": "Fears heights"}]}'
         self.asked = 0

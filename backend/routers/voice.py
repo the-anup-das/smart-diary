@@ -26,6 +26,7 @@ Model memory strategy (handled by faster-whisper-server)
 """
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from http_clients import client_staying_at
 from .auth import verify_session
 import openai
 import httpx
@@ -58,7 +59,7 @@ def _client() -> openai.OpenAI:
                 status_code=503,
                 detail="STT service is not configured (STT_BASE_URL not set).",
             )
-        _stt_client = openai.OpenAI(base_url=STT_BASE_URL, api_key=STT_API_KEY)
+        _stt_client = openai.OpenAI(base_url=STT_BASE_URL, api_key=STT_API_KEY, http_client=client_staying_at(STT_BASE_URL))
     return _stt_client
 
 
