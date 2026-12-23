@@ -29,11 +29,15 @@ export function readDrafts(store?: KeyValueStore): Record<string, Draft> {
   }
 }
 
+// Storing and removing work on the queue alone. Only readDrafts takes in the legacy
+// draft, so that its text is always handed to a caller before its slot can change.
+const readQueue = (store: KeyValueStore) => parseQueue(store.getItem(DRAFTS_KEY)).drafts
+
 /** Returns false when the browser refuses to store the draft (full quota, private mode). */
 export function putDraft(day: string, draft: Draft, store?: KeyValueStore): boolean {
   try {
     const target = store ?? localStorage
-    return writeDrafts(target, { ...readDrafts(target), [day]: draft })
+    return writeDrafts(target, { ...readQueue(target), [day]: draft })
   } catch {
     return false
   }
@@ -42,7 +46,7 @@ export function putDraft(day: string, draft: Draft, store?: KeyValueStore): bool
 export function removeDraft(day: string, store?: KeyValueStore): void {
   try {
     const target = store ?? localStorage
-    const drafts = readDrafts(target)
+    const drafts = readQueue(target)
     delete drafts[day]
     writeDrafts(target, drafts)
   } catch {

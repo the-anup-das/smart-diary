@@ -1,14 +1,28 @@
 // A tag, allowing ">" inside a quoted attribute value.
 const TAG = /<\/?[a-z](?:"[^"]*"|'[^']*'|[^'">])*>/gi
-const SRC = /\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i
+// Tags that can sit inside a word, so removing one must not split the word.
+const INLINE = new Set(["strong", "b", "em", "i", "u", "s", "code", "a", "span", "mark", "sub", "sup", "label"])
 
-/** The words and pictures of an entry, without its formatting. */
+function attribute(tag: string, name: string): string | undefined {
+  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(tag)
+  return match?.[1] ?? match?.[2] ?? match?.[3]
+}
+
+// Control characters cannot be typed into an entry, so a marked value never matches
+// written text, or a longer value that starts the same way.
+const marked = (value: string) => `\u0000${value}\u0001`
+
+/** What an entry says: its words, pictures, link addresses and ticked boxes. */
 function comparable(html: string): string {
   return html
     .replace(TAG, (tag) => {
-      if (!/^<img\b/i.test(tag)) return " "
-      const src = SRC.exec(tag)
-      return ` ${src?.[1] ?? src?.[2] ?? src?.[3] ?? ""} `
+      const name = /^<\/?([a-z][^\s/>]*)/i.exec(tag)![1].toLowerCase()
+      if (name === "img") return ` ${marked(attribute(tag, "src") ?? "")} `
+      const gap = INLINE.has(name) ? "" : " "
+      const href = name === "a" ? attribute(tag, "href") : undefined
+      if (href !== undefined) return marked(href)
+      // Only a ticked box is marked, so an empty task list still counts as empty.
+      return attribute(tag, "data-checked") === "true" ? `${gap}${marked("checked")}` : gap
     })
     .replace(/&nbsp;/g, " ")
     .replace(/\s+/g, " ")

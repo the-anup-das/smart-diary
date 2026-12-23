@@ -119,4 +119,27 @@ describe("drafts", () => {
     expect(readDrafts()).toEqual({})
     expect(putDraft("2026-12-24", draft("<p>a</p>"))).toBe(false)
   })
+
+  it("leaves an unread legacy draft alone when storing a draft", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 24, 9, 0))
+    const store = mapStore({ offline_draft: "<p>single</p>" })
+    expect(putDraft("2026-12-24", draft("<p>new</p>"), store)).toBe(true)
+    expect(store.map.get("offline_draft")).toBe("<p>single</p>")
+    expect(readDrafts(store)["2026-12-24"].content).toBe("<p>new</p><hr><p>single</p>")
+  })
+
+  it("leaves an unread legacy draft alone when removing a draft", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 24, 9, 0))
+    const store = mapStore({
+      offline_draft: "<p>single</p>",
+      offline_drafts: JSON.stringify({ "2026-12-20": "<p>old</p>", "2026-12-24": draft("<p>queued</p>") }),
+    })
+    removeDraft("2026-12-24", store)
+    expect(store.map.get("offline_draft")).toBe("<p>single</p>")
+    const drafts = readDrafts(store)
+    expect(drafts["2026-12-24"].content).toBe("<p>single</p>")
+    expect(drafts["2026-12-20"].content).toBe("<p>old</p>")
+  })
 })
