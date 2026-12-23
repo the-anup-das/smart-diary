@@ -5,7 +5,9 @@ from database import get_db
 from day_entries import entry_for_day, next_version, replace_content
 import models
 import days
-from ownership import OWNER, is_owner_email, lock_owner_choice, name_next_owner, role_of
+from ownership import (
+    OWNER, address_in_use, is_owner_email, lock_owner_choice, name_next_owner, role_of, same_address,
+)
 from preferences_store import apply_preference_patch, merge_client_preferences
 from revisions import KEEP_ALWAYS, is_blank, keep_imported_text
 from .auth import verify_session
@@ -125,6 +127,8 @@ def get_me(user_id: str = Depends(verify_session), db: Session = Depends(get_db)
 
 @router.put("/api/users/me")
 def update_me(data: UserUpdate, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    if data.email is not None:
+        lock_owner_choice(db)  # nobody can take the address between the check and the commit
     user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -133,10 +137,10 @@ def update_me(data: UserUpdate, user_id: str = Depends(verify_session), db: Sess
         user.name = data.name
     if data.email is not None:
         if data.email != user.email:
-            if is_owner_email(data.email) and role_of(db, user_id) != OWNER:
+            own = same_address(data.email, user.email)  # only its case or spaces change
+            if not own and is_owner_email(data.email) and role_of(db, user_id) != OWNER:
                 raise HTTPException(status_code=409, detail="This address is reserved for the owner.")
-            existing = db.query(models.User).filter(models.User.email == data.email).first()
-            if existing:
+            if address_in_use(db, data.email, besides=user_id):
                 raise HTTPException(status_code=400, detail="Email already in use")
         user.email = data.email
     if data.preferences is not None:

@@ -570,6 +570,44 @@ def test_the_named_owner_registering_at_the_same_moment_as_someone_else(new_data
     assert rows(engine, "select email from users where role = 'owner'") == [("boss@example.com",)]
 
 
+def test_two_look_alike_addresses_at_the_same_moment(engine, monkeypatch):
+    """One person signs up with the address that another is changing theirs to."""
+    monkeypatch.setattr(rate_limit, "RATE_LIMIT_DISABLED", True)
+    monkeypatch.delenv("OWNER_EMAIL", raising=False)
+
+    def register(address):
+        return client(engine).post("/api/auth/register", json={"email": address, "password": "secret1", "name": "x"})
+
+    # This lock lets a request look the address up, and stops it when it writes.
+    answers = overlapping(engine, "lock table users in share mode",
+                          lambda: register("New@example.com"), lambda: register("new@example.com"),
+                          lambda: client(engine).put("/api/users/me", json={"email": " new@example.com"}))
+    assert sorted(a.status_code == 201 or a.status_code == 200 for a in answers) == [False, False, True], [a.text for a in answers]
+    assert rows(engine, "select count(*) from users where lower(trim(email)) = 'new@example.com'") == [(1,)]
+
+
+def test_the_next_in_line_changing_their_address_while_the_owner_leaves(engine):
+    with engine.begin() as c:
+        c.execute(text("update users set role = 'owner'"))
+        add_user(c, "user-2")
+    deleted, finish = threading.Event(), threading.Event()
+
+    def pause(session, flush_context):
+        deleted.set()
+        finish.wait(10)
+
+    with ThreadPoolExecutor(2) as pool:
+        leaving = pool.submit(client(engine, after_flush=pause, user_id="user-1").delete, "/api/users/me")
+        try:
+            assert deleted.wait(10)
+            changing = pool.submit(client(engine, user_id="user-2").put, "/api/users/me", json={"email": "new@example.com"})
+            wait_until_blocked(engine, 1)
+        finally:
+            finish.set()
+        assert [leaving.result().status_code, changing.result().status_code] == [200, 200]
+    assert rows(engine, "select id, email, role from users") == [("user-2", "new@example.com", "owner")]
+
+
 def test_the_owner_and_the_next_in_line_leaving_at_once(engine):
     with engine.begin() as c:
         c.execute(text("update users set role = 'owner'"))

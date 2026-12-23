@@ -1,6 +1,7 @@
 """Who owns this Notebook: the first account, OWNER_EMAIL, and who follows when the owner leaves."""
 from datetime import datetime
 
+import bcrypt
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -9,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import models
+import ownership
 import rate_limit
 from database import get_db
 from ownership import ensure_owner, name_next_owner, require_owner, role_of
@@ -78,6 +80,62 @@ def test_a_new_account_has_the_first_session_epoch_and_a_date(auth_client, db_se
     user = db_session.query(models.User).one()
     assert user.session_epoch == 0
     assert before <= user.created_at <= datetime.utcnow()
+
+
+# ── One address, one account ────────────────────────────────────────────────
+
+LOOK_ALIKES = ["a@x.io", "A@X.io", " a@x.io", "a@x.io  "]
+
+
+@pytest.mark.parametrize("address", LOOK_ALIKES)
+def test_nobody_can_register_an_address_like_one_in_use(auth_client, db_session, address):
+    add_user(db_session, "a", role="owner")
+    answer = auth_client.post("/api/auth/register", json={"email": address, "password": "secret1", "name": "x"})
+    assert (answer.status_code, answer.json()["detail"]) == (409, "User already exists")
+    assert db_session.query(models.User).count() == 1
+
+
+@pytest.mark.parametrize("address", LOOK_ALIKES)
+def test_nobody_can_change_to_an_address_like_one_in_use(auth_client, db_session, address):
+    add_user(db_session, "a", role="owner")
+    add_user(db_session, "b")
+    answer = signed_in(auth_client, "user-b").put("/api/users/me", json={"email": address})
+    assert (answer.status_code, answer.json()["detail"]) == (400, "Email already in use")
+    db_session.rollback()
+    assert db_session.query(models.User.email).filter_by(id="user-b").scalar() == "b@x.io"
+
+
+def test_anyone_can_change_the_case_of_their_own_address(auth_client, db_session):
+    add_user(db_session, "a", role="owner")
+    add_user(db_session, "b")
+    assert signed_in(auth_client, "user-b").put("/api/users/me", json={"email": "B@x.io"}).status_code == 200
+    assert db_session.query(models.User.email).filter_by(id="user-b").scalar() == "B@x.io"
+
+
+def test_look_alike_accounts_from_before_keep_working(auth_client, db_session):
+    password = bcrypt.hashpw(b"secret1", bcrypt.gensalt(4)).decode()
+    add_user(db_session, "a", role="owner")
+    add_user(db_session, "b", email="A@x.io")
+    db_session.query(models.User).update({"password": password})
+    db_session.commit()
+    for user_id, address, other in (("user-a", "a@x.io", "A@x.io"), ("user-b", "A@x.io", "a@x.io")):
+        answer = auth_client.post("/api/auth/login", json={"email": address, "password": "secret1"})
+        assert (answer.status_code, answer.json()["userId"]) == (200, user_id)
+        person = signed_in(auth_client, user_id)
+        assert person.put("/api/users/me", json={"name": "New", "email": address, "preferences": {"theme": "dark"}}).status_code == 200
+        assert person.put("/api/users/me", json={"email": other}).status_code == 400
+        db_session.rollback()
+    assert signed_in(auth_client, "user-b").put("/api/users/me", json={"email": "b@x.io"}).status_code == 200
+    assert {(u.name, u.email) for u in db_session.query(models.User)} == {("New", "a@x.io"), ("New", "b@x.io")}
+
+
+def test_the_password_is_hashed_before_others_have_to_wait(auth_client, monkeypatch):
+    steps = []
+    hashpw, lock = bcrypt.hashpw, ownership.lock_owner_choice
+    monkeypatch.setattr(bcrypt, "hashpw", lambda *args: steps.append("hash") or hashpw(*args))
+    monkeypatch.setattr(ownership, "lock_owner_choice", lambda db: steps.append("lock") or lock(db))
+    assert register(auth_client, "a").status_code == 201
+    assert steps == ["hash", "lock"]
 
 
 # ── Choosing an owner ───────────────────────────────────────────────────────
@@ -193,21 +251,59 @@ def test_owner_email_that_names_no_account_is_logged_and_passed_over(db_session,
     assert "OWNER_EMAIL" in line
 
 
+# Accounts whose addresses differ only in case can no longer be made, but an install can hold some from before.
+
 @pytest.mark.parametrize("value", ["b@x.io", "B@X.IO"])
-@pytest.mark.parametrize("newer_is_owner", [False, True])
-@pytest.mark.parametrize("older_created_at", [datetime(2025, 1, 1), None])  # None: from before accounts had a date
-def test_of_two_accounts_that_differ_only_in_case_the_older_is_the_owner(
-        db_session, monkeypatch, capsys, value, newer_is_owner, older_created_at):
-    """Addresses are stored as typed, so someone can have signed up with the owner's address in capitals."""
-    add_user(db_session, "a", email="B@X.IO", role="owner" if newer_is_owner else "member")
-    add_user(db_session, "b")
-    db_session.query(models.User).filter_by(id="user-a").update({"created_at": datetime(2026, 1, 1)})
-    db_session.query(models.User).filter_by(id="user-b").update({"created_at": older_created_at})
+@pytest.mark.parametrize("other_created_at", [datetime(2025, 1, 1), None])  # None: from before accounts had a date
+def test_the_owner_stays_when_an_older_account_has_a_look_alike_address(db_session, monkeypatch, capsys, value, other_created_at):
+    add_user(db_session, "a", email="B@X.IO", first_entry=datetime(2025, 1, 1))
+    add_user(db_session, "b", role="owner")
+    db_session.query(models.User).filter_by(id="user-a").update({"created_at": other_created_at})
     monkeypatch.setenv("OWNER_EMAIL", value)
     assert ensure_owner(db_session) == "user-b"
     assert roles(db_session) == {"user-a": "member", "user-b": "owner"}
+    assert capsys.readouterr().out == ""
+
+
+def test_owner_email_is_not_applied_when_it_matches_several_members(db_session, monkeypatch, capsys):
+    add_user(db_session, "a", role="owner")
+    add_user(db_session, "b", first_entry=datetime(2025, 1, 1))
+    add_user(db_session, "c", email="B@x.io")
+    monkeypatch.setenv("OWNER_EMAIL", "b@x.io")
+    assert ensure_owner(db_session) == "user-a"
+    assert roles(db_session) == {"user-a": "owner", "user-b": "member", "user-c": "member"}
     [line] = capsys.readouterr().out.splitlines()
     assert "OWNER_EMAIL" in line and "@" not in line
+
+
+@pytest.mark.parametrize("writer, owner", [("user-a", "user-a"), ("user-b", "user-b"), (None, None)])
+def test_the_first_start_after_an_upgrade_with_two_look_alikes(db_session, monkeypatch, capsys, writer, owner):
+    """Neither account has a date or a role, so OWNER_EMAIL does not say which it means, and the other rules decide."""
+    add_user(db_session, "a", email="B@x.io", first_entry=datetime(2025, 1, 1) if writer == "user-a" else None)
+    add_user(db_session, "b", first_entry=datetime(2025, 1, 1) if writer == "user-b" else None)
+    db_session.query(models.User).update({"created_at": None})
+    monkeypatch.setenv("OWNER_EMAIL", "b@x.io")
+    assert ensure_owner(db_session) == owner
+    assert [user_id for user_id, role in roles(db_session).items() if role == "owner"] == ([owner] if owner else [])
+    out = capsys.readouterr().out
+    assert "several accounts" in out and "@" not in out
+
+
+@pytest.mark.parametrize("set_before", [True, False])
+def test_an_older_member_cannot_take_the_role_with_a_look_alike_address(auth_client, db_session, monkeypatch, set_before):
+    add_user(db_session, "a", role="owner", email="boss@x.io")
+    add_user(db_session, "b", first_entry=datetime(2025, 1, 1))
+    db_session.query(models.User).filter_by(id="user-b").update({"created_at": None})
+    db_session.commit()
+    if set_before:
+        monkeypatch.setenv("OWNER_EMAIL", "boss@x.io")
+    for address in ("Boss@x.io", " boss@x.io", "boss@x.io"):
+        answer = signed_in(auth_client, "user-b").put("/api/users/me", json={"email": address})
+        assert answer.status_code == (409 if set_before else 400), address
+    db_session.rollback()
+    monkeypatch.setenv("OWNER_EMAIL", "boss@x.io")  # and the server starts
+    assert ensure_owner(db_session) == "user-a"
+    assert roles(db_session) == {"user-a": "owner", "user-b": "member"}
 
 
 RESERVED = "This address is reserved for the owner."
@@ -258,8 +354,9 @@ def test_a_member_who_already_has_the_owner_email_keeps_it(auth_client, db_sessi
     add_user(db_session, "b")
     member = signed_in(auth_client, "user-b")
     assert member.put("/api/users/me", json={"name": "Bea", "email": "b@x.io"}).status_code == 200
-    assert member.put("/api/users/me", json={"email": "B@x.io"}).status_code == 409
-    assert db_session.query(models.User.name, models.User.email).filter_by(id="user-b").one() == ("Bea", "b@x.io")
+    assert member.put("/api/users/me", json={"email": "B@x.io"}).status_code == 200  # still their own
+    assert db_session.query(models.User.name, models.User.email).filter_by(id="user-b").one() == ("Bea", "B@x.io")
+    assert role_of(db_session, "user-b") == "member"
 
 
 OWNER_FIRST = "The owner signs up first on this Notebook, with the address set in OWNER_EMAIL."
