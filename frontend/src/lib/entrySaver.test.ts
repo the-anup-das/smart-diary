@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { putDraft, readDrafts, removeDraft } from "./drafts"
-import { createEntrySaver, openingText, type SaverEvent } from "./entrySaver"
+import { createEntrySaver, openingText, type Page, type SaverEvent } from "./entrySaver"
 import type { SaveResult } from "./saveEntry"
 
 const DAY = "2026-12-24"
@@ -19,22 +19,23 @@ function memoryStore({ full = false } = {}) {
 
 type Sent = { content: string; day: string; baseVersion: number | null }
 
-/** A page with a text on it, and a server whose answers the test gives one by one. */
+/** A page showing the server's text, and a server whose answers the test gives one by one. */
 function setup({ text = "<p>a</p>", version = 1, draft, full, store = memoryStore({ full }) }: { text?: string; version?: number; draft?: string; full?: boolean; store?: ReturnType<typeof memoryStore> } = {}) {
-  const page = { text }
   const events: SaverEvent[] = []
+  const newPage = () => {
+    const page = { text: "" }
+    const view: Page = {
+      getContent: () => page.text,
+      showText: (html) => void (page.text = html),
+      onEvent: (event) => void events.push(event),
+    }
+    return { page, view }
+  }
   const requests: { sent: Sent; answer: (result: SaveResult) => Promise<void> }[] = []
   let inFlight = 0
   let mostInFlight = 0
   const saver = createEntrySaver({
     day: DAY,
-    version,
-    draft,
-    getContent: () => page.text,
-    onEvent: (event) => {
-      events.push(event)
-      if (event.status === "conflict") page.text = event.content
-    },
     save: (sent) => {
       mostInFlight = Math.max(mostInFlight, ++inFlight)
       return new Promise((resolve) => {
@@ -51,7 +52,11 @@ function setup({ text = "<p>a</p>", version = 1, draft, full, store = memoryStor
     store,
     now: () => 5000,
   })
-  return { page, store, events, requests, saver, mostInFlight: () => mostInFlight }
+  if (draft !== undefined) putDraft(DAY, { content: draft, baseVersion: version, savedAt: 1 }, store)
+  const { page, view } = newPage()
+  saver.open(view, { id: "e1", version, content: text })
+  events.length = 0
+  return { page, view, newPage, store, events, requests, saver, mostInFlight: () => mostInFlight }
 }
 
 const saved = (version: number): SaveResult => ({ status: "saved", id: "e1", version })
@@ -191,7 +196,7 @@ describe("createEntrySaver", () => {
     await requests[0].answer(conflict(7, "<p>theirs</p>"))
 
     const both = "<p>theirs</p><hr><p>mine, typed on</p>"
-    expect(events[1]).toEqual({ status: "conflict", content: both, kind: "both" })
+    expect(events[1]).toEqual({ status: "conflict", kind: "both" })
     expect(requests[1].sent).toEqual({ content: both, day: DAY, baseVersion: 7 })
     await requests[1].answer(saved(8))
 
@@ -218,7 +223,7 @@ describe("createEntrySaver", () => {
     expect((await flushed).status).toBe("conflict")
     expect(requests).toHaveLength(3)
     expect(events.at(-1)).toEqual({ status: "failed", stored: true })
-    expect(readDrafts(store)[DAY]).toEqual({ content: page.text, baseVersion: 4, savedAt: 5000 })
+    expect(readDrafts(store)[DAY]).toMatchObject({ content: page.text, baseVersion: 4, savedAt: 5000 })
     expect(page.text).toContain("<p>mine</p>")
     expect(saver.needsRetry()).toBe(true)
   })
@@ -235,7 +240,9 @@ describe("createEntrySaver", () => {
 
     expect(await flushed).toEqual(result)
     expect(events.at(-1)).toEqual({ status, stored: true })
-    expect(readDrafts(store)[DAY]).toEqual({ content: "<p>abc</p>", baseVersion: 3, savedAt: 5000 })
+    expect(readDrafts(store)[DAY]).toEqual({
+      content: "<p>abc</p>", baseVersion: 3, savedAt: 5000, base: "<p>a</p>", pending: ["<p>ab</p>"],
+    })
     expect(saver.isDirty()).toBe(true)
     expect(saver.needsRetry()).toBe(true)
 
@@ -266,14 +273,61 @@ describe("createEntrySaver", () => {
     expect(saver.needsRetry()).toBe(true)
   })
 
-  it("takes the page as saved when the version is set from outside", async () => {
-    const { page, saver, requests } = setup()
+  it("starts the day over after a delete", async () => {
+    const { page, saver, store, requests } = setup()
+    page.text = "<p>ab</p>"
+    saver.flush()
+    await requests[0].answer(failed)
     page.text = ""
-    saver.setVersion(0)
+    saver.deleted()
     expect(saver.isDirty()).toBe(false)
+    expect(readDrafts(store)).toEqual({})
     page.text = "<p>new</p>"
     saver.flush()
-    expect(requests[0].sent.baseVersion).toBe(0)
+    expect(requests[1].sent.baseVersion).toBe(0)
+  })
+
+  it("leaves another tab's draft in place after a delete", () => {
+    const { page, saver, store } = setup()
+    putDraft(DAY, { content: "<p>from another tab</p>", baseVersion: 1, savedAt: 1 }, store)
+    page.text = ""
+    saver.deleted()
+    expect(readDrafts(store)[DAY].content).toBe("<p>from another tab</p>")
+  })
+
+  it("tells the page only how a quiet save ended", async () => {
+    const { page, saver, requests, events } = setup()
+    page.text = "<p>ab</p>"
+    saver.flush({ quiet: true })
+    await requests[0].answer(failed)
+    expect(events).toEqual([{ status: "failed", stored: true }])
+  })
+
+  it("leaves the page alone when it already holds all of the other version", async () => {
+    const { page, view, saver, requests, events } = setup()
+    page.text = "<p>a, theirs and mine</p>"
+    view.showText = () => {
+      throw new Error("the caret would jump")
+    }
+    saver.flush()
+    await requests[0].answer(conflict(2, "<p>a, theirs</p>"))
+    expect(requests[1].sent.baseVersion).toBe(2)
+    expect(events).toEqual([{ status: "saving" }])
+  })
+
+  it("saves once the writing pauses", async () => {
+    vi.useFakeTimers()
+    const { page, saver, requests } = setup()
+    page.text = "<p>ab</p>"
+    saver.changed()
+    vi.advanceTimersByTime(1000)
+    page.text = "<p>abc</p>"
+    saver.changed()
+    vi.advanceTimersByTime(1000)
+    expect(requests).toHaveLength(0)
+    vi.advanceTimersByTime(500)
+    expect(requests.map((r) => r.sent.content)).toEqual(["<p>abc</p>"])
+    vi.useRealTimers()
   })
 })
 
@@ -285,10 +339,10 @@ describe("two pages on the same day", () => {
   /** Page A stored its text and closed; page B holds other text. */
   function pageB() {
     const store = memoryStore()
+    const b = setup({ store })
     const a = setup({ store })
     a.page.text = A
     a.saver.stash()
-    const b = setup({ store })
     b.page.text = B
     const slot = () => readDrafts(store)[DAY]?.content
     return { ...b, slot }
@@ -299,7 +353,7 @@ describe("two pages on the same day", () => {
     saver.flush()
     await requests[0].answer(failed)
     expect(events.slice(1)).toEqual([
-      { status: "conflict", content: both, kind: "both" },
+      { status: "conflict", kind: "both" },
       { status: "failed", stored: true },
     ])
     expect(page.text).toBe(both)
@@ -387,6 +441,17 @@ describe("openingText", () => {
       expect(openingText(draft("<p>three</p>", base), server))
         .toEqual({ content: "<p>one two</p><hr><p>three</p>", restored: true })
     }
+  })
+
+  it("uses the draft as it is when the server holds what it was written on, or a text sent on the way", () => {
+    const mine = { ...draft("<p>won too</p>", 1), base: "<p>one</p>", pending: ["<p>one to</p>", "<p>one two</p>"] }
+    expect(openingText(mine, server)).toEqual({ content: "<p>won too</p>", restored: true })
+    expect(openingText({ ...mine, pending: [], base: "<p>one two</p>" }, server).content).toBe("<p>won too</p>")
+  })
+
+  it("repeats nothing both were written on", () => {
+    expect(openingText({ ...draft("<p>one three</p>", 1), base: "<p>one</p>" }, server).content)
+      .toBe("<p>one two</p><hr><p>three</p>")
   })
 
   it("drops a draft the server already has", () => {

@@ -1,8 +1,6 @@
 "use client"
 import Link from "next/link"
-import type { SaverEvent } from "@/lib/entrySaver"
-
-export type SaveState = Exclude<SaverEvent, { status: "conflict" }>
+import type { SaveState } from "@/lib/entrySaver"
 
 /** Says whether the text on the page is saved. Empty until there is something to say. */
 export function SaveStatus({ state, onRetry }: { state: SaveState | null; onRetry: () => void }) {

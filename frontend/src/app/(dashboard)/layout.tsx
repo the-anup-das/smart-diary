@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Sidebar } from "@/components/layout/Sidebar"
 import { BottomNav } from "@/components/layout/BottomNav"
+import { KeepSaving } from "@/components/diary/KeepSaving"
 
 export default function DashboardLayout({
   children,
@@ -9,6 +10,8 @@ export default function DashboardLayout({
 }) {
   return (
     <div className="flex h-screen bg-background overflow-hidden selection:bg-primary/30">
+      <KeepSaving />
+
       {/* Sidebar navigation (desktop) */}
       <Sidebar />
 

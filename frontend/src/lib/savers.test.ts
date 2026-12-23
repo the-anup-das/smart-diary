@@ -1,0 +1,397 @@
+import { describe, expect, it } from "vitest"
+import { draftsOf, putDraft, readDrafts } from "./drafts"
+import type { SaverEvent } from "./entrySaver"
+import type { LoadResult } from "./loadEntry"
+import type { SaveInput, SaveResult } from "./saveEntry"
+import { createSavers, type OtherDays } from "./savers"
+
+const DAY = "2026-12-23"
+const OTHER = "2026-12-20"
+const START = "<p>I slep badly.</p>"
+
+const tick = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done))
+}
+
+function memoryStore() {
+  const map = new Map<string, string>()
+  const store = {
+    full: false,
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (store.full) throw new Error("QuotaExceededError")
+      map.set(key, value)
+    },
+    removeItem: (key: string) => void map.delete(key),
+  }
+  return store
+}
+
+/** The server's rules for saving a day, with every person's entries. */
+function createServer() {
+  const rows = new Map<string, { content: string; version: number }>()
+  const waiting: (() => void)[] = []
+  const requests: SaveInput[] = []
+  const server = {
+    up: true,
+    /** While true, saves are carried out but not answered. */
+    hold: false,
+    signedIn: "A" as string | null,
+    requests,
+    write: (day: string, content: string, version = 1, user = "A") => void rows.set(`${user} ${day}`, { content, version }),
+    text: (day: string, user = "A") => rows.get(`${user} ${day}`)?.content,
+    release: () => waiting.splice(0).forEach((answer) => answer()),
+    identify: async () => (server.up ? server.signedIn : null),
+    load: async (day: string): Promise<LoadResult> => {
+      if (!server.up) return { status: "failed" }
+      if (!server.signedIn) return { status: "unauthorized" }
+      const row = rows.get(`${server.signedIn} ${day}`)
+      return { status: "loaded", id: row ? "e" : null, version: row?.version ?? 0, content: row?.content ?? "" }
+    },
+    save: async (input: SaveInput): Promise<SaveResult> => {
+      requests.push(input)
+      const hold = server.hold
+      const result = apply(input)
+      if (hold) await new Promise<void>((answer) => waiting.push(answer))
+      return hold && !server.up ? { status: "failed", reason: "network" } : result
+    },
+  }
+  function apply({ day, content, baseVersion, userId }: SaveInput): SaveResult {
+    if (!server.up) return { status: "failed", reason: "network" }
+    if (!server.signedIn || (userId && userId !== server.signedIn)) return { status: "unauthorized" }
+    const key = `${server.signedIn} ${day}`
+    const row = rows.get(key)
+    if (row && row.version !== baseVersion) return { status: "conflict", id: "e", ...row }
+    const version = row ? row.version + (row.content === content ? 0 : 1) : 1
+    rows.set(key, { content, version })
+    return { status: "saved", id: "e", version }
+  }
+  return server
+}
+
+/** One window of the app. Windows of the same browser share the store. */
+function createWindow(server: ReturnType<typeof createServer>, store = memoryStore()) {
+  let known: string | null = null
+  const savers = createSavers({
+    save: server.save,
+    load: server.load,
+    identify: async () => (known = (await server.identify()) ?? known),
+    remembered: () => known,
+    store,
+  })
+  async function open(day: string) {
+    const events: SaverEvent[] = []
+    const page = { text: "", events, others: { count: 0, unstored: false } as OtherDays }
+    const view = savers.open(day, {
+      getContent: () => page.text,
+      showText: (html) => void (page.text = html),
+      onEvent: (event) => void events.push(event),
+      onOtherDays: (others) => void (page.others = others),
+    })
+    await tick()
+    return Object.assign(page, { close: view.close, saver: () => view.saver()! })
+  }
+  return { savers, open, store, forget: () => void (known = null) }
+}
+
+const drafts = (store: ReturnType<typeof memoryStore>, user = "A") => readDrafts(draftsOf(() => user, store))
+const opened = (page: { events: SaverEvent[] }) => page.events.find((e) => e.status === "opened")
+
+describe("text that exists only in the window", () => {
+  it("is kept, announced, retried and shown again when storage refuses and the page closes", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>a</p>")
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    app.store.full = true
+    server.up = false
+    page.text = "<p>a, an evening of writing</p>"
+    page.close()
+    await tick()
+
+    const other = await app.open(OTHER)
+    expect(other.others).toEqual({ count: 1, unstored: true })
+    expect(app.savers.hasUnstored()).toBe(true)
+    other.close()
+    const again = await app.open(DAY)
+    expect(again.text).toBe("<p>a, an evening of writing</p>")
+    again.close()
+    await tick()
+
+    server.up = true
+    await app.savers.retry()
+    expect(server.text(DAY)).toBe("<p>a, an evening of writing</p>")
+    expect(app.savers.hasUnstored()).toBe(false)
+    expect((await app.open(OTHER)).others).toEqual({ count: 0, unstored: false })
+  })
+})
+
+describe("leaving while a save is running", () => {
+  /** "Tired." has reached the server, the corrected first word has not, and no answer came. */
+  async function leaveMidSave(store = memoryStore()) {
+    const server = createServer()
+    server.write(DAY, START)
+    const app = createWindow(server, store)
+    const page = await app.open(DAY)
+    server.hold = true
+    page.text = "<p>I slep badly. Tired.</p>"
+    void page.saver().flush()
+    await tick()
+    page.text = "<p>I slept badly. Tired.</p>"
+    return { server, app, page }
+  }
+  const FINAL = "<p>I slept badly. Tired.</p>"
+
+  it("keeps one copy when the day is opened again", async () => {
+    const { server, app, page } = await leaveMidSave()
+    page.close()
+    const again = await app.open(DAY)
+    expect(again.text).toBe(FINAL)
+    server.hold = false
+    server.release()
+    await tick()
+    expect(server.text(DAY)).toBe(FINAL)
+    expect(drafts(app.store)).toEqual({})
+  })
+
+  it("keeps one copy when another day is opened", async () => {
+    const { server, app, page } = await leaveMidSave()
+    page.close()
+    await app.open(OTHER)
+    await Promise.race([app.savers.retry(), tick()])
+    server.hold = false
+    server.release()
+    await tick()
+    expect(server.text(DAY)).toBe(FINAL)
+    expect(server.requests.filter((r) => r.day === DAY)).toHaveLength(2)
+  })
+
+  it.each([["the same day", DAY], ["another day", OTHER]])("keeps one copy when the window is loaded again on %s", async (_name, day) => {
+    const { server, app, page } = await leaveMidSave()
+    page.saver().stash()
+    server.hold = false
+    const next = createWindow(server, app.store)
+    const opened = await next.open(day)
+    await next.savers.retry()
+    await tick()
+    expect(server.text(DAY)).toBe(FINAL)
+    if (day === DAY) expect(opened.text).toBe(FINAL)
+  })
+
+  it("never puts old text over newer text when an old request fails late", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>a</p>")
+    const app = createWindow(server)
+    const first = await app.open(DAY)
+    server.hold = true
+    first.text = "<p>morning</p>"
+    first.close()
+    await tick()
+    const second = await app.open(DAY)
+    expect(second.text).toBe("<p>morning</p>")
+    second.text = "<p>good morning, then a long afternoon</p>"
+    second.close()
+    server.up = false
+    server.release()
+    await tick()
+    expect(drafts(app.store)[DAY].content).toBe("<p>good morning, then a long afternoon</p>")
+
+    server.up = true
+    server.hold = false
+    server.release()
+    await tick()
+    await app.savers.retry()
+    expect(server.text(DAY)).toBe("<p>good morning, then a long afternoon</p>")
+  })
+})
+
+it("shows the text of a draft that another tab stored while the day was loading", async () => {
+  const server = createServer()
+  server.write(DAY, "<p>one</p>")
+  const store = memoryStore()
+  const [tab1, tab2] = [createWindow(server, store), createWindow(server, store)]
+  const page1 = await tab1.open(DAY)
+  const loading = tab2.open(DAY)
+  page1.text = "<p>one two three</p>"
+  page1.saver().stash()
+  expect((await loading).text).toBe("<p>one two three</p>")
+})
+
+it("repeats nothing when two devices take turns", async () => {
+  const server = createServer()
+  server.write(DAY, "<p>Morning.</p>")
+  const a = await createWindow(server).open(DAY)
+  const b = await createWindow(server).open(DAY)
+  const words: string[] = []
+  for (let turn = 1; turn <= 4; turn++) {
+    for (const [name, page] of [["a", a], ["b", b]] as const) {
+      words.push(`${name}${turn}`)
+      page.text = page.text.replace(/<\/p>$/, ` ${name}${turn}</p>`)
+      await page.saver().flush()
+    }
+  }
+  for (const word of ["Morning.", ...words]) expect(server.text(DAY)!.split(word)).toHaveLength(2)
+})
+
+describe("two people on one device", () => {
+  it("keeps one person's draft out of the other's diary, and gives it back", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>x</p>")
+    const app = createWindow(server)
+    const pageA = await app.open(DAY)
+    server.signedIn = null
+    pageA.text = "<p>x. Private.</p>"
+    await pageA.saver().flush()
+    expect(pageA.events.at(-1)).toEqual({ status: "unauthorized", stored: true })
+
+    server.signedIn = "B"
+    app.forget()
+    pageA.close()
+    const pageB = await app.open(DAY)
+    await app.savers.retry()
+    expect(pageB.text).toBe("")
+    expect(pageB.others.count).toBe(0)
+    expect(server.text(DAY, "B")).toBeUndefined()
+    pageB.text = "<p>B's day</p>"
+    pageB.close()
+    await tick()
+    expect(server.text(DAY, "B")).toBe("<p>B's day</p>")
+
+    server.signedIn = "A"
+    app.forget()
+    const back = await app.open(DAY)
+    await tick()
+    expect(back.text).toBe("<p>x. Private.</p>")
+    expect(server.text(DAY, "A")).toBe("<p>x. Private.</p>")
+  })
+
+  it("stops a page that is still open when someone else signs in", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>x</p>")
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    server.signedIn = "B" // in another tab
+    page.text = "<p>x. Private.</p>"
+    await page.saver().flush()
+    await app.savers.retry()
+    expect(server.text(DAY, "B")).toBeUndefined()
+    expect(page.events.at(-1)).toEqual({ status: "unauthorized", stored: true })
+    expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
+    expect(drafts(app.store, "B")).toEqual({})
+
+    server.signedIn = "A"
+    await app.savers.retry()
+    await app.savers.retry()
+    expect(server.text(DAY, "A")).toBe("<p>x. Private.</p>")
+  })
+
+  it("keeps text the device refuses to store in the window until its owner returns", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>x</p>")
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    app.store.full = true
+    server.signedIn = "B"
+    page.text = "<p>x. Private.</p>"
+    page.close()
+    await tick()
+    await app.savers.retry()
+    expect((await app.open(DAY)).text).toBe("")
+    expect(app.savers.hasUnstored()).toBe(true)
+    server.signedIn = "A"
+    app.forget()
+    expect((await app.open(DAY)).text).toBe("<p>x. Private.</p>")
+  })
+})
+
+describe("drafts from before", () => {
+  it("are saved without an editor, one round at a time", async () => {
+    const server = createServer()
+    const app = createWindow(server)
+    putDraft(OTHER, { content: "<p>written offline</p>", baseVersion: 0, savedAt: 1 }, app.store)
+    await Promise.all([app.savers.retry(), app.savers.retry()])
+    expect(server.text(OTHER)).toBe("<p>written offline</p>")
+    expect(server.requests).toHaveLength(1)
+    expect(drafts(app.store)).toEqual({})
+  })
+
+  it("never replace an entry whose version they do not know", async () => {
+    const server = createServer()
+    server.write(OTHER, "<p>theirs</p>")
+    const app = createWindow(server)
+    putDraft(OTHER, { content: "<p>old</p>", baseVersion: null, savedAt: 1 }, app.store)
+    await app.savers.retry()
+    expect(server.text(OTHER)).toBe("<p>theirs</p><hr><p>old</p>")
+    const page = await app.open(OTHER)
+    expect(opened(page)).toMatchObject({ merged: true })
+    page.close()
+    expect(opened(await app.open(OTHER))).toMatchObject({ merged: false })
+  })
+
+  it("follow another tab that writes on in the same day", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>one two</p>")
+    const store = memoryStore()
+    const [tab1, tab2] = [createWindow(server, store), createWindow(server, store)]
+    const page = await tab1.open(DAY)
+    await tab2.open(OTHER)
+    server.up = false
+    page.text = "<p>one two three</p>"
+    await page.saver().flush()
+    await tab2.savers.retry()
+    page.text = "<p>won two three</p>"
+    await page.saver().flush()
+    await tab2.savers.retry()
+    expect(drafts(store)[DAY].content).toBe("<p>won two three</p>")
+    server.up = true
+    await tab2.savers.retry()
+    await page.saver().flush()
+    expect(server.text(DAY)).toBe("<p>won two three</p>")
+    expect(page.events.some((e) => e.status === "conflict")).toBe(false)
+  })
+
+  it("are not sent again and again when the server refuses them", async () => {
+    const store = memoryStore()
+    let requests = 0
+    const savers = createSavers({
+      save: async () => (requests++, { status: "failed", reason: "http_422" }),
+      identify: async () => "A",
+      remembered: () => "A",
+      store,
+    })
+    putDraft(OTHER, { content: "<p>too long</p>", baseVersion: 0, savedAt: 1 }, draftsOf(() => "A", store))
+    await savers.retry()
+    await savers.retry()
+    expect(requests).toBe(1)
+    expect(drafts(store)[OTHER].content).toBe("<p>too long</p>")
+  })
+})
+
+describe("a day that could not be loaded", () => {
+  it("fills an untouched page as soon as the server answers", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>already here</p>")
+    server.up = false
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    expect(opened(page)).toMatchObject({ loaded: false })
+    server.up = true
+    await app.savers.retry()
+    expect(page.text).toBe("<p>already here</p>")
+    expect(page.events.at(-1)).toMatchObject({ status: "opened", loaded: true })
+  })
+
+  it("adds what was typed meanwhile to the server's text", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>already here</p>")
+    server.up = false
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    page.text = "<p>typed</p>"
+    await page.saver().flush()
+    server.up = true
+    await app.savers.retry()
+    expect(page.text).toBe("<p>already here</p><hr><p>typed</p>")
+    expect(server.text(DAY)).toBe(page.text)
+  })
+})
