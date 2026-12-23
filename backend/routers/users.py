@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Response
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
 import models
+from preferences_store import apply_preference_patch, merge_client_preferences
 from .auth import verify_session
 from pydantic import BaseModel
 from typing import Dict, Any, Optional, List
@@ -125,11 +127,29 @@ def update_me(data: UserUpdate, user_id: str = Depends(verify_session), db: Sess
                 raise HTTPException(status_code=400, detail="Email already in use")
         user.email = data.email
     if data.preferences is not None:
-        user.preferences = data.preferences
+        user.preferences = merge_client_preferences(user.preferences or {}, data.preferences)
+        flag_modified(user, "preferences")
     
     db.commit()
     db.refresh(user)
     return {"success": True}
+
+class PreferencesPatch(BaseModel):
+    set: Optional[Dict[str, Any]] = None
+    unset: Optional[List[str]] = None
+
+@router.patch("/api/users/me/preferences")
+def patch_preferences(data: PreferencesPatch, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    try:
+        user.preferences = apply_preference_patch(user.preferences or {}, data.set or {}, data.unset or [])
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    flag_modified(user, "preferences")
+    db.commit()
+    return {"success": True, "preferences": user.preferences}
 
 @router.delete("/api/users/me")
 def delete_me(response: Response, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
