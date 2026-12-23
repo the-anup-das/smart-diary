@@ -140,6 +140,8 @@ export default function HistoryPage() {
     const restored = (e: EntryData) => (e.id === id ? { ...e, content, ...entrySummary(content) } : e)
     setEntries(prev => prev.map(restored))
     setSelectedEntry(prev => prev && restored(prev))
+    // A search hit's snippet was cut from the replaced text; without it the card shows the new preview.
+    setSearchResults(prev => prev && prev.map(hit => (hit.id === id ? { ...hit, snippet: "" } : hit)))
   }
 
   // Build lookup: date string -> entry

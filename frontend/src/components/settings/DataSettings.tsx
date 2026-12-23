@@ -14,6 +14,7 @@ export function DataSettings() {
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
+  const hideMessageRef = React.useRef<ReturnType<typeof setTimeout>>(undefined)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
 
   React.useEffect(() => {
@@ -29,16 +30,19 @@ export function DataSettings() {
   }, [])
 
   const handleUpdateDeletionPref = async (val: boolean) => {
+    // One save at a time, so that a failed one knows which position to go back to.
+    if (saving) return
     const newPrefs = { ...prefs, enable_deletion: val }
     setPrefs(newPrefs)
     setSaving(true)
+    clearTimeout(hideMessageRef.current)
     setSaveMessage("")
-    // Against what the switch showed before, not what was loaded: each flip saves at once, and a second
-    // flip made while the first is on its way must still be sent.
+    // Against what the switch showed before, not what was loaded: each flip saves at once.
     if (await patchPreferences(diffPreferences(prefs ?? {}, newPrefs))) {
       setSaveMessage("Saved")
-      setTimeout(() => setSaveMessage(""), 2000)
+      hideMessageRef.current = setTimeout(() => setSaveMessage(""), 2000)
     } else {
+      setPrefs(prefs)
       setSaveMessage("Error saving")
     }
     setSaving(false)

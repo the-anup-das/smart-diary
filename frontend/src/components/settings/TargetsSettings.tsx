@@ -27,6 +27,7 @@ export function TargetsSettings() {
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
+  const hideMessageRef = React.useRef<ReturnType<typeof setTimeout>>(undefined)
 
   React.useEffect(() => {
     fetch("/api/users/me")
@@ -50,6 +51,7 @@ export function TargetsSettings() {
 
   const handleSave = async () => {
     setSaving(true)
+    clearTimeout(hideMessageRef.current)
     setSaveMessage("")
     if (await patchPreferences(diffPreferences({ targets: loadedRef.current }, { targets }))) {
       loadedRef.current = targets
@@ -57,7 +59,7 @@ export function TargetsSettings() {
     } else {
       setSaveMessage("Failed to update targets.")
     }
-    setTimeout(() => setSaveMessage(""), 3000)
+    hideMessageRef.current = setTimeout(() => setSaveMessage(""), 3000)
     setSaving(false)
   }
 

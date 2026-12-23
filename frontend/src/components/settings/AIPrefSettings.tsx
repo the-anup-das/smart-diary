@@ -13,6 +13,7 @@ export function AIPrefSettings() {
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
+  const hideMessageRef = React.useRef<ReturnType<typeof setTimeout>>(undefined)
   const [config, setConfig] = React.useState<any>(null)
 
   const loadConfig = React.useCallback(() => {
@@ -45,6 +46,7 @@ export function AIPrefSettings() {
 
   const handleSave = async () => {
     setSaving(true)
+    clearTimeout(hideMessageRef.current)
     setSaveMessage("")
     const edited = prefs ?? {}
     if (await patchPreferences(diffPreferences(loadedRef.current, edited))) {
@@ -54,7 +56,7 @@ export function AIPrefSettings() {
     } else {
       setSaveMessage("Failed to update preferences.")
     }
-    setTimeout(() => setSaveMessage(""), 3000)
+    hideMessageRef.current = setTimeout(() => setSaveMessage(""), 3000)
     setSaving(false)
   }
 

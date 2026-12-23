@@ -21,6 +21,7 @@ export function AppearanceSettings() {
   const loadedRef = React.useRef<Record<string, unknown>>({})
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
+  const hideMessageRef = React.useRef<ReturnType<typeof setTimeout>>(undefined)
 
   React.useEffect(() => {
     setMounted(true)
@@ -37,10 +38,11 @@ export function AppearanceSettings() {
 
   const isOn = (key: string) => prefs?.[key] !== false
   const updatePref = (key: string, value: unknown) => setPrefs((p: any) => ({ ...p, [key]: value }))
-  const typography = prefs?.typography || "sans"
+  const typography = prefs?.typography === "sans" ? "sans" : "serif" // as the editor shows it
 
   const handleSave = async () => {
     setSaving(true)
+    clearTimeout(hideMessageRef.current)
     setSaveMessage("")
     const edited = prefs
     if (await patchPreferences(diffPreferences(loadedRef.current, edited))) {
@@ -49,7 +51,7 @@ export function AppearanceSettings() {
     } else {
       setSaveMessage("Failed to update appearance.")
     }
-    setTimeout(() => setSaveMessage(""), 3000)
+    hideMessageRef.current = setTimeout(() => setSaveMessage(""), 3000)
     setSaving(false)
   }
 

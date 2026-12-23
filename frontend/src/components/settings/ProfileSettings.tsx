@@ -14,6 +14,7 @@ export function ProfileSettings() {
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
+  const hideMessageRef = React.useRef<ReturnType<typeof setTimeout>>(undefined)
 
   React.useEffect(() => {
     fetch("/api/users/me")
@@ -66,10 +67,11 @@ export function ProfileSettings() {
 
   const handleSave = async () => {
     setSaving(true)
+    clearTimeout(hideMessageRef.current)
     setSaveMessage("")
     const [profileSaved, prefsSaved] = await Promise.all([saveProfile(), savePrefs()])
     setSaveMessage(profileSaved && prefsSaved ? "Profile updated successfully!" : "Failed to update profile.")
-    setTimeout(() => setSaveMessage(""), 3000)
+    hideMessageRef.current = setTimeout(() => setSaveMessage(""), 3000)
     setSaving(false)
   }
 
