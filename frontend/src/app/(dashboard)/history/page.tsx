@@ -480,7 +480,7 @@ function MonthCalendar({ year, month, entryMap, onDayClick, onPrev, onNext }: {
           let bgStyle = "bg-black/[0.03] dark:bg-white/[0.03]"
           let textColor = "text-gray-400"
           let ring = "border border-transparent"
-          let hoverScale = "hover:scale-[1.03]"
+          const hoverScale = "hover:scale-[1.03]"
 
           if (entry && fb) {
             const tier = getMoodTier(fb.moodScore)

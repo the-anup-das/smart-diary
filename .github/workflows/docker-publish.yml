@@ -60,13 +60,16 @@ jobs:
           fi
           echo "components=$COMPONENTS" >> "$GITHUB_OUTPUT"
 
+  tests:
+    uses: ./.github/workflows/ci.yml
+
   # Each platform is built on a runner of its own architecture: amd64 on ubuntu-latest,
   # arm64 on GitHub's Arm runner. Nothing runs under QEMU, so `npm ci`, `next build` and
   # `pip install` go at native speed instead of hanging for hours in emulation.
   # Every build pushes its image by digest; the merge job below stitches the digests
   # into one multi-arch tag.
   build:
-    needs: changes
+    needs: [changes, tests]
     if: needs.changes.outputs.components != '[]'
     strategy:
       fail-fast: false

@@ -504,9 +504,9 @@ function StreakCard({ streak }: { streak: number }) {
 
 // --- Open Loops Card ---
 function OpenLoopsCard({ loops, onAction }: { loops: InsightsData['openLoops']; onAction: (id: string, action: string) => void }) {
+  const [showAll, setShowAll] = React.useState(false)
   if (!loops || loops.totalOpen === 0) return null
   
-  const [showAll, setShowAll] = React.useState(false)
   const display = showAll ? loops.items : loops.items.slice(0, 5)
   
   const urgencyStyle = {
