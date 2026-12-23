@@ -249,6 +249,18 @@ def test_import_onto_an_existing_day_keeps_both_texts(import_client, db_session)
     assert restored["content"] == "<p>from the archive</p>"
 
 
+def test_an_import_does_not_pause_keeping_earlier_versions(import_client, db_session):
+    import_entries(import_client, row("old-1", "<p>from the archive</p>"))
+    entry, = live_entries(db_session)
+    imported_at = db_session.query(models.EntryRevision).one().created_at
+    longer = "<p>rewritten at the same length or more</p>"
+    assert snapshot_if_needed(db_session, entry, longer, now=imported_at + timedelta(minutes=1)) is True
+    db_session.commit()
+    assert stored_revisions(db_session) == [("<p>already here</p>", "autosave"), ("<p>from the archive</p>", "import")]
+    # The entry's own snapshot does start the gap.
+    assert snapshot_if_needed(db_session, entry, longer, now=imported_at + timedelta(minutes=2)) is False
+
+
 def test_importing_the_same_day_twice_stores_no_duplicate(import_client, db_session):
     archive = [row("old-1", "<p>from the archive</p>"), row("old-2", "<p>already here</p>")]
     assert import_entries(import_client, *archive)["entries_imported"] == 1   # the second is the current text

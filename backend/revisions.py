@@ -33,12 +33,14 @@ def snapshot_if_needed(
         return False
     now = now or datetime.utcnow()
     db.flush()
+    # The entry's own earlier text, which paces new snapshots and is trimmed; the rest came from elsewhere.
+    own = newest_first(db, entry).filter(models.EntryRevision.reason.notin_(KEEP_ALWAYS))
 
     reason = force_reason
     if not reason and len(plain_text(new_content)) < SHRINK_RATIO * len(plain_text(entry.content)):
         reason = "shrink"
     if not reason:
-        newest = newest_first(db, entry).first()
+        newest = own.first()
         if newest and now - newest.created_at <= REVISION_MIN_GAP:
             return False
         reason = "autosave"
@@ -47,8 +49,7 @@ def snapshot_if_needed(
         entry_id=entry.id, content=entry.content, version=entry.version, reason=reason, created_at=now,
     ))
     db.flush()
-    trimmable = newest_first(db, entry).filter(models.EntryRevision.reason.notin_(KEEP_ALWAYS))
-    for old in trimmable.offset(MAX_REVISIONS).all():
+    for old in own.offset(MAX_REVISIONS).all():
         db.delete(old)
     return True
 
