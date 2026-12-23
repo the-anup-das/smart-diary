@@ -193,14 +193,21 @@ def test_owner_email_that_names_no_account_is_logged_and_passed_over(db_session,
     assert "OWNER_EMAIL" in line
 
 
-def test_an_address_that_differs_only_in_case_does_not_take_over(db_session, monkeypatch):
-    """Addresses are stored as typed, so someone can sign up with the owner's address in capitals."""
-    add_user(db_session, "a", email="B@X.IO")
+@pytest.mark.parametrize("value", ["b@x.io", "B@X.IO"])
+@pytest.mark.parametrize("newer_is_owner", [False, True])
+@pytest.mark.parametrize("older_created_at", [datetime(2025, 1, 1), None])  # None: from before accounts had a date
+def test_of_two_accounts_that_differ_only_in_case_the_older_is_the_owner(
+        db_session, monkeypatch, capsys, value, newer_is_owner, older_created_at):
+    """Addresses are stored as typed, so someone can have signed up with the owner's address in capitals."""
+    add_user(db_session, "a", email="B@X.IO", role="owner" if newer_is_owner else "member")
     add_user(db_session, "b")
-    monkeypatch.setenv("OWNER_EMAIL", "b@x.io")
+    db_session.query(models.User).filter_by(id="user-a").update({"created_at": datetime(2026, 1, 1)})
+    db_session.query(models.User).filter_by(id="user-b").update({"created_at": older_created_at})
+    monkeypatch.setenv("OWNER_EMAIL", value)
     assert ensure_owner(db_session) == "user-b"
-    monkeypatch.setenv("OWNER_EMAIL", "B@X.IO")
-    assert ensure_owner(db_session) == "user-b"
+    assert roles(db_session) == {"user-a": "member", "user-b": "owner"}
+    [line] = capsys.readouterr().out.splitlines()
+    assert "OWNER_EMAIL" in line and "@" not in line
 
 
 RESERVED = "This address is reserved for the owner."
@@ -255,9 +262,26 @@ def test_a_member_who_already_has_the_owner_email_keeps_it(auth_client, db_sessi
     assert db_session.query(models.User.name, models.User.email).filter_by(id="user-b").one() == ("Bea", "b@x.io")
 
 
-def test_the_first_account_may_use_the_owner_email(auth_client, db_session, monkeypatch):
-    monkeypatch.setenv("OWNER_EMAIL", "A@x.io")
+OWNER_FIRST = "The owner signs up first on this Notebook, with the address set in OWNER_EMAIL."
+
+
+def test_only_the_owner_email_can_sign_up_first(auth_client, db_session, monkeypatch):
+    monkeypatch.setenv("OWNER_EMAIL", " Boss@x.io")
+    answer = register(auth_client, "a")
+    assert (answer.status_code, answer.json()["detail"]) == (403, OWNER_FIRST)
+    assert "session" not in answer.cookies
+    assert roles(db_session) == {}
+    assert register(auth_client, "boss").status_code == 201
     assert register(auth_client, "a").status_code == 201
+    assert {u.email: u.role for u in db_session.query(models.User)} == {"boss@x.io": "owner", "a@x.io": "member"}
+
+
+def test_only_the_owner_email_can_sign_up_after_the_last_account_was_deleted(auth_client, db_session, monkeypatch):
+    monkeypatch.setenv("OWNER_EMAIL", "boss@x.io")
+    add_user(db_session, "b", role="owner")
+    assert signed_in(auth_client, "user-b").delete("/api/users/me").status_code == 200
+    assert register(auth_client, "a").status_code == 403
+    assert register(auth_client, "boss").status_code == 201
     assert [u.role for u in db_session.query(models.User)] == ["owner"]
 
 
@@ -295,6 +319,15 @@ def test_deleting_a_member_leaves_the_owner(auth_client, db_session):
     add_user(db_session, "b", first_entry=datetime(2025, 1, 1))
     assert signed_in(auth_client, "user-b").delete("/api/users/me").status_code == 200
     assert roles(db_session) == {"user-a": "owner"}
+
+
+def test_deleting_a_member_does_not_name_an_owner(auth_client, db_session):
+    """Where there is none, whoever runs the server decides at the next start."""
+    add_user(db_session, "a")
+    add_user(db_session, "b", first_entry=datetime(2025, 1, 1))
+    add_user(db_session, "c")
+    assert signed_in(auth_client, "user-a").delete("/api/users/me").status_code == 200
+    assert roles(db_session) == {"user-b": "member", "user-c": "member"}
 
 
 def test_the_last_account_can_be_deleted_and_the_next_is_the_owner(auth_client, db_session):

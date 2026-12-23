@@ -1,9 +1,10 @@
 """The owner of this Notebook: the one account that may change server-wide settings.
 
-The first account to register is the owner. At start-up ensure_owner() applies OWNER_EMAIL, and names an owner
-where there is none, as on an install from before accounts had roles. When an account is deleted,
-name_next_owner() does the latter only: OWNER_EMAIL is for whoever runs the server, and no request applies it.
-Addresses are not verified, so nobody else can take the one it names either.
+The first account to register is the owner. If OWNER_EMAIL is set, only that address can register first.
+At start-up ensure_owner() gives the role to the account it names, and names an owner where there is none, as on an
+install from before accounts had roles. When the owner's account is deleted, name_next_owner() does the latter
+only: no request moves the role to OWNER_EMAIL. Addresses are not verified, so while there are accounts nobody but
+the owner can take that address.
 """
 import os
 from datetime import datetime
@@ -67,17 +68,22 @@ def is_owner_email(address: str) -> bool:
     return bool(wanted) and address.strip().casefold() == wanted.casefold()
 
 
+def may_sign_up_first(address: str) -> bool:
+    """Whether this address can have the first account, which is the owner's."""
+    return not _owner_email() or is_owner_email(address)
+
+
 def _named_in_environment(accounts) -> str | None:
-    wanted = _owner_email()
-    if not wanted:
+    if not _owner_email():
         return None
     matches = [account for account in accounts if is_owner_email(account.email)]
     if not matches:
         print("[accounts] OWNER_EMAIL does not name an account here, so it is not used.")
         return None
-    # Addresses are stored as typed, so two accounts can differ in case only. A later one does not take over.
-    first = min(matches, key=lambda a: (a.role != OWNER, a.email != wanted, a.created_at or datetime.min, a.id))
-    return first.id
+    if len(matches) > 1:  # addresses are stored as typed
+        print(f"[accounts] OWNER_EMAIL matches {len(matches)} accounts, apart from case. The oldest of them is the owner.")
+    # An account without a date is from before accounts had one. Between two of those, the owner stays.
+    return min(matches, key=lambda a: (a.created_at or datetime.min, a.role != OWNER, a.id)).id
 
 
 def _earliest_writer(db: Session) -> str | None:

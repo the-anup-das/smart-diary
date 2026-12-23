@@ -283,7 +283,7 @@ def _keys_in_use(in_force: dict, environment: dict, saved: _Saved) -> dict[str, 
         cloud_key = None
         if host == _host_for("cloud_api_key", in_force):
             cloud_key = keys["cloud_api_key"][0]
-        elif environment.get("embedding_base_url") and host == address_host(environment["embedding_base_url"]):
+        if not cloud_key and environment.get("embedding_base_url") and host == address_host(environment["embedding_base_url"]):
             cloud_key = _variable("OPENAI_API_KEY")  # the environment file pairs its embedder with its cloud key
         if cloud_key:
             keys["embedding_api_key"] = cloud_key, "cloud"

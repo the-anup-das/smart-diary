@@ -470,6 +470,15 @@ def test_saving_the_environments_embedder_address_keeps_its_key(save, monkeypatc
     assert key_state("embedding_api_key") == (False, "none", False, False)
 
 
+def test_a_cloud_address_on_the_embedders_host_does_not_take_its_key(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", EMBEDDER)
+    save(cloud_base_url="http://embed-server:8081/chat/v1")
+    assert server_settings.current().cloud_api_key is None
+    assert server_settings.current().embedder_endpoint() == (EMBEDDER, "sk-env")
+    assert key_state("embedding_api_key") == (True, "cloud", False, False)
+
+
 def test_a_key_for_the_embedders_own_server_does_not_follow_it_to_the_cloud(save):
     save(embedding_base_url=EMBEDDER, secrets={"embedding_api_key": "sk-embed", "cloud_api_key": "sk-cloud"})
     assert server_settings.current().embedder_endpoint() == (EMBEDDER, "sk-embed")

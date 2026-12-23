@@ -170,9 +170,11 @@ def delete_me(response: Response, user_id: str = Depends(verify_session), db: Se
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    was_owner = role_of(db, user_id) == OWNER
     db.delete(user)
-    db.flush()
-    name_next_owner(db)  # the people who stay are not left without an owner
+    if was_owner:
+        db.flush()
+        name_next_owner(db)  # the people who stay are not left without an owner
     db.commit()
     response.delete_cookie("session")
     return {"success": True}

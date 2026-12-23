@@ -30,6 +30,7 @@ import rate_limit
 import run_migrations
 import server_settings
 from database import get_db
+from ownership import lock_owner_choice
 from routers import auth, entries, users
 from routers.auth import verify_session
 
@@ -535,6 +536,7 @@ def test_two_preference_patches_both_survive(engine):
 
 def test_two_people_registering_at_once_make_one_owner(new_database, monkeypatch):
     monkeypatch.setattr(rate_limit, "RATE_LIMIT_DISABLED", True)
+    monkeypatch.delenv("OWNER_EMAIL", raising=False)
     engine = new_database()
     models.Base.metadata.create_all(bind=engine)
 
@@ -545,6 +547,27 @@ def test_two_people_registering_at_once_make_one_owner(new_database, monkeypatch
     answers = overlapping(engine, "lock table users in share mode", lambda: register("a"), lambda: register("b"))
     assert [a.status_code for a in answers] == [201, 201]
     assert sorted(rows(engine, "select role from users")) == [("member",), ("owner",)]
+
+
+@pytest.mark.parametrize("order, answers", [(("boss", "other"), [201, 201]), (("other", "boss"), [403, 201])])
+def test_the_named_owner_registering_at_the_same_moment_as_someone_else(new_database, monkeypatch, order, answers):
+    monkeypatch.setattr(rate_limit, "RATE_LIMIT_DISABLED", True)
+    monkeypatch.setenv("OWNER_EMAIL", "Boss@example.com")
+    engine = new_database()
+    models.Base.metadata.create_all(bind=engine)
+
+    def register(name):
+        return client(engine).post("/api/auth/register", json={"email": f"{name}@example.com", "password": "secret1", "name": name})
+
+    with ThreadPoolExecutor(2) as pool, Session(engine) as holder:
+        lock_owner_choice(holder)
+        sent = []
+        for waiting, name in enumerate(order, start=1):  # they get the lock in the order in which they ask for it
+            sent.append(pool.submit(register, name))
+            wait_until_blocked(engine, waiting)
+        holder.rollback()
+        assert [answer.result().status_code for answer in sent] == answers
+    assert rows(engine, "select email from users where role = 'owner'") == [("boss@example.com",)]
 
 
 def test_the_owner_and_the_next_in_line_leaving_at_once(engine):
