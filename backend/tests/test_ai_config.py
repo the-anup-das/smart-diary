@@ -170,6 +170,29 @@ def test_a_saved_key_is_not_sent_to_another_address(client, as_owner, probed, mo
     assert try_connection(client, **body).json()["error"] == f"{OTHER_ADDRESS} AuthenticationError: no key"
 
 
+def test_a_saved_key_is_found_for_its_own_host_when_another_is_in_use(client, as_owner, probed, save):
+    save(secrets={"cloud_api_key": "sk-saved"})
+    save({"cloud_base_url": ROUTER})
+    data = try_connection(client, target="cloud", base_url="https://api.openai.com/v1").json()
+    assert probed == [("chat", "https://api.openai.com/v1", "gpt-4o-mini", "sk-saved")] and "note" not in data
+
+
+def test_the_environments_key_is_found_for_its_own_host_when_another_is_in_use(client, as_owner, probed, save, monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://nas:8080/v1")
+    monkeypatch.setenv("LOCAL_LLM_API_KEY", "sk-nas")
+    save({"cloud_base_url": ROUTER})
+    assert "note" not in try_connection(client, target="cloud", base_url="https://api.openai.com/v1").json()
+    assert "note" not in try_connection(client, target="local", base_url="http://nas:8080/v1").json()
+    assert [key for _, _, _, key in probed] == ["sk-test", "sk-nas"]
+
+
+def test_the_embedder_is_not_sent_the_cloud_key_of_a_provider_that_is_not_in_use(client, as_owner, probed, save):
+    """Saving this address would not use that key either. It belongs to this very host, so nothing is said about another."""
+    save({"cloud_base_url": ROUTER, "embedding_base_url": "http://embed:8081/v1"})
+    data = try_connection(client, target="embedding", base_url="https://api.openai.com/v1").json()
+    assert probed[0][3] == "empty" and "note" not in data
+
+
 def test_a_saved_key_that_moved_out_of_use_is_mentioned(client, as_owner, probed, save):
     save(secrets={"cloud_api_key": "sk-saved"})
     save({"cloud_base_url": ROUTER})

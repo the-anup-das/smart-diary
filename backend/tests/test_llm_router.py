@@ -125,6 +125,40 @@ def test_the_environments_key_does_not_follow_to_a_saved_provider(save):
     assert lr.cloud_route().api_key == "empty"
 
 
+OWN = {"ai_mode": "local", "local_llm_base_url": "http://desk:1234/v1"}
+
+
+@pytest.mark.parametrize("address", ["not a url", "http://box:port/v1", "ftp://box/v1"])
+def test_an_unusable_address_does_not_send_them_to_the_cloud_either(monkeypatch, address):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", address)
+    route = lr.resolve_route(OWN)
+    assert route.provider == "local" and route.base_url == "http://llm-server:8080/v1" and route.fallback_to_cloud is False
+
+
+@pytest.mark.parametrize("from_compose", [False, True])
+@pytest.mark.parametrize("fallback", [None, True, False])
+def test_requests_of_someone_who_had_their_own_server_do_not_fall_to_the_cloud(monkeypatch, from_compose, fallback):
+    """Nobody chose a local server for this Notebook: there is only the built-in address, which the compose files also pass."""
+    if from_compose:
+        monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://llm-server:8080/v1")
+    route = lr.resolve_route({**OWN, "local_llm_fallback": fallback})
+    assert route.provider == "local" and route.base_url == "http://llm-server:8080/v1" and route.fallback_to_cloud is False
+
+
+def test_their_fallback_is_their_own_choice_again_with_a_chosen_local_server(save, monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://nas:8080/v1")
+    assert lr.resolve_route(OWN).fallback_to_cloud is True
+    assert lr.resolve_route({**OWN, "local_llm_fallback": False}).fallback_to_cloud is False
+    monkeypatch.delenv("LOCAL_LLM_BASE_URL")
+    save({"local_base_url": "http://llm-server:8080/v1"})
+    assert lr.resolve_route(OWN).fallback_to_cloud is True
+
+
+@pytest.mark.parametrize("own", ["http://llm-server:8080/v1/", "", None, "not a url", 5])
+def test_who_had_no_other_server_keeps_the_fallback(own):
+    assert lr.resolve_route({"ai_mode": "local", "local_llm_base_url": own}).fallback_to_cloud is True
+
+
 def test_invalid_local_url_and_missing_cloud_key(monkeypatch):
     for address in ("not a url", "http://box:port/v1", "http:///v1"):
         monkeypatch.setenv("LOCAL_LLM_BASE_URL", address)
@@ -285,8 +319,8 @@ def test_an_error_does_not_hold_the_key(monkeypatch, capsys):
 
 
 def test_provider_summary(monkeypatch):
-    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://me:secret@box:8080/v1")
     monkeypatch.setenv("LOCAL_LLM_MODEL", "slm")
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://me:secret@box:8080/v1?token=secret")
     summary = lr.provider_summary({"ai_mode": "local", "local_llm_base_url": "http://other:1/v1"})
     assert summary["is_local"] and summary["host"] == "box:8080" and summary["chat_model"] == "slm" and summary["cloud_available"]
     assert summary["server_defaults"] == {"local_base_url": "http://box:8080/v1", "local_model": "slm", "use_local": False, "fallback": True}

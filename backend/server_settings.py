@@ -31,10 +31,11 @@ _MODELS = ("cloud_model", "local_model", "embedding_model")
 _SWITCHES = ("local_default", "local_fallback", "allow_registration")
 _PRICES = ("price_in_per_m", "price_out_per_m")
 
+BUILT_IN_LOCAL_ADDRESS = "http://llm-server:8080/v1"
 _DEFAULTS = {
     "cloud_base_url": None,  # OpenAI
     "cloud_model": "gpt-4o-mini",
-    "local_base_url": "http://llm-server:8080/v1",
+    "local_base_url": BUILT_IN_LOCAL_ADDRESS,
     "local_model": "smart-diary-slm",
     "local_default": False,
     "local_fallback": True,
@@ -127,6 +128,24 @@ def current() -> ServerSettings:
     )
 
 
+def key_for(name: str, address: str | None) -> str | None:
+    """The key that would be used if this were the address it is for: one that was entered for this host, or None.
+
+    An address of None is the default one, as in the settings.
+    """
+    environment, saved = _environment(), _saved
+    in_force = _DEFAULTS | environment | saved.settings | {_ADDRESS_OF[name]: address}
+    return _keys_in_use(in_force, environment, saved)[name][0]
+
+
+def has_chosen_local_address() -> bool:
+    """Whether someone chose the local address. The built-in one is no choice unless it is saved: the compose files pass it too."""
+    address = _environment().get("local_base_url", BUILT_IN_LOCAL_ADDRESS)
+    parts = _split(address)
+    usable = parts is not None and parts.scheme in ("http", "https")
+    return "local_base_url" in _saved.settings or (usable and address != BUILT_IN_LOCAL_ADDRESS)
+
+
 def public_view() -> dict:
     """What an endpoint may return: no keys, only whether there is one for the address in force and where it comes from.
 
@@ -140,7 +159,7 @@ def public_view() -> dict:
         key_sources["embedding_api_key"] = "none"
     readable = {name: secret for name, secret in saved.secrets.items() if secret.value is not None}
     return {
-        "settings": {key: _plain_address(in_force[key]) if key in _ADDRESSES else in_force[key] for key in PUBLIC_KEYS},
+        "settings": {key: plain_address(in_force[key]) if key in _ADDRESSES else in_force[key] for key in PUBLIC_KEYS},
         "secrets": {name: source != "none" for name, source in key_sources.items()},
         "unreadable": [name for name in SECRET_NAMES if name in saved.secrets and name not in readable],
         "other_host": [name for name in SECRET_NAMES if name in readable and readable[name].host != _host_for(name, in_force)],
@@ -291,7 +310,7 @@ def _keys_in_use(in_force: dict, environment: dict, saved: _Saved) -> dict[str, 
     return keys
 
 
-def _plain_address(address: str | None) -> str | None:
+def plain_address(address: str | None) -> str | None:
     """Without a login, query or fragment: an address from the environment file can hold a password or a key."""
     if not address:
         return address

@@ -376,6 +376,30 @@ def test_a_saved_key_stays_with_its_host(save, secret, address):
     assert server_settings.public_view()["secrets"][secret] is True and server_settings.public_view()["other_host"] == []
 
 
+def test_key_for_an_address_that_is_not_in_force(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    save(local_base_url="http://nas:8080/v1", secrets={"local_api_key": "sk-nas"})
+    save(cloud_base_url=ROUTER, local_base_url="http://box:8080/v1")
+    assert server_settings.current().cloud_api_key is None and server_settings.current().local_api_key is None
+    key_for = server_settings.key_for
+    assert key_for("cloud_api_key", OPENAI) == key_for("cloud_api_key", None) == "sk-env"
+    assert key_for("local_api_key", "http://NAS:8080/other") == "sk-nas"
+    assert key_for("local_api_key", "http://nas:9090/v1") is None and key_for("cloud_api_key", "http://api.openai.com/v1") is None
+
+
+def test_key_for_is_the_key_that_saving_the_address_would_use(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", EMBEDDER)
+    addresses = {"cloud_api_key": "cloud_base_url", "local_api_key": "local_base_url", "embedding_api_key": "embedding_base_url"}
+    save(cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-router", "local_api_key": "sk-local"})
+    for name, setting in addresses.items():
+        for address in (OPENAI, ROUTER, EMBEDDER, "http://llm-server:8080/v1", "http://elsewhere:1/v1"):
+            expected = server_settings.key_for(name, address)
+            saved = save(**{setting: address})
+            assert getattr(saved, name) == expected, (name, address)
+            save(unset=[] if setting == "cloud_base_url" else [setting], cloud_base_url=ROUTER)
+
+
 def test_a_key_belongs_to_the_address_saved_with_it(save, db_session):
     save(cloud_base_url="http://old.example/v1")
     save(cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-or"})

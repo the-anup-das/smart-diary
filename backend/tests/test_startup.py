@@ -18,7 +18,7 @@ OLD_CHOICE = {"ai_mode": "local", "local_llm_base_url": BOX, "local_llm_model": 
 
 @pytest.fixture(autouse=True)
 def empty_environment(monkeypatch):
-    for name in ("OWNER_EMAIL", "OPENAI_BASE_URL", "OPENAI_API_KEY", "USE_LOCAL_LLM", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_API_KEY"):
+    for name in ("OWNER_EMAIL", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT", "OPENAI_BASE_URL", "OPENAI_API_KEY", "USE_LOCAL_LLM", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_API_KEY"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -68,6 +68,69 @@ def test_the_owners_address_wins_over_the_environment_as_before(db_session, monk
     assert server_settings.current().local_base_url == BOX and server_settings.current().local_model == "env-model"
 
 
+NAS = "http://nas:8080/v1"
+DEFAULT = "http://llm-server:8080/v1"
+
+
+@pytest.mark.parametrize("key", [None, "sk-local"])
+@pytest.mark.parametrize("fallback", [None, True, False])
+@pytest.mark.parametrize("environment, own_address, own_model, address, model", [
+    (NAS, "http://nas:8080/v1", "slm", NAS, "slm"),
+    (NAS, "http://nas:8080/other/v1", None, "http://nas:8080/other/v1", "env-model"),
+    (NAS, BOX, "slm", BOX, "slm"),
+    (NAS, "https://nas/v1", "slm", "https://nas/v1", "slm"),
+    (NAS, None, "slm", NAS, "slm"),
+    (NAS, None, None, NAS, "env-model"),
+    (None, BOX, "slm", BOX, "slm"),
+    (None, None, "slm", DEFAULT, "slm"),
+])
+def test_the_owners_route_is_the_same_after_the_upgrade(new_session, monkeypatch, environment, own_address, own_model, address, model, fallback, key):
+    """What the version before did with these: a person's own address and model won, and the key went to whatever address that was."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-cloud")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "env-model")
+    if environment:
+        monkeypatch.setenv("LOCAL_LLM_BASE_URL", environment)
+    if key:
+        monkeypatch.setenv("LOCAL_LLM_API_KEY", key)
+    preferences = {"ai_mode": "local", "local_llm_base_url": own_address, "local_llm_model": own_model, "local_llm_fallback": fallback}
+    with new_session() as db:
+        add_user(db, "a", **preferences)
+    for start in ("first", "second"):
+        server_settings.reset()
+        with new_session() as db:
+            run_startup(db)
+        route = resolve_route(preferences)
+        assert (route.provider, route.base_url, route.model, route.api_key, route.fallback_to_cloud) == (
+            "local", address, model, key or "empty", fallback is not False), start
+
+
+def test_the_adopted_key_is_saved_for_the_adopted_host_only_when_it_is_needed(db_session, monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_API_KEY", "sk-local")
+    add_user(db_session, "a", role="owner", **OLD_CHOICE)
+    adopt_legacy_local_prefs(db_session)
+    secret = db_session.query(models.ServerSecret).one()
+    assert (secret.name, secret.host) == ("local_api_key", "box:8080") and "sk-local" not in secret.ciphertext
+
+
+def test_no_key_is_saved_when_the_environments_reaches_the_adopted_address(db_session, monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_API_KEY", "sk-local")
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://box:8080/another")
+    add_user(db_session, "a", role="owner", **OLD_CHOICE)
+    adopt_legacy_local_prefs(db_session)
+    assert db_session.query(models.ServerSecret).count() == 0
+
+
+def test_a_key_that_cannot_be_saved_leaves_nothing_half_adopted(db_session, monkeypatch, capsys):
+    monkeypatch.setenv("LOCAL_LLM_API_KEY", "k" * 501)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-cloud")
+    add_user(db_session, "a", role="owner", **OLD_CHOICE)
+    assert adopt_legacy_local_prefs(db_session) is False
+    assert db_session.query(models.ServerSetting).count() == 0
+    assert resolve_route(OLD_CHOICE).fallback_to_cloud is False  # an error is shown, and the diary stays off the cloud
+    out = capsys.readouterr().out
+    assert "local_api_key" in out and "LOCAL_LLM_BASE_URL" in out and "kkk" not in out
+
+
 def test_an_address_the_owner_removed_does_not_come_back(new_session):
     with new_session() as db:
         add_user(db, "a", role="owner", **OLD_CHOICE)
@@ -92,6 +155,17 @@ def test_a_saved_address_is_not_replaced(db_session):
     server_settings.update(db_session, set_={"local_base_url": "http://nas:8080/v1"}, unset=[], secrets={}, user_id="user-a")
     assert adopt_legacy_local_prefs(db_session) is False
     assert server_settings.current().local_base_url == "http://nas:8080/v1"
+
+
+def test_an_address_the_owner_does_not_use_now_is_not_adopted(new_session, monkeypatch):
+    """It can be a server that is long gone, and the others' requests would go there instead of to the one that works."""
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", NAS)
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "env-model")
+    with new_session() as db:
+        add_user(db, "a", role="owner", **{**OLD_CHOICE, "ai_mode": "cloud"})
+        assert adopt_legacy_local_prefs(db) is False
+    route = resolve_route({"ai_mode": "local"})
+    assert (route.base_url, route.model) == (NAS, "env-model")
 
 
 def test_a_members_address_is_not_adopted(db_session):
@@ -152,7 +226,18 @@ def test_the_log_counts_the_people_whose_own_address_is_no_longer_used(db_sessio
     add_user(db_session, "attic", ai_mode="local", local_llm_base_url="http://attic:1234/v1")
     run_startup(db_session)
     out = capsys.readouterr().out
-    assert out.count("\n") == 1 and out.rstrip().endswith(": 2") and "desk" not in out and "attic" not in out
+    assert out.count("\n") == 1 and "for 2 people" in out and "Their requests go to this server's local address" in out
+    assert "desk" not in out and "attic" not in out
+
+
+def test_the_log_says_what_to_do_when_the_server_has_no_local_address(db_session, capsys, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-cloud")
+    add_user(db_session, "a", role="owner")
+    add_user(db_session, "desk", ai_mode="local", local_llm_base_url="http://desk:1234/v1")
+    run_startup(db_session)
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "for 1 person" in out and "are not sent to the cloud" in out
+    assert "Settings, Server" in out and "LOCAL_LLM_BASE_URL" in out and "desk" not in out
 
 
 def test_main_runs_the_start(tmp_path):

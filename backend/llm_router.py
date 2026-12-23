@@ -4,7 +4,8 @@ Per-request routing between the configured cloud model and a local OpenAI-compat
 Addresses, models and keys come from the server settings (server_settings.py), which only the owner
 changes. A person's preferences choose between the two providers and allow the fallback: ai_mode
 ("cloud" | "local") and local_llm_fallback. Older pages also save local_llm_base_url and
-local_llm_model there; those are ignored.
+local_llm_model there; those are ignored, except that someone who had a server of their own is not
+moved to the cloud by losing it (resolve_route).
 
 Nothing is resolved at import time. Structured output uses a ladder: OpenAI's native parse for
 api.openai.com, otherwise a `json_schema` response format, downgraded to `json_object` and then
@@ -53,14 +54,10 @@ def _truthy(value) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
-def shown_address(address: str | None) -> str | None:
-    """An address as everyone may see it: one from the environment file can hold a login."""
-    return re.sub(r"(?<=//)[^/]*@", "", address) if address else address
-
-
 def shown_host(address: str | None) -> str:
-    shown = shown_address(address) or OPENAI_BASE_URL
-    return urlparse(shown).netloc or shown
+    """The host as everyone may see it: an address from the environment file can hold a login."""
+    address = address or OPENAI_BASE_URL
+    return re.split(r"[/?#]", (urlparse(address).netloc or address).rpartition("@")[2])[0]
 
 
 def without_keys(text: str, *keys: str | None) -> str:
@@ -120,22 +117,39 @@ def valid_http_url(url: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.host)
 
 
+def own_address_replaced(preferences: dict | None) -> bool:
+    """Whether this person had chosen a local server of their own, before there was one for everyone, and it is another one."""
+    own = (preferences or {}).get("local_llm_base_url")
+    own = own.strip().rstrip("/") if isinstance(own, str) else ""
+    return valid_http_url(own) and own != _server().current().local_base_url
+
+
 def resolve_route(preferences: dict | None = None) -> RouteConfig:
-    """The route for one request. A local mode with an unusable URL falls back to the cloud route."""
+    """The route for one request. A local mode with an unusable URL falls back to the cloud route.
+
+    Someone who had a local server of their own is moved to this server's. If nobody has chosen one here, there may be
+    nothing at the built-in address, so they get an error then: the cloud must not take over their diary unnoticed.
+    """
     prefs = preferences or {}
     settings = _server().current()
     mode = (prefs.get("ai_mode") or ("local" if settings.local_default else "cloud")).strip().lower()
-    if mode != "local" or not valid_http_url(settings.local_base_url):
+    if mode != "local":
         return cloud_route()
+    stay_local = own_address_replaced(prefs) and not _server().has_chosen_local_address()
+    address = settings.local_base_url
+    if not valid_http_url(address):
+        if not stay_local:
+            return cloud_route()
+        address = _server().BUILT_IN_LOCAL_ADDRESS
     fallback = prefs.get("local_llm_fallback")
     fallback = settings.local_fallback if fallback is None else _truthy(fallback)
     return RouteConfig(
         provider="local",
-        base_url=settings.local_base_url,
+        base_url=address,
         api_key=settings.local_api_key or NO_KEY,
         model=settings.local_model,
         timeout_s=settings.local_timeout_s,
-        fallback_to_cloud=fallback and cloud_available(),
+        fallback_to_cloud=fallback and not stay_local and cloud_available(),
     )
 
 
@@ -413,7 +427,7 @@ def _probe_error(error: Exception, api_key: str) -> str:
 
 def probe(base_url: str | None, model: str, api_key: str = NO_KEY, timeout: float = 15.0) -> dict:
     """Check a server: list models, one tiny completion, and whether it honours a JSON-schema response format."""
-    result: dict = {"ok": False, "base_url": shown_address(base_url), "model": model, "models_listed": [], "model_found": None, "json_schema": None, "latency_ms": None, "error": None}
+    result: dict = {"ok": False, "base_url": _server().plain_address(base_url), "model": model, "models_listed": [], "model_found": None, "json_schema": None, "latency_ms": None, "error": None}
     try:
         with _probe_client(base_url, api_key, timeout) as client:
             try:
@@ -475,7 +489,7 @@ def provider_summary(preferences: dict | None = None) -> dict:
         "embedding_model": settings.embedding_model,
         "embedding_host": shown_host(settings.embedder_endpoint()[0]),
         "server_defaults": {
-            "local_base_url": shown_address(settings.local_base_url), "local_model": settings.local_model,
+            "local_base_url": _server().plain_address(settings.local_base_url), "local_model": settings.local_model,
             "use_local": settings.local_default, "fallback": settings.local_fallback,
         },
     }

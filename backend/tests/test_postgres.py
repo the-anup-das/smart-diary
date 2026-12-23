@@ -660,7 +660,7 @@ def test_the_start_names_the_owner_and_adopts_their_address(engine, monkeypatch)
     for name in ("OWNER_EMAIL", "LOCAL_LLM_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
     with engine.begin() as c:
-        c.execute(text("update users set preferences = :own"), {"own": json.dumps({"local_llm_base_url": "http://box:8080/v1"})})
+        c.execute(text("update users set preferences = :own"), {"own": json.dumps({"ai_mode": "local", "local_llm_base_url": "http://box:8080/v1"})})
     for _ in range(2):
         with Session(engine, autoflush=False) as db:
             run_startup(db)
