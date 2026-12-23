@@ -6,7 +6,7 @@ sends the same text there. With this client that is an error, like a server that
 from typing import Callable
 
 import httpx
-from openai import DefaultHttpxClient
+from openai import APITimeoutError, DefaultHttpxClient
 
 from addresses import is_private_host
 
@@ -46,7 +46,20 @@ def client_staying_at(address: str, may_follow: Callable[[httpx.URL, httpx.URL],
             print(f"[ai] {_origin(start)} sent a request on to {target}. That is not followed. If the other address is right, set it instead.", flush=True)
         raise LeftTheHost
 
-    return DefaultHttpxClient(event_hooks={"request": [stay]}, **directly_at_home(start.host), **options)
+    client = DefaultHttpxClient(event_hooks={"request": [stay]}, **directly_at_home(start.host), **options)
+    client.send = _final_when_it_times_out(client.send)
+    return client
+
+
+def _final_when_it_times_out(send: Callable[..., httpx.Response]) -> Callable[..., httpx.Response]:
+    """The OpenAI library tries again after a timeout. A server that hangs would then hold a person up twice as long as was set,
+    before the fallback can step in. An error of the library's own is not tried again."""
+    def sending(request: httpx.Request, **options) -> httpx.Response:
+        try:
+            return send(request, **options)
+        except httpx.TimeoutException as e:
+            raise APITimeoutError(request=request) from e
+    return sending
 
 
 def _origin(url: httpx.URL) -> str:

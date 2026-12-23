@@ -301,6 +301,20 @@ def _mentions_response_format(err: Exception) -> bool:
     return any(hint in text for hint in _RESPONSE_FORMAT_HINTS)
 
 
+@contextmanager
+def _reading_an_answer():
+    """For sending a request and reading what comes back. A server can answer with status 200 and a web page, or with an error in
+    JSON, and the OpenAI library passes that on or fails on it in many ways."""
+    try:
+        yield
+    except (AttributeError, TypeError, LookupError, ValueError) as e:
+        raise LLMUnavailable(f"the answer is not one of a chat model ({type(e).__name__})") from e
+
+
+def _text_of(response) -> str:
+    return response.choices[0].message.content or ""
+
+
 @dataclass
 class StructuredResult:
     parsed: BaseModel
@@ -381,7 +395,7 @@ class LLMRouter:
             try:
                 with self._checking(route):
                     return ask(route), route, fell_back
-            except (openai.OpenAIError, LLMUnavailable) as e:
+            except (openai.OpenAIError, LLMUnavailable, httpx.HTTPError) as e:  # the last one while a stream is read
                 route, fell_back = self._fallback_from(route, e), True
 
     # ------------------------------------------------------------------ one structured answer
@@ -392,8 +406,9 @@ class LLMRouter:
         try:
             if route.is_native_openai:
                 parse = getattr(client.chat.completions, "parse", None) or client.beta.chat.completions.parse
-                response = parse(model=route.model, messages=messages, response_format=schema, temperature=temperature, **extra)
-                choice = response.choices[0] if response.choices else None
+                with _reading_an_answer():
+                    response = parse(model=route.model, messages=messages, response_format=schema, temperature=temperature, **extra)
+                    choice = response.choices[0]
                 parsed = getattr(getattr(choice, "message", None), "parsed", None)
                 if parsed is None:
                     detail = getattr(getattr(choice, "message", None), "refusal", None) or getattr(choice, "finish_reason", "unknown")
@@ -408,12 +423,12 @@ class LLMRouter:
                 else:
                     response_format = None
                 try:
-                    response = client.chat.completions.create(
-                        model=route.model, messages=messages, temperature=temperature,
-                        **({"response_format": response_format} if response_format else {}), **extra,
-                    )
-                    content = (response.choices[0].message.content or "") if response.choices else ""
-                    return mode, content, usage_dict(response)
+                    with _reading_an_answer():
+                        response = client.chat.completions.create(
+                            model=route.model, messages=messages, temperature=temperature,
+                            **({"response_format": response_format} if response_format else {}), **extra,
+                        )
+                        return mode, _text_of(response), usage_dict(response)
                 except openai.BadRequestError as e:
                     if mode != "text" and _mentions_response_format(e):
                         if mode == "json_schema":
@@ -483,30 +498,39 @@ class LLMRouter:
 
     def text(self, messages: list[dict], *, temperature: float = 0.7, max_tokens: int | None = None) -> tuple[str, dict, dict]:
         """Plain completion. Returns (text, usage, provenance)."""
-        response, route, fell_back = self._answer(lambda route: _client_for(route).chat.completions.create(
-            model=route.model, messages=messages, temperature=temperature, **({"max_tokens": max_tokens} if max_tokens else {}),
-        ))
-        content = (response.choices[0].message.content or "").strip() if response.choices else ""
+        def ask(route: RouteConfig):
+            with _reading_an_answer():
+                response = _client_for(route).chat.completions.create(
+                    model=route.model, messages=messages, temperature=temperature, **({"max_tokens": max_tokens} if max_tokens else {}),
+                )
+                content = _text_of(response).strip()
+            if not content:
+                raise LLMUnavailable("the answer has no text")
+            return content, response
+
+        (content, response), route, fell_back = self._answer(ask)
         return content, usage_dict(response), {"provider": route.provider, "model": route.model, "fallbackUsed": fell_back}
 
     def stream(self, messages: list[dict], *, temperature: float = 0.7, max_tokens: int | None = None) -> Iterator[str]:
         """Token deltas. Falls back to the cloud model only when the local one fails before its first token. After that token
         nothing more is sent, so an answer that has begun is finished whatever is chosen meanwhile."""
-        def begin(route: RouteConfig) -> tuple[str | None, Iterator[str]]:
-            chunks = _client_for(route).chat.completions.create(
-                model=route.model, messages=messages, temperature=temperature, stream=True,
-                **({"max_tokens": max_tokens} if max_tokens else {}),
-            )
-            deltas = filter(None, (chunk.choices[0].delta.content if chunk.choices else None for chunk in chunks))
-            return next(deltas, None), deltas
+        def begin(route: RouteConfig) -> tuple[str, Iterator[str]]:
+            with _reading_an_answer():
+                chunks = _client_for(route).chat.completions.create(
+                    model=route.model, messages=messages, temperature=temperature, stream=True,
+                    **({"max_tokens": max_tokens} if max_tokens else {}),
+                )
+                deltas = filter(None, (chunk.choices[0].delta.content if chunk.choices else None for chunk in chunks))
+                first = next(deltas, None)
+            if first is None:
+                raise LLMUnavailable("the answer has no text")
+            return first, deltas
 
         (first, others), route, _ = self._answer(begin)
-        if first is None:
-            return
         yield first
         try:
             yield from others
-        except openai.OpenAIError as e:
+        except (openai.OpenAIError, httpx.HTTPError) as e:
             raise LLMUnavailable(_describe(e, route.api_key)) from e
 
 
