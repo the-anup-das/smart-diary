@@ -266,10 +266,6 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
         if (event.kind === "both") setNotice("conflict")
         return
       }
-      if (event.status === "replaced") {
-        window.location.assign("/")
-        return
-      }
       if (event.status === "outdated") {
         setNotice("outdated")
         return

@@ -17,7 +17,7 @@ export type OpenDay = {
   close: () => void
 }
 
-type View = { day: string; page: DayPage; entry: Entry | null; sentAway: boolean }
+type View = { day: string; page: DayPage; entry: Entry | null }
 type Entry = {
   owner: string | null
   day: string
@@ -58,6 +58,8 @@ export function createSavers(opts: {
   let doubts = 0
   let outdated = false
   let signedOut = false
+  // The signed-in page in this window: whose it is, and how to leave it. Null while there is none.
+  let shown: { owner: string | null; ownerLeft: boolean; leave: () => void; left: boolean } | null = null
 
   async function load(day: string): Promise<LoadResult> {
     const result = await (opts.load ?? loadEntry)(day)
@@ -73,6 +75,14 @@ export function createSavers(opts: {
     if (outdated) return
     outdated = true
     for (const { page, entry } of pages) if (entry) page.onEvent({ status: "outdated" })
+  }
+
+  function storedUser(): string | null {
+    try {
+      return (store ?? localStorage).getItem(USER_KEY)
+    } catch {
+      return remembered()
+    }
   }
 
   const asEntry = (result: LoadResult): ServerEntry | null =>
@@ -166,22 +176,28 @@ export function createSavers(opts: {
     for (const { day, page } of pages) page.onOtherDays(otherDays(day))
   }
 
-  /** Closes the pages of a person who is no longer the one signed in, once their text is stored for them. */
-  function sendAway({ signedOut = false } = {}) {
-    const user = signedOut ? null : remembered()
-    if (user === null && !signedOut) return
-    for (const view of pages) {
-      const { entry, page } = view
-      if (!entry || entry.owner === null || entry.owner === user || view.sentAway) continue
-      if (entry.saver.isDirty()) entry.saver.stash()
-      // The page is loaded again, which would lose any text that exists only in this window.
-      if (entries.some((e) => e.saver.isUnstored())) {
-        page.onEvent({ status: "unauthorized", stored: false })
-        continue
-      }
-      view.sentAway = true
-      page.onEvent({ status: "replaced" })
+  /** Leaves the page of a person who is no longer the one signed in, once their text is stored for them. */
+  function sendAway() {
+    if (!shown || shown.left) return
+    if (!shown.ownerLeft) {
+      const user = remembered()
+      shown.owner ??= user
+      if (user === null || user === shown.owner) return
     }
+    for (const { owner, saver } of entries) if (owner !== null && owner === shown.owner && saver.isDirty()) saver.stash()
+    // The window is loaded again, which would lose any text that exists only here.
+    if (entries.some((e) => e.saver.isUnstored())) {
+      for (const { entry, page } of pages) if (entry) page.onEvent({ status: "unauthorized", stored: false })
+      return
+    }
+    shown.left = true
+    shown.leave()
+  }
+
+  /** Another tab signed somebody in or out. This window may still remember who it was. */
+  function personChanged(id: string | null) {
+    if (shown) shown.ownerLeft = id === null
+    sendAway()
   }
 
   /** Finds out who is signed in, and gives them what was written before anybody was known. */
@@ -289,7 +305,7 @@ export function createSavers(opts: {
   return {
     /** Puts a day on a page. The page can be written on once it gets the `opened` event. */
     open(day: string, page: DayPage): OpenDay {
-      const view: View = { day, page, entry: null, sentAway: false }
+      const view: View = { day, page, entry: null }
       let closed = false
       pages.add(view)
 
@@ -353,6 +369,18 @@ export function createSavers(opts: {
       return hasUnsaved()
     },
 
+    /**
+     * For as long as a signed-in page shows, calls `leave` when it is no longer the page of the person who is
+     * signed in. Their unsaved text is stored by then. Returns how to stop.
+     */
+    watch(leave: () => void): () => void {
+      const own = (shown = { owner: remembered(), ownerLeft: false, leave, left: false })
+      if (own.owner === null) void identify()
+      return () => {
+        if (shown === own) shown = null
+      }
+    },
+
     /** True while some text exists only in this window. */
     hasUnstored: () => entries.some((e) => e.saver.isUnstored()),
 
@@ -371,9 +399,15 @@ export function createSavers(opts: {
         void retry()
       })
       window.addEventListener("pagehide", leave)
-      // Another tab signed somebody in or out.
       window.addEventListener("storage", (event) => {
-        if (event.key === USER_KEY) sendAway({ signedOut: event.newValue === null })
+        if (event.key === USER_KEY) personChanged(event.newValue)
+      })
+      // The Back button can bring a page back as it was, without what other pages stored meanwhile.
+      window.addEventListener("pageshow", (event) => {
+        if (!event.persisted) return
+        // A page that was left stays blank, whoever is signed in by now.
+        if (shown?.left) shown.leave()
+        else personChanged(storedUser())
       })
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") leave()

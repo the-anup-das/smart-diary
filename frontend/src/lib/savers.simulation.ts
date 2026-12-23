@@ -304,6 +304,7 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
     }
     const own = (listeners.current = new Map())
     tab.savers.start()
+    if (setup.signOut) tab.savers.watch(() => log(`  ${tab.name} leaves the page of someone else`))
     return tab
   }
 

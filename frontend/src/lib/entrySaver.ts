@@ -16,8 +16,6 @@ export type SaverEvent =
   | { status: "opened"; id: string | null; loaded: boolean; restored: boolean; merged: boolean }
   /** The page now also shows another version (`both`), or only that one, which had all of ours (`theirs`). */
   | { status: "conflict"; kind: "theirs" | "both" }
-  /** Someone else has signed in and the text is stored for its writer: the page has to go. */
-  | { status: "replaced" }
   /** The server is older than the page, so nothing is sent to it. */
   | { status: "outdated" }
 
