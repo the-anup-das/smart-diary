@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
 import models
+import days
 from preferences_store import apply_preference_patch, merge_client_preferences
 from revisions import keep_imported_text
 from .auth import verify_session
@@ -416,6 +417,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
 
 class MoodCheckin(BaseModel):
     mood: int  # 1-10, how the user feels *before* writing
+    date: Optional[str] = None  # the writer's local day
 
 @router.post("/api/users/checkin")
 def mood_checkin(payload: MoodCheckin, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
@@ -423,14 +425,14 @@ def mood_checkin(payload: MoodCheckin, user_id: str = Depends(verify_session), d
     mood score to show whether journaling actually lifts the writer."""
     if not 1 <= payload.mood <= 10:
         raise HTTPException(status_code=422, detail="mood must be between 1 and 10")
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    day = days.resolve_day(payload.date)
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    from datetime import datetime
     prefs = dict(user.preferences or {})
     moods = dict(prefs.get("arrival_moods", {}))
-    moods[datetime.utcnow().strftime("%Y-%m-%d")] = payload.mood
+    moods[day] = payload.mood
     # Keep only the most recent 30 days
     prefs["arrival_moods"] = dict(sorted(moods.items())[-30:])
     user.preferences = prefs
