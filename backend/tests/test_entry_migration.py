@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.pool import StaticPool
 
 import database
@@ -385,6 +385,105 @@ def test_the_app_starts_on_a_stale_schema_only_when_told_to(old_database, settin
     assert result.returncode == exit_code, result.stderr
     assert UNIQUE_INDEX in result.stdout
     assert ("started" in result.stdout) == (exit_code == 0)
+
+
+def test_the_app_says_why_it_does_not_start(old_database):
+    with old_database.begin() as c:
+        c.execute(text("update alembic_version set version_num = 'from-a-newer-version'"))
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", "import main"], cwd=BACKEND_DIR,
+        capture_output=True, text=True, timeout=120, env={**os.environ, "DATABASE_URL": str(old_database.url)},
+    )
+    assert result.returncode == 1, result.stderr
+    cause, refusal = result.stdout.index("from-a-newer-version"), result.stdout.index("the app will not start")
+    assert cause < refusal
+
+
+# ── Trying the migration at startup ─────────────────────────────────────────
+
+class ServerError(Exception):
+    """An error as psycopg2 raises it: the reason, then details that can quote a row."""
+    def __init__(self, reason, pgcode=None):
+        super().__init__(f"{reason}\nDETAIL:  Failing row contains (a, private words).\n")
+        self.pgcode = pgcode
+
+
+def failed_statement(reason, pgcode, kind=OperationalError):
+    return kind("INSERT INTO entry_revisions VALUES (%(content)s)", {"content": "private words"}, ServerError(reason, pgcode))
+
+
+def failed_connection():
+    return OperationalError(None, None, ServerError("connection refused"))
+
+
+@pytest.fixture()
+def startup(engine, monkeypatch):
+    """Runs the startup migration with these outcomes, the last one repeating. Returns how often it was tried."""
+    def run(*outcomes, connects=True):
+        tried = []
+
+        def fake_migration():
+            outcome = outcomes[min(len(tried), len(outcomes) - 1)]
+            tried.append(outcome)
+            if outcome:
+                raise outcome
+
+        def refuse():
+            raise failed_connection()
+
+        monkeypatch.setattr(run_migrations, "engine", engine if connects else sa.create_engine("sqlite://", creator=refuse))
+        monkeypatch.setattr(run_migrations, "run_migrations", fake_migration)
+        monkeypatch.setattr(run_migrations.time, "sleep", lambda seconds: None)
+        run_migrations.migrate_on_startup()
+        return len(tried)
+
+    return run
+
+
+@pytest.mark.parametrize("kind", [OperationalError, IntegrityError])
+def test_a_failed_statement_is_reported_once_without_its_parameters(startup, capsys, kind):
+    assert startup(failed_statement("could not extend file: No space left on device", "53100", kind)) == 1
+    out = capsys.readouterr().out
+    assert "No space left on device" in out and "INSERT INTO entry_revisions" in out
+    assert "private words" not in out
+    assert "Waiting" not in out
+
+
+def test_a_failed_commit_is_not_taken_for_a_database_that_is_down(startup, capsys):
+    assert startup(OperationalError(None, None, ServerError("No space left on device", "53100"))) == 1
+    assert "No space left on device" in capsys.readouterr().out
+
+
+def test_the_cause_is_shown_before_the_refusal(startup, engine_without_index, capsys):
+    startup(failed_statement("out of memory", "53200"))
+    with pytest.raises(SystemExit):
+        ensure_schema_or_exit(engine_without_index, allow_stale=False)
+    out = capsys.readouterr().out
+    assert out.index("out of memory") < out.index("the app will not start")
+
+
+def test_startup_waits_quietly_for_the_database(startup, capsys):
+    # The database can come up between the attempt that failed and the next look at it.
+    assert startup(failed_connection(), failed_connection(), None) == 3
+    assert "failed" not in capsys.readouterr().out
+
+
+def test_startup_waits_when_the_connection_was_lost(startup, capsys):
+    assert startup(failed_statement("server closed the connection unexpectedly", None), None, connects=False) == 2
+    assert "failed" not in capsys.readouterr().out
+
+
+def test_startup_says_why_it_could_not_connect(startup, capsys):
+    assert startup(failed_connection(), connects=False) == 15
+    assert "connection refused" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("reason, pgcode", [("deadlock detected", "40P01"), ("canceling statement due to lock timeout", "55P03")])
+def test_a_lock_that_is_not_released_is_retried_three_times(startup, capsys, reason, pgcode):
+    assert startup(failed_statement(reason, pgcode)) == 4
+    out = capsys.readouterr().out
+    assert reason in out and "private words" not in out
+    assert startup(failed_statement(reason, pgcode), None) == 2
 
 
 def test_unique_index_compiles_for_postgresql():

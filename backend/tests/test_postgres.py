@@ -255,6 +255,22 @@ def test_a_migration_that_fails_halfway_leaves_the_database_as_it_was(old_databa
     assert run_migrations.schema_problems(old_database) == []
 
 
+def test_a_lock_that_stays_is_named_and_nothing_changes(old_database, migrate, monkeypatch, capsys):
+    before = everything(old_database)
+    impatient = sa.create_engine(old_database.url, connect_args={"options": "-c lock_timeout=100ms"})
+    monkeypatch.setattr(database, "engine", impatient)
+    monkeypatch.setattr(run_migrations, "engine", impatient)
+    monkeypatch.setattr(run_migrations.time, "sleep", lambda seconds: None)
+    with old_database.connect() as holder:
+        holder.execute(text("select 1 from journal_entries"))  # an open transaction is enough to block ALTER TABLE
+        run_migrations.migrate_on_startup()
+    impatient.dispose()
+    out = capsys.readouterr().out
+    assert out.count("Trying again") == 3
+    assert "LockNotAvailable: canceling statement due to lock timeout" in out
+    assert everything(old_database) == before
+
+
 # ── Requests that overlap ───────────────────────────────────────────────────
 
 @pytest.fixture()

@@ -7,17 +7,25 @@ Strategy:
     revision 0002 idempotently repairs any half-applied legacy migrations.
   * Existing alembic-managed database: plain upgrade to head.
 
-A failed migration raises; main.py logs it. ensure_schema_or_exit() then decides
-whether the app may start: without the changes it checks for, saving an entry
-fails, and a stopped app is easier to notice than a diary that no longer saves.
+migrate_on_startup() prints why a migration failed and carries on. Then
+ensure_schema_or_exit() decides whether the app may start: without the changes it
+checks for, saving an entry fails, and a stopped app is easier to notice than a
+diary that no longer saves.
 """
+import time
+
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
+from sqlalchemy.exc import OperationalError, StatementError
 
 from database import engine, Base
 import models  # noqa: F401 — register tables on Base.metadata
 import os
+
+STARTUP_ATTEMPTS = 15
+LOCK_RETRIES = 3
+LOCK_ERRORS = ("40P01", "55P03")  # PostgreSQL: deadlock detected, lock timeout
 
 
 def run_migrations() -> None:
@@ -43,6 +51,52 @@ def run_migrations() -> None:
     # Safety net for brand-new model tables not yet covered by a revision.
     Base.metadata.create_all(bind=engine)
     print("[migrations] Schema is up to date.")
+
+
+def _cause(error: Exception) -> str:
+    """The error without the statement's parameters or the rows PostgreSQL quotes: both can hold diary text."""
+    if not isinstance(error, StatementError):
+        return str(error)
+    reason = (str(error.orig).splitlines() or [""])[0]
+    statement = f"\n[SQL: {error.statement}]" if error.statement else ""
+    return f"{type(error.orig).__name__}: {reason}{statement}"
+
+
+def _pgcode(error: Exception) -> str | None:
+    """PostgreSQL's code for the error. A connection that failed or was lost has none."""
+    return getattr(getattr(error, "orig", None), "pgcode", None)
+
+
+def _database_is_down(error: Exception) -> bool:
+    if not isinstance(error, OperationalError):
+        return False
+    if error.statement is None and _pgcode(error) is None:  # it was not there a moment ago
+        return True
+    try:
+        with engine.connect():
+            return False
+    except OperationalError:
+        return True
+
+
+def migrate_on_startup() -> None:
+    """Migrate, waiting while the database comes up. Prints a failure instead of raising it."""
+    lock_retries = LOCK_RETRIES
+    for _ in range(STARTUP_ATTEMPTS):
+        try:
+            run_migrations()
+            return
+        except Exception as e:
+            error = e
+        if _database_is_down(error):
+            print("Waiting for Postgres Docker Network to map...")
+        elif _pgcode(error) in LOCK_ERRORS and lock_retries:
+            lock_retries -= 1
+            print("[migrations] Another connection holds a lock the migration needs. Trying again.")
+        else:
+            break
+        time.sleep(2)
+    print(f"[migrations] WARNING: migration failed: {_cause(error)}")
 
 
 def schema_problems(engine) -> list[str]:
