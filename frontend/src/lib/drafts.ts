@@ -1,6 +1,15 @@
+import { resolveConflict } from "./conflict"
 import { localDay } from "./day"
 
-export type Draft = { content: string; baseVersion: number | null; savedAt: number }
+export type Draft = {
+  content: string
+  baseVersion: number | null
+  savedAt: number
+  /** The server's text at `baseVersion`. */
+  base?: string
+  /** Earlier texts that were sent without an answer, so the server may hold one of them. */
+  pending?: string[]
+}
 export type KeyValueStore = Pick<Storage, "getItem" | "setItem" | "removeItem">
 
 const DRAFTS_KEY = "offline_drafts"
@@ -37,20 +46,66 @@ const readQueue = (store: KeyValueStore) => parseQueue(store.getItem(DRAFTS_KEY)
 export function putDraft(day: string, draft: Draft, store?: KeyValueStore): boolean {
   try {
     const target = store ?? localStorage
-    return writeDrafts(target, { ...readQueue(target), [day]: draft })
+    const drafts = readQueue(target)
+    if (writeDrafts(target, { ...drafts, [day]: draft })) return true
+    // The text alone may still fit.
+    const { content, baseVersion, savedAt } = draft
+    return writeDrafts(target, { ...drafts, [day]: { content, baseVersion, savedAt } })
   } catch {
     return false
   }
 }
 
-export function removeDraft(day: string, store?: KeyValueStore): void {
+/** With `content`, removes the draft only while it still holds that text. */
+export function removeDraft(day: string, store?: KeyValueStore, content?: string): void {
   try {
     const target = store ?? localStorage
     const drafts = readQueue(target)
+    if (content !== undefined && drafts[day]?.content !== content) return
     delete drafts[day]
     writeDrafts(target, drafts)
   } catch {
     // The draft stays stored, which loses nothing.
+  }
+}
+
+/** One person's drafts, as a store for the functions above. Without an owner, the ones nobody has taken yet. */
+export function draftsOf(owner: () => string | null, store?: KeyValueStore): KeyValueStore {
+  const target = () => store ?? localStorage
+  const keyFor = (key: string) => {
+    const id = owner()
+    if (id === null) return key
+    // The single draft from before the queue belongs to nobody.
+    return key === DRAFTS_KEY ? `${DRAFTS_KEY}:${id}` : null
+  }
+  const withKey = <T>(key: string, run: (key: string) => T, none: T) => {
+    const own = keyFor(key)
+    return own === null ? none : run(own)
+  }
+  return {
+    getItem: (key) => withKey(key, (own) => target().getItem(own), null),
+    setItem: (key, value) => withKey(key, (own) => target().setItem(own, value), undefined),
+    removeItem: (key) => withKey(key, (own) => target().removeItem(own), undefined),
+  }
+}
+
+/** Gives the drafts stored before drafts had an owner to this person. They are taken once. */
+export function adoptUnownedDrafts(userId: string, store?: KeyValueStore): void {
+  try {
+    const target = store ?? localStorage
+    const unowned = readDrafts(target)
+    if (Object.keys(unowned).length === 0) return
+    const mine = draftsOf(() => userId, target)
+    const drafts = readDrafts(mine)
+    for (const [day, draft] of Object.entries(unowned)) {
+      const own = drafts[day]
+      drafts[day] = own ? { ...own, content: resolveConflict(own.content, draft.content).content } : draft
+    }
+    if (!writeDrafts(mine, drafts)) return
+    target.removeItem(DRAFTS_KEY)
+    target.removeItem(LEGACY_DRAFT_KEY)
+  } catch {
+    // They stay where they are until the next time.
   }
 }
 

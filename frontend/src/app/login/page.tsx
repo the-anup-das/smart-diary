@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/Button"
 import { Input } from "@/components/ui/Input"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
+import { forgetUser } from "@/lib/currentUser"
 
 export default function LoginPage() {
   const [email, setEmail] = React.useState("")
@@ -63,6 +64,7 @@ export default function LoginPage() {
     })
     
     if (res.ok) {
+      forgetUser()
       router.push('/')
       router.refresh()
     } else {

@@ -30,6 +30,18 @@ describe("saveEntry", () => {
     expect((await saveEntry(input, respond(401, { detail: "Unauthorized" }))).status).toBe("unauthorized")
   })
 
+  it("names the person whose text it is, when that is known", async () => {
+    const bodies: unknown[] = []
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(init.body as string))
+      return new Response("{}")
+    }) as unknown as typeof fetch
+    await saveEntry({ ...input, userId: "A" }, fetchImpl)
+    await saveEntry({ ...input, userId: null }, fetchImpl)
+    const body = { content: "<p>a</p>", date: "2026-12-24", base_version: 1 }
+    expect(bodies).toEqual([{ ...body, user_id: "A" }, body])
+  })
+
   it("does not wait for ever for an answer", async () => {
     let signal: AbortSignal | null | undefined
     await saveEntry(input, (async (_url: string, init: RequestInit) => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { putDraft, readDrafts, removeDraft } from "./drafts"
+import { adoptUnownedDrafts, draftsOf, putDraft, readDrafts, removeDraft } from "./drafts"
 
 function mapStore(initial: Record<string, string> = {}) {
   const map = new Map(Object.entries(initial))
@@ -141,5 +141,63 @@ describe("drafts", () => {
     const drafts = readDrafts(store)
     expect(drafts["2026-12-24"].content).toBe("<p>single</p>")
     expect(drafts["2026-12-20"].content).toBe("<p>old</p>")
+  })
+})
+
+describe("a draft with the texts it grew from", () => {
+  it("falls back to the text alone when the rest does not fit", () => {
+    const store = mapStore()
+    const small = { ...store, setItem: (key: string, value: string) => {
+      if (value.length > 100) throw new Error("QuotaExceededError")
+      store.setItem(key, value)
+    } }
+    expect(putDraft("2026-12-24", { ...draft("<p>a</p>"), base: "x".repeat(90), pending: ["y".repeat(90)] }, small)).toBe(true)
+    expect(readDrafts(store)["2026-12-24"]).toEqual(draft("<p>a</p>"))
+  })
+
+  it("is removed only while it holds the text that was read", () => {
+    const store = mapStore()
+    putDraft("2026-12-24", draft("<p>newer</p>"), store)
+    removeDraft("2026-12-24", store, "<p>read before</p>")
+    expect(readDrafts(store)["2026-12-24"].content).toBe("<p>newer</p>")
+    removeDraft("2026-12-24", store, "<p>newer</p>")
+    expect(readDrafts(store)).toEqual({})
+  })
+})
+
+describe("drafts and their owner", () => {
+  const of = (id: string | null, store: ReturnType<typeof mapStore>) => draftsOf(() => id, store)
+
+  it("keeps each person's drafts apart", () => {
+    const store = mapStore()
+    putDraft("2026-12-24", draft("<p>a</p>"), of("A", store))
+    expect(readDrafts(of("B", store))).toEqual({})
+    expect(readDrafts(of("A", store))["2026-12-24"].content).toBe("<p>a</p>")
+    expect([...store.map.keys()]).toEqual(["offline_drafts:A"])
+  })
+
+  it("gives drafts without an owner to the next person, once", () => {
+    const store = mapStore({
+      offline_draft: "<p>single</p>",
+      offline_drafts: JSON.stringify({ "2026-12-20": "<p>queued</p>" }),
+    })
+    adoptUnownedDrafts("A", store)
+    adoptUnownedDrafts("B", store)
+    expect(Object.values(readDrafts(of("A", store))).map((d) => d.content)).toEqual(["<p>queued</p>", "<p>single</p>"])
+    expect(readDrafts(of("B", store))).toEqual({})
+    expect([...store.map.keys()]).toEqual(["offline_drafts:A"])
+  })
+
+  it("combines them with a draft the person already has for the day", () => {
+    const store = mapStore({ offline_drafts: JSON.stringify({ "2026-12-20": "<p>old</p>" }) })
+    putDraft("2026-12-20", draft("<p>own</p>"), of("A", store))
+    adoptUnownedDrafts("A", store)
+    expect(readDrafts(of("A", store))["2026-12-20"]).toEqual(draft("<p>old</p><hr><p>own</p>"))
+  })
+
+  it("leaves them where they are when they cannot be stored", () => {
+    const store = fullStore({ offline_drafts: JSON.stringify({ "2026-12-20": "<p>old</p>" }) })
+    adoptUnownedDrafts("A", store)
+    expect(store.map.has("offline_drafts")).toBe(true)
   })
 })

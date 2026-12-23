@@ -4,9 +4,12 @@ export type SaveResult =
   | { status: "unauthorized" }
   | { status: "failed"; reason: string }
 
+/** `userId`: whose text it is. The server refuses it when someone else has signed in since. */
+export type SaveInput = { content: string; day: string; baseVersion: number | null; userId?: string | null }
+
 /** Saves a day's entry. Never throws: every outcome is a SaveResult. */
 export async function saveEntry(
-  input: { content: string; day: string; baseVersion: number | null },
+  input: SaveInput,
   fetchImpl: typeof fetch = fetch,
 ): Promise<SaveResult> {
   let res: Response
@@ -14,7 +17,8 @@ export async function saveEntry(
     res = await fetchImpl("/api/entries", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: input.content, date: input.day, base_version: input.baseVersion }),
+      body: JSON.stringify({ content: input.content, date: input.day, base_version: input.baseVersion,
+        user_id: input.userId ?? undefined }),
       // Saves wait for each other, so one that hangs would hold back all the later ones.
       signal: AbortSignal.timeout?.(20_000),
     })

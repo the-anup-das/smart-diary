@@ -20,6 +20,7 @@ class EntryUpdate(BaseModel):
     content: str
     date: str | None = None  # the writer's local day, YYYY-MM-DD; omitted = today in UTC
     base_version: int | None = None  # the version this text was written on (0 = no entry yet); omitted = overwrite
+    user_id: str | None = None  # whose text it is; refused when someone else is signed in by now
 
 
 def _locked(query):
@@ -87,6 +88,8 @@ def get_entry_by_date(date: str, user_id: str = Depends(verify_session), db: Ses
 
 @router.post("/api/entries")
 def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    if data.user_id is not None and data.user_id != user_id:
+        raise HTTPException(status_code=401, detail="Someone else is signed in.")
     if len(data.content) > MAX_ENTRY_CHARS:
         raise HTTPException(status_code=422, detail="Entry is too long to save.")
     day = days.resolve_day(data.date)

@@ -118,6 +118,14 @@ def test_a_page_open_since_before_a_delete_cannot_overwrite_the_new_entry(client
     assert write("<p>third</p>", 0).json()["version"] == 3
 
 
+def test_text_of_another_account_is_refused(client, db_session):
+    """A page left open while someone else signs in still sends the first person's text."""
+    day = {"content": "<p>private</p>", "date": "2026-12-20"}
+    assert client.post("/api/entries", json={**day, "user_id": "user-2"}).status_code == 401
+    assert db_session.query(models.JournalEntry).count() == 0
+    assert client.post("/api/entries", json={**day, "user_id": TEST_USER}).status_code == 200
+
+
 def test_versions_continue_only_within_one_writers_day(client, db_session):
     for user, day in (("user-2", "2026-12-20"), (TEST_USER, "2026-12-19")):
         db_session.add(models.JournalEntry(user_id=user, content="x", entry_day=day, version=7, is_deleted=True))
