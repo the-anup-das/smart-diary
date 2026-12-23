@@ -3,10 +3,13 @@ import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
+import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 
 export function AIPrefSettings() {
   const [prefs, setPrefs] = React.useState<any>(null)
+  // As the server last had them from this page, so that a save sends only what was changed here.
+  const loadedRef = React.useRef<Record<string, unknown>>({})
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
@@ -24,7 +27,8 @@ export function AIPrefSettings() {
       .then(res => res.json())
       .then(data => {
         if (!data.detail) {
-           setPrefs(data.preferences || {})
+           loadedRef.current = data.preferences || {}
+           setPrefs(loadedRef.current)
         }
         setLoading(false)
       })
@@ -42,19 +46,15 @@ export function AIPrefSettings() {
   const handleSave = async () => {
     setSaving(true)
     setSaveMessage("")
-    try {
-      await fetch("/api/users/me", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preferences: prefs })
-      })
+    const edited = prefs ?? {}
+    if (await patchPreferences(diffPreferences(loadedRef.current, edited))) {
+      loadedRef.current = edited
       setSaveMessage("Preferences updated successfully!")
       loadConfig()
-      setTimeout(() => setSaveMessage(""), 3000)
-    } catch (e) {
+    } else {
       setSaveMessage("Failed to update preferences.")
-      setTimeout(() => setSaveMessage(""), 3000)
     }
+    setTimeout(() => setSaveMessage(""), 3000)
     setSaving(false)
   }
 

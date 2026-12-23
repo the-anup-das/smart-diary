@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { Download, AlertTriangle, Upload } from "lucide-react"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
+import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 export function DataSettings() {
   const [exporting, setExporting] = React.useState(false)
@@ -32,20 +33,13 @@ export function DataSettings() {
     setPrefs(newPrefs)
     setSaving(true)
     setSaveMessage("")
-    try {
-      const res = await fetch("/api/users/me", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preferences: newPrefs })
-      })
-      if (res.ok) {
-        setSaveMessage("Saved")
-        setTimeout(() => setSaveMessage(""), 2000)
-      } else {
-        setSaveMessage("Error saving")
-      }
-    } catch (e) {
-      setSaveMessage("Error")
+    // Against what the switch showed before, not what was loaded: each flip saves at once, and a second
+    // flip made while the first is on its way must still be sent.
+    if (await patchPreferences(diffPreferences(prefs ?? {}, newPrefs))) {
+      setSaveMessage("Saved")
+      setTimeout(() => setSaveMessage(""), 2000)
+    } else {
+      setSaveMessage("Error saving")
     }
     setSaving(false)
   }

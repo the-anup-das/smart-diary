@@ -3,6 +3,7 @@ import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { Input } from "@/components/ui/Input"
+import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 export function TargetsSettings() {
   const [targets, setTargets] = React.useState<any>({
@@ -21,7 +22,8 @@ export function TargetsSettings() {
     sentiment_diversity: 3,
     max_sentiment_diversity: 5
   })
-  
+  // As the server last had them from this page, so that untouched targets are not sent.
+  const loadedRef = React.useRef(targets)
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
@@ -31,7 +33,8 @@ export function TargetsSettings() {
       .then(res => res.json())
       .then(data => {
         if (!data.detail && data.preferences?.targets) {
-           setTargets({ ...targets, ...data.preferences.targets })
+           loadedRef.current = { ...targets, ...data.preferences.targets }
+           setTargets(loadedRef.current)
         }
         setLoading(false)
       })
@@ -48,23 +51,13 @@ export function TargetsSettings() {
   const handleSave = async () => {
     setSaving(true)
     setSaveMessage("")
-    try {
-      const meRes = await fetch("/api/users/me")
-      const meData = await meRes.json()
-      const existingPrefs = meData.preferences || {}
-      const newPrefs = { ...existingPrefs, targets }
-      
-      await fetch("/api/users/me", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preferences: newPrefs })
-      })
+    if (await patchPreferences(diffPreferences({ targets: loadedRef.current }, { targets }))) {
+      loadedRef.current = targets
       setSaveMessage("Targets updated successfully!")
-      setTimeout(() => setSaveMessage(""), 3000)
-    } catch (e) {
+    } else {
       setSaveMessage("Failed to update targets.")
-      setTimeout(() => setSaveMessage(""), 3000)
     }
+    setTimeout(() => setSaveMessage(""), 3000)
     setSaving(false)
   }
 

@@ -31,6 +31,7 @@ import { TaskList, TaskItem } from '@tiptap/extension-list'
 import { WordCompletion } from './extensions/WordCompletion'
 import { loadVocabulary, type CompletionIndex } from '@/lib/wordCompletion'
 import { WritingGoalChip } from './WritingGoalChip'
+import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 // Inside a list, Tab must ALWAYS stay in the editor: indent when possible,
 // otherwise do nothing. Without this, an impossible indent (e.g. the first
@@ -171,11 +172,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       expressive: { days_done: [...expressiveDaysDone, today] },
     }
     setPreferences(newPrefs)
-    fetch("/api/users/me", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preferences: newPrefs }),
-    }).catch(() => {})
+    void patchPreferences(diffPreferences(preferences, newPrefs))
   }, [preferences, expressiveDaysDone])
 
   // Check if STT is configured and kick off a background model warm-up

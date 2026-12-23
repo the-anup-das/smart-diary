@@ -4,6 +4,7 @@ import { useTheme } from "next-themes"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
+import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 /** Writing-experience preferences. Each defaults to on; a stored `false` turns it off. */
 const WRITING_TOGGLES: { key: string; label: string; description: string }[] = [
@@ -16,7 +17,8 @@ export function AppearanceSettings() {
   const { theme, setTheme } = useTheme()
   const [mounted, setMounted] = React.useState(false)
   const [prefs, setPrefs] = React.useState<any>({})
-  const [typography, setTypography] = React.useState("sans")
+  // As the server last had them from this page, so that a save sends only what was changed here.
+  const loadedRef = React.useRef<Record<string, unknown>>({})
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
 
@@ -26,36 +28,28 @@ export function AppearanceSettings() {
       .then(res => res.json())
       .then(data => {
         if (!data.detail && data.preferences) {
+          loadedRef.current = data.preferences
           setPrefs(data.preferences)
-          if (data.preferences.typography) setTypography(data.preferences.typography)
         }
       })
       .catch(err => console.error(err))
   }, [])
 
   const isOn = (key: string) => prefs?.[key] !== false
-  const setToggle = (key: string, value: boolean) => setPrefs((p: any) => ({ ...p, [key]: value }))
+  const updatePref = (key: string, value: unknown) => setPrefs((p: any) => ({ ...p, [key]: value }))
+  const typography = prefs?.typography || "sans"
 
   const handleSave = async () => {
     setSaving(true)
     setSaveMessage("")
-    try {
-      // Merge into the latest stored preferences so targets, AI settings and check-ins survive an appearance save.
-      const meRes = await fetch("/api/users/me")
-      const me = await meRes.json()
-      const existing = me?.preferences || {}
-      const writing = Object.fromEntries(WRITING_TOGGLES.map(t => [t.key, isOn(t.key)]))
-      await fetch("/api/users/me", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preferences: { ...existing, ...writing, typography } })
-      })
+    const edited = prefs
+    if (await patchPreferences(diffPreferences(loadedRef.current, edited))) {
+      loadedRef.current = edited
       setSaveMessage("Appearance updated successfully!")
-      setTimeout(() => setSaveMessage(""), 3000)
-    } catch (e) {
+    } else {
       setSaveMessage("Failed to update appearance.")
-      setTimeout(() => setSaveMessage(""), 3000)
     }
+    setTimeout(() => setSaveMessage(""), 3000)
     setSaving(false)
   }
 
@@ -92,7 +86,7 @@ export function AppearanceSettings() {
           <label className="text-sm font-medium text-gray-900 dark:text-gray-100">Editor Typography</label>
           <div className="grid grid-cols-2 gap-4">
             <button
-              onClick={() => setTypography("sans")}
+              onClick={() => updatePref("typography", "sans")}
               className={`py-6 px-4 rounded-xl border flex flex-col items-center justify-center transition-all ${
                 typography === "sans"
                   ? "border-primary bg-primary/10 text-primary"
@@ -103,7 +97,7 @@ export function AppearanceSettings() {
               <span className="text-sm font-medium font-sans">Modern Sans</span>
             </button>
             <button
-              onClick={() => setTypography("serif")}
+              onClick={() => updatePref("typography", "serif")}
               className={`py-6 px-4 rounded-xl border flex flex-col items-center justify-center transition-all ${
                 typography === "serif"
                   ? "border-primary bg-primary/10 text-primary"
@@ -124,7 +118,7 @@ export function AppearanceSettings() {
               label={t.label}
               description={t.description}
               checked={isOn(t.key)}
-              onChange={(val: boolean) => setToggle(t.key, val)}
+              onChange={(val: boolean) => updatePref(t.key, val)}
             />
           ))}
         </div>
