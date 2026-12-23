@@ -91,7 +91,8 @@ def _ingest_all(user_id: str, preferences: dict, entry_ids: list[str], session_f
         text = _plain_text(entry.content) if entry else ""
         if text:
             if not emptied:
-                _empty_memory(user_id, text, preferences)
+                _check_that_entries_can_be_stored(user_id, text, preferences)
+                _empty_memory(user_id, preferences)
                 emptied = True
             if _ingest(user_id, text, entry.entry_day, latest):
                 any_stored = True
@@ -100,6 +101,8 @@ def _ingest_all(user_id: str, preferences: dict, entry_ids: list[str], session_f
         progress["done"] += 1
         if _embedder() != embedder:  # each has a memory of its own, and the new one was not emptied
             raise _Stopped("the embedding model was changed. Start again.")
+    if not emptied:  # no entries are left, so nothing has to be stored
+        _empty_memory(user_id, preferences)
     if progress["failed_entries"] and not any_stored:
         raise _Stopped("none of your entries could be stored.")
 
@@ -114,11 +117,14 @@ def _plain_text(content: str) -> str:
     return re.sub(r"<[^>]*>?", "", content).strip()
 
 
-def _empty_memory(user_id: str, first_text: str, preferences: dict) -> None:
-    """Remove the old memories, once it is certain that new ones can be stored."""
+def _check_that_entries_can_be_stored(user_id: str, first_text: str, preferences: dict) -> None:
+    """Before the old memories go, so that a wrong address cannot empty a memory that works."""
     problem = memory_service.storing_problem(user_id, first_text, preferences)
     if problem:
         raise _Stopped(f"{problem} Your memory was left as it is.")
+
+
+def _empty_memory(user_id: str, preferences: dict) -> None:
     if not memory_service.delete_all_memories(user_id, preferences):
         raise _Stopped("your old memories could not be removed.")
 

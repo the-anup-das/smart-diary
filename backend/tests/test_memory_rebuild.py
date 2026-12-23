@@ -112,11 +112,29 @@ def test_rebuild_clears_this_persons_memories_first(db_session, new_session, fak
     assert fakes.calls[0] == ("probe", ME, "Text of early")
 
 
-def test_without_analysed_entries_nothing_is_touched(db_session, new_session, fakes):
-    db_session.query(models.FeedbackReport).delete()
+def test_without_analysed_entries_only_the_old_memories_go(db_session, new_session, fakes):
+    """There is nothing to store, so it does not matter whether that would work."""
+    for id_ in ("early", "late"):
+        db_session.get(models.JournalEntry, id_).is_deleted = True
     db_session.commit()
     assert rebuild(new_session) is True
-    assert fakes.calls == [] and status(ME) == IDLE | {"state": "done"}
+    assert fakes.calls == [("delete", ME)] and status(ME) == IDLE | {"state": "done"}
+
+
+def test_old_memories_that_stay_without_entries_are_a_failure(db_session, new_session, fakes):
+    db_session.query(models.FeedbackReport).delete()
+    db_session.commit()
+    fakes.deleted = False
+    rebuild(new_session)
+    assert status(ME)["state"] == "failed" and status(ME)["error"] == "your old memories could not be removed."
+
+
+def test_when_all_entries_are_deleted_meanwhile_the_old_memories_go(db_session, new_session, fakes):
+    waiting = []
+    start_rebuild(ME, {}, new_session, runner=waiting.append)
+    change(new_session, lambda db: db.query(models.JournalEntry).update({"is_deleted": True}))
+    waiting[0]()
+    assert fakes.calls == [("delete", ME)] and status(ME)["state"] == "done"
 
 
 def test_an_entry_emptied_since_its_analysis_is_no_failure(db_session, new_session, fakes):

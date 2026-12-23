@@ -1,0 +1,174 @@
+"""Deleting an account also removes what the AI remembered about that person.
+
+The store is the Qdrant library's own in-process one, which keeps its data in this process and contacts nothing.
+"""
+import threading
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from qdrant_client import QdrantClient, models as qdrant
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import memory_service
+import models
+from database import get_db
+from routers import users
+from routers.auth import verify_session
+
+ME, OTHER = "user-1", "user-2"
+OURS = ["diary_memories", "diary_memories_entities", "diary_memories_nomic", "diary_memories_nomic_entities"]
+
+
+@pytest.fixture()
+def store(monkeypatch):
+    client = QdrantClient(":memory:")
+    for number, name in enumerate([*OURS, "someone_elses", "diary_memoriesx"]):
+        client.create_collection(name, vectors_config=qdrant.VectorParams(size=2 + number % 2, distance=qdrant.Distance.COSINE))
+        client.upsert(name, [qdrant.PointStruct(id=i, vector=[0.1] * (2 + number % 2), payload={"user_id": user, "data": "a fact"})
+                             for i, user in enumerate([ME, OTHER, ME] + [ME] * 200)])
+    monkeypatch.setattr(memory_service, "_store", lambda: client)
+    monkeypatch.setattr(memory_service, "_forgotten", set())
+    monkeypatch.setattr(client, "close", lambda: None)
+    return client
+
+
+def left(client, user_id):
+    condition = qdrant.Filter(must=[qdrant.FieldCondition(key="user_id", match=qdrant.MatchValue(value=user_id))])
+    return {c.name: client.count(c.name, count_filter=condition).count for c in client.get_collections().collections}
+
+
+@pytest.fixture()
+def db_session():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    models.Base.metadata.create_all(bind=engine)
+    with sessionmaker(bind=engine, autoflush=False, autocommit=False)() as session:
+        for id_ in (ME, OTHER):
+            session.add(models.User(id=id_, email=f"{id_}@x.io", password="x"))
+        session.commit()
+        yield session
+    engine.dispose()
+
+
+@pytest.fixture()
+def client(db_session):
+    app = FastAPI()
+    app.include_router(users.router)
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[verify_session] = lambda: ME
+    return TestClient(app)
+
+
+def test_deleting_the_account_removes_the_persons_memories_of_every_embedder(client, db_session, store, monkeypatch):
+    monkeypatch.setattr(memory_service, "get_memory", lambda *a: pytest.fail("needs no embedder and no model"))
+    assert client.delete("/api/users/me").status_code == 200
+    assert left(store, ME) == dict.fromkeys(OURS, 0) | {"someone_elses": 202, "diary_memoriesx": 202}
+    assert set(left(store, OTHER).values()) == {1}
+    assert [user.id for user in db_session.query(models.User)] == [OTHER]
+
+
+def test_the_memories_go_only_after_the_account_is_gone(client, db_session, monkeypatch):
+    seen = []
+    monkeypatch.setattr(memory_service, "forget_person", lambda user_id: seen.append((user_id, db_session.in_transaction(), db_session.query(models.User).count())))
+    assert client.delete("/api/users/me").status_code == 200
+    assert seen == [(ME, False, 1)]
+
+
+def test_an_account_that_could_not_be_deleted_keeps_its_memories(client, db_session, monkeypatch):
+    monkeypatch.setattr(memory_service, "forget_person", lambda user_id: pytest.fail("too early"))
+    monkeypatch.setattr(db_session, "commit", lambda: (_ for _ in ()).throw(RuntimeError("database gone")))
+    with pytest.raises(RuntimeError):
+        client.delete("/api/users/me")
+
+
+def test_the_account_goes_even_if_the_store_cannot_be_reached(client, db_session, monkeypatch, capsys):
+    monkeypatch.setattr(memory_service, "_forgotten", set())
+    monkeypatch.setenv("QDRANT_HOST", "store")
+
+    def unreachable():
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(memory_service, "_store", unreachable)
+    assert client.delete("/api/users/me").status_code == 200
+    assert db_session.get(models.User, ME) is None
+    lines = [line for line in capsys.readouterr().out.splitlines() if ME in line]
+    assert len(lines) == 1 and "@x.io" not in lines[0]
+    assert 'http://store:6333/collections/<name>/points/delete' in lines[0]
+    assert '{"filter": {"must": [{"key": "user_id", "match": {"value": "user-1"}}]}}' in lines[0]
+
+
+def test_one_collection_that_fails_does_not_keep_the_others(store, monkeypatch, capsys):
+    delete = store.delete
+
+    def failing(collection_name, **options):
+        if collection_name == "diary_memories":
+            raise RuntimeError("locked")
+        return delete(collection_name, **options)
+
+    monkeypatch.setattr(store, "delete", failing)
+    memory_service.forget_person(ME)
+    assert {name: count for name, count in left(store, ME).items() if name in OURS} == dict.fromkeys(OURS, 0) | {"diary_memories": 202}
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "diary_memories." in out and "nomic" not in out
+
+
+# ── An entry being stored at that moment ────────────────────────────────────
+
+@pytest.fixture()
+def slow_memory(store, monkeypatch):
+    """A memory client that waits in the middle of storing an entry, and then stores two facts or fails after them."""
+    slow = SimpleNamespace(started=threading.Event(), go_on=threading.Event(), error=None, calls=0)
+
+    def add(messages, user_id, metadata):
+        slow.calls += 1
+        slow.started.set()
+        assert slow.go_on.wait(10)
+        store.upsert("diary_memories", [qdrant.PointStruct(id=1000 + i, vector=[0.1, 0.1], payload={"user_id": user_id}) for i in range(2)])
+        if slow.error:
+            raise slow.error
+        return {"results": [1, 2]}
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    monkeypatch.setattr(memory_service, "get_memory", lambda preferences: SimpleNamespace(add=add))
+    return slow
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("lost the connection")])
+def test_an_entry_being_stored_leaves_nothing_behind(store, slow_memory, error, capsys):
+    slow_memory.error = error
+    answers = []
+    storing = threading.Thread(target=lambda: answers.append(memory_service.ingest_diary_entry(ME, "text", "2026-12-20", {})))
+    storing.start()
+    assert slow_memory.started.wait(10)
+    memory_service.forget_person(ME)
+    assert left(store, ME)["diary_memories"] == 0
+    slow_memory.go_on.set()
+    storing.join(10)
+    assert left(store, ME)["diary_memories"] == 0 and answers == [False]
+
+
+def test_nothing_is_stored_for_someone_who_is_gone(store, slow_memory, capsys):
+    slow_memory.go_on.set()
+    memory_service.forget_person(ME)
+    assert memory_service.ingest_diary_entry(ME, "text", "2026-12-20", {}) is False and slow_memory.calls == 0
+    assert memory_service.ingest_diary_entry(OTHER, "text", "2026-12-20", {}) is True
+
+
+def test_what_mem0_kept_in_this_process_goes_too(store, monkeypatch):
+    monkeypatch.setattr(memory_service, "_memory_clients", {"a": object()})
+    memory_service.forget_person(ME)
+    assert memory_service._memory_clients == {}
+
+
+def test_the_store_is_the_one_in_the_environment(monkeypatch):
+    seen = []
+    monkeypatch.setenv("QDRANT_HOST", "store")
+    monkeypatch.setenv("QDRANT_PORT", "7000")
+    monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: seen.append(options))
+    memory_service._store()
+    assert (seen[0]["host"], seen[0]["port"]) == ("store", 7000) and seen[0]["timeout"] <= 10
+    config, _ = memory_service.build_mem0_config({})
+    assert (config["vector_store"]["config"]["host"], config["vector_store"]["config"]["port"]) == ("store", 7000)

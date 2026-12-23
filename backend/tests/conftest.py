@@ -11,6 +11,7 @@ os.environ.setdefault("MEM0_TELEMETRY", "false")  # a test may import mem0 befor
 
 import pytest  # noqa: E402
 
+import memory_service  # noqa: E402
 import server_settings  # noqa: E402
 
 
@@ -18,3 +19,12 @@ import server_settings  # noqa: E402
 def nothing_saved_in_server_settings():
     """The settings snapshot lives as long as the process, so every test starts from the environment only."""
     server_settings.reset()
+
+
+@pytest.fixture(autouse=True)
+def no_memory_store(monkeypatch):
+    """Deleting an account goes straight to Qdrant. A test that needs a store brings its own."""
+    def refuse(**options):
+        raise ConnectionError("no store in tests")
+
+    monkeypatch.setattr(memory_service, "QdrantClient", refuse)

@@ -26,10 +26,13 @@ from llm_router import NO_KEY, OPENAI_BASE_URL, is_openai, refusal, resolve_rout
 # mem0 reads this when it is imported, and sends usage statistics to its makers unless it is off.
 os.environ.setdefault("MEM0_TELEMETRY", "false")
 from mem0 import Memory  # noqa: E402
+from qdrant_client import QdrantClient, models as qdrant  # noqa: E402
 
+_COLLECTION = "diary_memories"
 _DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 _memory_clients: dict[str, Memory] = {}
 _warned_external_embedder = False
+_forgotten: set[str] = set()  # people whose account was deleted since the start
 _ALL = 100_000  # mem0 lists 20 memories unless it is told how many
 
 _FACT_PROMPT = (
@@ -45,9 +48,13 @@ _FACT_PROMPT = (
 def _collection_name(embedding_model: str) -> str:
     """One collection per embedder: vectors from different models have different sizes and meanings."""
     if embedding_model == _DEFAULT_EMBEDDING_MODEL:
-        return "diary_memories"
+        return _COLLECTION
     slug = re.sub(r"[^a-z0-9]+", "_", embedding_model.lower()).strip("_")[:40]
-    return f"diary_memories_{slug}"
+    return f"{_COLLECTION}_{slug}"
+
+
+def _store_address() -> tuple[str, int]:
+    return os.getenv("QDRANT_HOST", "qdrant"), int(os.getenv("QDRANT_PORT", "6333"))
 
 
 def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
@@ -67,12 +74,13 @@ def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
         print("[MemoryService] Local AI mode, but memories are still embedded by the cloud provider. "
               "Set EMBEDDING_BASE_URL (for example the embed-server compose profile) to keep embeddings local.", flush=True)
 
+    host, port = _store_address()
     config = {
         "vector_store": {
             "provider": "qdrant",
             "config": {
-                "host": os.getenv("QDRANT_HOST", "qdrant"),
-                "port": int(os.getenv("QDRANT_PORT", "6333")),
+                "host": host,
+                "port": port,
                 "collection_name": _collection_name(embedding_model),
                 **({"embedding_model_dims": dims} if dims else {}),
             },
@@ -163,6 +171,16 @@ def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferenc
     Called after every successful diary analysis.
     Returns whether all of it was stored. An entry without any lasting facts counts as stored.
     """
+    if user_id in _forgotten:
+        return False
+    stored = _ingest(user_id, entry_text, entry_date, preferences)
+    if user_id in _forgotten:  # the account was deleted while mem0 was at work, perhaps before it stored the facts
+        _delete_from_every_collection(user_id)
+        return False
+    return stored
+
+
+def _ingest(user_id: str, entry_text: str, entry_date: str, preferences: dict | None) -> bool:
     problem = not_sent(preferences)
     if problem:
         print(f"[MemoryService] Entry not ingested: {problem}", flush=True)
@@ -290,3 +308,39 @@ def delete_all_memories(user_id: str, preferences: dict | None = None) -> bool:
     except Exception as e:
         print(f"[MemoryService] delete_all failed: {_without_our_keys(e)}", flush=True)
         return False
+
+
+def forget_person(user_id: str) -> None:
+    """Remove everything the memory holds about someone whose account is gone. It needs neither the embedder nor a model."""
+    _forgotten.add(user_id)  # first, so that an entry being stored now is removed by whoever comes last
+    reset_clients()          # mem0 keeps recent entries in its clients
+    _delete_from_every_collection(user_id)
+
+
+def _delete_from_every_collection(user_id: str) -> None:
+    """There is a collection for every embedder that was ever used, and one more for the names in its facts."""
+    person = qdrant.Filter(must=[qdrant.FieldCondition(key="user_id", match=qdrant.MatchValue(value=user_id))])
+    failed = []
+    try:
+        store = _store()
+        try:
+            for name in [collection.name for collection in store.get_collections().collections]:
+                if name == _COLLECTION or name.startswith(f"{_COLLECTION}_"):
+                    try:
+                        store.delete(name, points_selector=qdrant.FilterSelector(filter=person))
+                    except Exception:  # noqa: BLE001
+                        failed.append(name)
+        finally:
+            store.close()
+    except Exception:  # noqa: BLE001 - the account is gone either way
+        failed = [f"{_COLLECTION}*"]
+    if failed:
+        host, port = _store_address()
+        print(f"[MemoryService] The account {user_id} was deleted, but its memories are still in Qdrant, in {', '.join(failed)}. To remove them, "
+              f"POST to http://{host}:{port}/collections/<name>/points/delete for each of these collections: "
+              f'{{"filter": {{"must": [{{"key": "user_id", "match": {{"value": "{user_id}"}}}}]}}}}', flush=True)
+
+
+def _store() -> QdrantClient:
+    host, port = _store_address()
+    return QdrantClient(host=host, port=port, timeout=5, check_compatibility=False)

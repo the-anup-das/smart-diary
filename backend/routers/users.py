@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
 from day_entries import entry_for_day, next_version, replace_content
+import memory_service
 import models
 import days
 from ownership import (
@@ -180,6 +181,7 @@ def delete_me(response: Response, user_id: str = Depends(verify_session), db: Se
         db.flush()
         name_next_owner(db)  # the people who stay are not left without an owner
     db.commit()
+    memory_service.forget_person(user_id)
     response.delete_cookie("session")
     return {"success": True}
 
