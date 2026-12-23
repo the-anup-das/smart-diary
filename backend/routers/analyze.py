@@ -486,7 +486,7 @@ def get_energy_today(
 @router.patch("/api/energy/actions/{action_id}")
 def toggle_micro_action(action_id: str, date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     day = days.resolve_day(date)
-    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().populate_existing().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
         

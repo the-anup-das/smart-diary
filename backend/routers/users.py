@@ -130,7 +130,7 @@ def get_me(user_id: str = Depends(verify_session), db: Session = Depends(get_db)
 def update_me(data: UserUpdate, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     if data.email is not None:
         lock_owner_choice(db)  # nobody can take the address between the check and the commit
-    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().populate_existing().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
@@ -158,7 +158,7 @@ class PreferencesPatch(BaseModel):
 
 @router.patch("/api/users/me/preferences")
 def patch_preferences(data: PreferencesPatch, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().populate_existing().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     try:
@@ -471,7 +471,7 @@ def mood_checkin(payload: MoodCheckin, user_id: str = Depends(verify_session), d
     if not 1 <= payload.mood <= 10:
         raise HTTPException(status_code=422, detail="mood must be between 1 and 10")
     day = days.resolve_day(payload.date)
-    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().first()
+    user = db.query(models.User).filter(models.User.id == user_id).with_for_update().populate_existing().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 

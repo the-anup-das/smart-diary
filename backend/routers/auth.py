@@ -11,6 +11,7 @@ from database import get_db
 from rate_limit import rate_limit
 from server_settings import jwt_secret
 import models
+import server_settings
 import os
 
 router = APIRouter()
@@ -41,19 +42,31 @@ def create_access_token(data: dict):
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
-def verify_session(session: str = Cookie(None)):
+def _start_session(response: Response, user: models.User):
+    token = create_access_token(data={"userId": user.id, "se": user.session_epoch})
+    response.set_cookie(key="session", value=token, httponly=True, max_age=604800, samesite="lax", path="/")
+
+def _clear_session(response: Response):
+    response.delete_cookie(key="session", httponly=True, samesite="lax", path="/")
+
+def verify_session(session: str = Cookie(None), db: Session = Depends(get_db)) -> str:
     if not session:
         raise HTTPException(status_code=401, detail="Unauthorized")
     try:
         payload = jwt.decode(session, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = payload.get("userId")
-        # Single-purpose tokens (e.g. password reset) are signed with the same
-        # key but must never be accepted as a login session.
-        if user_id is None or payload.get("purpose") is not None:
-            raise HTTPException(status_code=401, detail="Unauthorized")
-        return user_id
     except JWTError:
         raise HTTPException(status_code=401, detail="Unauthorized")
+    user_id = payload.get("userId")
+    # Single-purpose tokens (e.g. password reset) are signed with the same
+    # key but must never be accepted as a login session.
+    if user_id is None or payload.get("purpose") is not None:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    # Only this column, on every request: preferences can be large.
+    epoch = db.query(models.User.session_epoch).filter(models.User.id == user_id).scalar()
+    # The account is gone, or its sessions were ended. Sessions from before accounts had an epoch count as 0.
+    if epoch is None or payload.get("se", 0) != epoch:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return user_id
 
 def _password_fingerprint(hashed_password: str) -> str:
     # Bound to the current hash so a reset token becomes single-use:
@@ -94,6 +107,11 @@ def _has_accounts(db: Session) -> bool:
     return db.query(models.User.id).first() is not None
 
 
+@router.get("/api/auth/options")
+def auth_options(db: Session = Depends(get_db)):
+    """What the sign-in page needs to know before anybody has signed in."""
+    return {"registration_open": server_settings.current().allow_registration or not _has_accounts(db)}
+
 @router.post("/api/auth/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit("register", 5, 3600))])
 def register(user: UserCreate, response: Response, db: Session = Depends(get_db)):
     # Here, because ownership imports this module.
@@ -107,6 +125,9 @@ def register(user: UserCreate, response: Response, db: Session = Depends(get_db)
     if is_first and not may_sign_up_first(user.email):
         raise HTTPException(
             status_code=403, detail="The owner signs up first on this Notebook, with the address set in OWNER_EMAIL.")
+    # Before the address is looked up, so that the answer does not say whether it has an account.
+    if not is_first and not server_settings.current().allow_registration:
+        raise HTTPException(status_code=403, detail="Sign-up is closed on this Notebook.")
     if address_in_use(db, user.email):
         raise HTTPException(status_code=409, detail="User already exists")
     if not is_first and is_owner_email(user.email):
@@ -116,8 +137,7 @@ def register(user: UserCreate, response: Response, db: Session = Depends(get_db)
     db.commit()
     db.refresh(new_user)
     
-    token = create_access_token(data={"userId": new_user.id})
-    response.set_cookie(key="session", value=token, httponly=True, max_age=604800, samesite="lax", path="/")
+    _start_session(response, new_user)
     return {"success": True, "userId": new_user.id}
 
 @router.post("/api/auth/login", status_code=status.HTTP_200_OK, dependencies=[Depends(rate_limit("login", 10, 300))])
@@ -133,9 +153,22 @@ def login(user: UserLogin, response: Response, db: Session = Depends(get_db)):
     if not is_valid:
         raise HTTPException(status_code=401, detail="Invalid credentials")
     
-    token = create_access_token(data={"userId": db_user.id})
-    response.set_cookie(key="session", value=token, httponly=True, max_age=604800, samesite="lax", path="/")
+    _start_session(response, db_user)
     return {"success": True, "userId": db_user.id}
+
+@router.post("/api/auth/logout")
+def logout(response: Response):
+    """Signs this browser out. It needs no valid session, so that one that has ended can be cleared too."""
+    _clear_session(response)
+    return {"success": True}
+
+@router.post("/api/auth/logout-all")
+def logout_all(response: Response, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    """Ends every session of this account, on this browser as well."""
+    db.query(models.User).filter(models.User.id == user_id).update({"session_epoch": models.User.session_epoch + 1})
+    db.commit()
+    _clear_session(response)
+    return {"success": True}
 
 @router.post("/api/auth/forgot-password", status_code=status.HTTP_200_OK, dependencies=[Depends(rate_limit("forgot", 3, 900))])
 def forgot_password(payload: ForgotPassword, db: Session = Depends(get_db)):
@@ -178,5 +211,6 @@ def reset_password(payload: ResetPassword, db: Session = Depends(get_db)):
 
     salt = bcrypt.gensalt()
     db_user.password = bcrypt.hashpw(payload.new_password.encode("utf-8"), salt).decode("utf-8")
+    db_user.session_epoch = models.User.session_epoch + 1  # whoever knew the old password is signed out
     db.commit()
     return {"success": True, "message": "Password updated. You can now log in."}

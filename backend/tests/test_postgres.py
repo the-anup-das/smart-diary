@@ -32,7 +32,6 @@ import server_settings
 from database import get_db
 from ownership import lock_owner_choice
 from routers import auth, entries, users
-from routers.auth import verify_session
 from startup import run_startup
 
 SERVER_URL = os.getenv("TEST_POSTGRES_URL")
@@ -416,7 +415,7 @@ def engine(new_database):
 
 
 def client(engine, before_commit=None, after_flush=None, user_id="user-1"):
-    """The API for one person, with a session per request as in the app."""
+    """The API for one person who is signed in, with a database session per request as in the app."""
     def session():
         with Session(engine, autoflush=False) as db:
             if before_commit:
@@ -430,8 +429,7 @@ def client(engine, before_commit=None, after_flush=None, user_id="user-1"):
     app.include_router(entries.router)
     app.include_router(users.router)
     app.dependency_overrides[get_db] = session
-    app.dependency_overrides[verify_session] = lambda: user_id
-    return TestClient(app)
+    return TestClient(app, cookies={"session": auth.create_access_token({"userId": user_id})})
 
 
 def save(api, content, base):
@@ -548,6 +546,21 @@ def test_two_people_registering_at_once_make_one_owner(new_database, monkeypatch
     answers = overlapping(engine, "lock table users in share mode", lambda: register("a"), lambda: register("b"))
     assert [a.status_code for a in answers] == [201, 201]
     assert sorted(rows(engine, "select role from users")) == [("member",), ("owner",)]
+
+
+def test_two_people_registering_at_once_while_signup_is_closed(new_database, monkeypatch):
+    monkeypatch.setattr(rate_limit, "RATE_LIMIT_DISABLED", True)
+    monkeypatch.setenv("ALLOW_REGISTRATION", "false")
+    monkeypatch.delenv("OWNER_EMAIL", raising=False)
+    engine = new_database()
+    models.Base.metadata.create_all(bind=engine)
+
+    def register(name):
+        return client(engine).post("/api/auth/register", json={"email": f"{name}@example.com", "password": "secret1", "name": name})
+
+    answers = overlapping(engine, "lock table users in share mode", lambda: register("a"), lambda: register("b"))
+    assert sorted(a.status_code for a in answers) == [201, 403]
+    assert rows(engine, "select role from users") == [("owner",)]
 
 
 @pytest.mark.parametrize("order, answers", [(("boss", "other"), [201, 201]), (("other", "boss"), [403, 201])])
