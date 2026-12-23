@@ -29,6 +29,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
       - CHAT_MODEL=${CHAT_MODEL:-gpt-4o-mini}
+      - ALLOW_STALE_SCHEMA=${ALLOW_STALE_SCHEMA:-false}
       # Local AI: server-wide defaults. Each person can override them in Settings (Cloud or Local,
       # server URL, model, cloud fallback). The llm-server profiles below match these defaults.
       - USE_LOCAL_LLM=${USE_LOCAL_LLM:-false}
