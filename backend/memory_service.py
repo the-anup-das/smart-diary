@@ -5,17 +5,23 @@ memory_service.py: mem0-powered long-term memory for Smart Diary
   - At decision or chat time -> search memories relevant to the topic -> inject as grounded context
   - Vector store: Qdrant (self-hosted in Docker)
   - Fact extraction LLM: whatever the person's AI route resolves to (cloud or local), see llm_router.py
-  - Embedder: EMBEDDING_BASE_URL / EMBEDDING_API_KEY / EMBEDDING_MODEL / EMBEDDING_DIMS, default OpenAI
-    text-embedding-3-small. In local mode without EMBEDDING_BASE_URL the embeddings still go to OpenAI;
-    the log says so once.
+  - Embedder: from the server settings. Without an address of its own it is the cloud provider, also in
+    local mode; the log says so once.
+
+mem0 fills in what it is not told from variables of its own, so every address and key is passed to it.
 """
 
+import hashlib
+import json
 import os
 import re
 
-from mem0 import Memory
+import server_settings
+from llm_router import NO_KEY, OPENAI_BASE_URL, resolve_route, without_keys
 
-from llm_router import cloud_route, resolve_route
+# mem0 reads this when it is imported, and sends usage statistics to its makers unless it is off.
+os.environ.setdefault("MEM0_TELEMETRY", "false")
+from mem0 import Memory  # noqa: E402
 
 _DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 _memory_clients: dict[str, Memory] = {}
@@ -40,24 +46,20 @@ def _collection_name(embedding_model: str) -> str:
 
 
 def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
-    """The mem0 config for this person's route, and a key that identifies it for caching."""
+    """The mem0 config for this person's route, and a cache key that differs when anything in it does. It holds no API key."""
     global _warned_external_embedder
     route = resolve_route(preferences)
-    llm_config = {"model": route.model, "api_key": route.api_key}
-    if route.base_url:
-        llm_config["openai_base_url"] = route.base_url
+    llm_config = {"model": route.model, "api_key": route.api_key, "openai_base_url": route.base_url or OPENAI_BASE_URL}
 
-    embedding_model = os.getenv("EMBEDDING_MODEL", _DEFAULT_EMBEDDING_MODEL)
-    embedding_base = (os.getenv("EMBEDDING_BASE_URL") or "").strip().rstrip("/")
-    embedder_config = {"model": embedding_model, "api_key": os.getenv("EMBEDDING_API_KEY") or os.getenv("OPENAI_API_KEY") or "empty"}
-    if embedding_base:
-        embedder_config["openai_base_url"] = embedding_base
-    dims = os.getenv("EMBEDDING_DIMS")
+    settings = server_settings.current()
+    embedder_address, embedder_key = settings.embedder_endpoint()
+    embedding_model, dims = settings.embedding_model, settings.embedding_dims
+    embedder_config = {"model": embedding_model, "api_key": embedder_key or NO_KEY, "openai_base_url": embedder_address or OPENAI_BASE_URL}
     if dims:
-        embedder_config["embedding_dims"] = int(dims)
-    if route.provider == "local" and not embedding_base and not _warned_external_embedder:
+        embedder_config["embedding_dims"] = dims
+    if route.provider == "local" and not settings.embedding_base_url and not _warned_external_embedder:
         _warned_external_embedder = True
-        print("[MemoryService] Local AI mode, but memories are still embedded with the OpenAI embedder. "
+        print("[MemoryService] Local AI mode, but memories are still embedded by the cloud provider. "
               "Set EMBEDDING_BASE_URL (for example the embed-server compose profile) to keep embeddings local.", flush=True)
 
     config = {
@@ -67,15 +69,14 @@ def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
                 "host": os.getenv("QDRANT_HOST", "qdrant"),
                 "port": int(os.getenv("QDRANT_PORT", "6333")),
                 "collection_name": _collection_name(embedding_model),
-                **({"embedding_model_dims": int(dims)} if dims else {}),
+                **({"embedding_model_dims": dims} if dims else {}),
             },
         },
         "llm": {"provider": "openai", "config": llm_config},
         "embedder": {"provider": "openai", "config": embedder_config},
         "custom_fact_extraction_prompt": _FACT_PROMPT,
     }
-    key = f"{route.provider}|{route.base_url}|{route.model}|{embedding_base}|{embedding_model}"
-    return config, key
+    return config, hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
 
 def get_memory(preferences: dict | None = None) -> Memory | None:
@@ -83,13 +84,20 @@ def get_memory(preferences: dict | None = None) -> Memory | None:
     config, key = build_mem0_config(preferences)
     client = _memory_clients.get(key)
     if client is None:
+        # With this variable set, mem0 sends the diary to OpenRouter whatever address it is given. Nothing else here uses it.
+        os.environ.pop("OPENROUTER_API_KEY", None)
         try:
             client = Memory.from_config(config)
             _memory_clients[key] = client
         except Exception as e:  # noqa: BLE001
-            print(f"[MemoryService] Failed to initialize mem0: {e}", flush=True)
+            print(f"[MemoryService] Failed to initialize mem0: {_without_our_keys(e)}", flush=True)
             return None
     return client
+
+
+def _without_our_keys(error: Exception) -> str:
+    settings = server_settings.current()
+    return without_keys(str(error), settings.cloud_api_key, settings.local_api_key, settings.embedding_api_key)
 
 
 def reset_clients() -> None:
@@ -113,7 +121,7 @@ def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferenc
         added = len(result.get("results", []))
         print(f"[MemoryService] Ingested entry for {user_id}: {added} memories extracted.", flush=True)
     except Exception as e:
-        print(f"[MemoryService] Failed to ingest entry: {e}", flush=True)
+        print(f"[MemoryService] Failed to ingest entry: {_without_our_keys(e)}", flush=True)
 
 
 def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict | None = None) -> str:
@@ -148,7 +156,7 @@ def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict 
         
         return "\n".join(lines)
     except Exception as e:
-        print(f"[MemoryService] Search failed: {e}", flush=True)
+        print(f"[MemoryService] Search failed: {_without_our_keys(e)}", flush=True)
         return ""
 
 
@@ -166,7 +174,7 @@ def get_all_memories(user_id: str, preferences: dict | None = None) -> list:
             result = memory.get_all(filters={"user_id": user_id})
         return result.get("results", [])
     except Exception as e:
-        print(f"[MemoryService] get_all failed: {e}", flush=True)
+        print(f"[MemoryService] get_all failed: {_without_our_keys(e)}", flush=True)
         return []
 
 
@@ -179,5 +187,5 @@ def delete_all_memories(user_id: str, preferences: dict | None = None) -> bool:
         memory.delete_all(user_id=user_id)
         return True
     except Exception as e:
-        print(f"[MemoryService] delete_all failed: {e}", flush=True)
+        print(f"[MemoryService] delete_all failed: {_without_our_keys(e)}", flush=True)
         return False

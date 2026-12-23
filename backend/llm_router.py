@@ -1,10 +1,10 @@
 """
 Per-request routing between the configured cloud model and a local OpenAI-compatible server.
 
-The person's preferences win over the environment:
-    preferences: ai_mode ("cloud" | "local"), local_llm_base_url, local_llm_model, local_llm_fallback
-    environment: USE_LOCAL_LLM, LOCAL_LLM_BASE_URL, LOCAL_LLM_MODEL, LOCAL_LLM_FALLBACK, LOCAL_LLM_TIMEOUT,
-                 OPENAI_API_KEY, OPENAI_BASE_URL, CHAT_MODEL, OPENAI_TIMEOUT
+Addresses, models and keys come from the server settings (server_settings.py), which only the owner
+changes. A person's preferences choose between the two providers and allow the fallback: ai_mode
+("cloud" | "local") and local_llm_fallback. Older pages also save local_llm_base_url and
+local_llm_model there; those are ignored.
 
 Nothing is resolved at import time. Structured output uses a ladder: OpenAI's native parse for
 api.openai.com, otherwise a `json_schema` response format, downgraded to `json_object` and then
@@ -16,13 +16,13 @@ and the person allowed it, the same request is repeated on the cloud model.
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterator, Optional
 from urllib.parse import urlparse
 
+import httpx
 import openai
 from openai import OpenAI
 from pydantic import BaseModel, ValidationError
@@ -32,9 +32,8 @@ try:  # optional: mends trailing commas and truncated objects from small models
 except ImportError:  # pragma: no cover
     json_repair = None
 
-DEFAULT_LOCAL_BASE_URL = "http://llm-server:8080/v1"
-DEFAULT_LOCAL_MODEL = "smart-diary-slm"
-DEFAULT_CLOUD_MODEL = "gpt-4o-mini"
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+NO_KEY = "empty"  # the SDK refuses to start without a key, and most local servers accept any
 _RESPONSE_FORMAT_HINTS = ("response_format", "json_schema", "json_object", "structured", "not supported", "unsupported", "invalid")
 _clients: dict[tuple, OpenAI] = {}
 _json_schema_support: dict[str, bool] = {}
@@ -44,8 +43,36 @@ class LLMUnavailable(Exception):
     """The configured model could not produce a usable answer."""
 
 
+def _server():
+    """The server settings. Imported on use: data_pipeline runs the router on its own route, without the app's database packages."""
+    import server_settings
+    return server_settings
+
+
 def _truthy(value) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def shown_address(address: str | None) -> str | None:
+    """An address as everyone may see it: one from the environment file can hold a login."""
+    return re.sub(r"(?<=//)[^/]*@", "", address) if address else address
+
+
+def shown_host(address: str | None) -> str:
+    shown = shown_address(address) or OPENAI_BASE_URL
+    return urlparse(shown).netloc or shown
+
+
+def without_keys(text: str, *keys: str | None) -> str:
+    """Some servers repeat the key they were sent, and errors are logged and shown."""
+    for key in keys:
+        if key and key != NO_KEY:
+            text = text.replace(key, "***")
+    return text
+
+
+def _describe(error: Exception, api_key: str, limit: int = 240) -> str:
+    return f"{type(error).__name__}: {without_keys(str(error), api_key)[:limit]}"
 
 
 @dataclass(frozen=True)
@@ -59,62 +86,55 @@ class RouteConfig:
 
     @property
     def host(self) -> str:
-        if self.base_url:
-            return urlparse(self.base_url).netloc or self.base_url
-        return "api.openai.com"
+        return shown_host(self.base_url)
 
     @property
     def is_native_openai(self) -> bool:
-        return self.provider == "cloud" and not self.base_url
+        """OpenAI itself, whether it is meant by no address or named by its own."""
+        address = self.base_url or OPENAI_BASE_URL
+        return self.provider == "cloud" and address.lower().startswith("https:") and _server().address_host(address) == "api.openai.com:443"
 
 
 def cloud_route() -> RouteConfig:
+    settings = _server().current()
     return RouteConfig(
         provider="cloud",
-        base_url=(os.getenv("OPENAI_BASE_URL") or "").strip().rstrip("/") or None,
-        api_key=os.getenv("OPENAI_API_KEY") or "empty",
-        model=os.getenv("CHAT_MODEL", DEFAULT_CLOUD_MODEL),
-        timeout_s=float(os.getenv("OPENAI_TIMEOUT", "90")),
+        base_url=settings.cloud_base_url,
+        api_key=settings.cloud_api_key or NO_KEY,
+        model=settings.cloud_model,
+        timeout_s=settings.cloud_timeout_s,
     )
 
 
 def cloud_available() -> bool:
-    return bool(os.getenv("OPENAI_API_KEY")) or bool(os.getenv("OPENAI_BASE_URL"))
+    """OpenAI needs a key. Another server may work without one."""
+    route = cloud_route()
+    return route.api_key != NO_KEY or not route.is_native_openai
 
 
-def _valid_http_url(url: str) -> bool:
-    parsed = urlparse(url)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
-
-
-def env_defaults() -> dict:
-    return {
-        "use_local": _truthy(os.getenv("USE_LOCAL_LLM", "false")),
-        "local_base_url": (os.getenv("LOCAL_LLM_BASE_URL") or DEFAULT_LOCAL_BASE_URL).strip().rstrip("/"),
-        "local_model": (os.getenv("LOCAL_LLM_MODEL") or DEFAULT_LOCAL_MODEL).strip(),
-        "fallback": _truthy(os.getenv("LOCAL_LLM_FALLBACK", "true")),
-        "timeout": float(os.getenv("LOCAL_LLM_TIMEOUT", "180")),
-    }
+def valid_http_url(url: str) -> bool:
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.host)
 
 
 def resolve_route(preferences: dict | None = None) -> RouteConfig:
     """The route for one request. A local mode with an unusable URL falls back to the cloud route."""
     prefs = preferences or {}
-    env = env_defaults()
-    mode = (prefs.get("ai_mode") or ("local" if env["use_local"] else "cloud")).strip().lower()
-    if mode != "local":
-        return cloud_route()
-    base_url = (prefs.get("local_llm_base_url") or env["local_base_url"]).strip().rstrip("/")
-    if not _valid_http_url(base_url):
+    settings = _server().current()
+    mode = (prefs.get("ai_mode") or ("local" if settings.local_default else "cloud")).strip().lower()
+    if mode != "local" or not valid_http_url(settings.local_base_url):
         return cloud_route()
     fallback = prefs.get("local_llm_fallback")
-    fallback = env["fallback"] if fallback is None else _truthy(fallback)
+    fallback = settings.local_fallback if fallback is None else _truthy(fallback)
     return RouteConfig(
         provider="local",
-        base_url=base_url,
-        api_key=os.getenv("LOCAL_LLM_API_KEY") or "empty",
-        model=(prefs.get("local_llm_model") or env["local_model"]).strip() or DEFAULT_LOCAL_MODEL,
-        timeout_s=env["timeout"],
+        base_url=settings.local_base_url,
+        api_key=settings.local_api_key or NO_KEY,
+        model=settings.local_model,
+        timeout_s=settings.local_timeout_s,
         fallback_to_cloud=fallback and cloud_available(),
     )
 
@@ -123,7 +143,8 @@ def _client_for(route: RouteConfig) -> OpenAI:
     key = (route.base_url, route.api_key, route.timeout_s)
     client = _clients.get(key)
     if client is None:
-        client = OpenAI(api_key=route.api_key, base_url=route.base_url, timeout=route.timeout_s, max_retries=1)
+        # Without an address the SDK would take the one in the environment, which may not be the one in force.
+        client = OpenAI(api_key=route.api_key, base_url=route.base_url or OPENAI_BASE_URL, timeout=route.timeout_s, max_retries=1)
         _clients[key] = client
     return client
 
@@ -258,7 +279,7 @@ class LLMRouter:
         except LLMUnavailable:
             raise
         except openai.OpenAIError as e:
-            raise LLMUnavailable(f"{type(e).__name__}: {str(e)[:240]}") from e
+            raise LLMUnavailable(_describe(e, route.api_key)) from e
 
     def _structured_on(self, route: RouteConfig, schema, messages, temperature, max_tokens, rules) -> StructuredResult:
         client = _client_for(route)
@@ -320,7 +341,7 @@ class LLMRouter:
 
     def text(self, messages: list[dict], *, temperature: float = 0.7, max_tokens: int | None = None) -> tuple[str, dict, dict]:
         """Plain completion. Returns (text, usage, provenance)."""
-        last: Exception | None = None
+        failure = "no route"
         routes = self._routes()
         for i, route in enumerate(routes):
             try:
@@ -330,10 +351,10 @@ class LLMRouter:
                 content = (response.choices[0].message.content or "").strip() if response.choices else ""
                 return content, usage_dict(response), {"provider": route.provider, "model": route.model, "fallbackUsed": i > 0}
             except openai.OpenAIError as e:
-                last = e
+                failure = _describe(e, route.api_key)
                 if i < len(routes) - 1:
                     print(f"[llm] {route.model} on {route.host} failed ({type(e).__name__}); trying the cloud model", flush=True)
-        raise LLMUnavailable(f"{type(last).__name__}: {str(last)[:240]}" if last else "no route")
+        raise LLMUnavailable(failure)
 
     def stream(self, messages: list[dict], *, temperature: float = 0.7, max_tokens: int | None = None) -> Iterator[str]:
         """Token deltas. Falls back to the cloud model only when the local one fails before its first token."""
@@ -353,7 +374,7 @@ class LLMRouter:
                 return
             except openai.OpenAIError as e:
                 if started or i == len(routes) - 1:
-                    raise LLMUnavailable(f"{type(e).__name__}: {str(e)[:240]}") from e
+                    raise LLMUnavailable(_describe(e, route.api_key)) from e
                 print(f"[llm] {route.model} on {route.host} failed before streaming ({type(e).__name__}); trying the cloud model", flush=True)
 
 
@@ -365,44 +386,83 @@ class _Probe(BaseModel):
     ok: bool
 
 
-def probe(base_url: str | None, model: str, api_key: str = "empty", timeout: float = 15.0) -> dict:
+class _LeftTheHost(Exception):
+    """A server under test sent the request on to another host."""
+
+
+def _probe_client(base_url: str | None, api_key: str, timeout: float) -> OpenAI:
+    """A client for one connection test. It follows a redirect on the same host only, so the key goes nowhere else."""
+    address = base_url or OPENAI_BASE_URL
+    host = _server().address_host(str(httpx.URL(address)))
+
+    def stay(request: httpx.Request) -> None:
+        if _server().address_host(str(request.url)) != host:
+            raise _LeftTheHost
+
+    http_client = openai.DefaultHttpxClient(timeout=timeout, event_hooks={"request": [stay]})
+    return OpenAI(api_key=api_key, base_url=address, timeout=timeout, max_retries=0, http_client=http_client)
+
+
+def _probe_error(error: Exception, api_key: str) -> str:
+    if isinstance(error.__cause__, _LeftTheHost):
+        return "This server sends requests on to another address, so the test stopped. Enter that address instead."
+    if isinstance(error, openai.OpenAIError):
+        return _describe(error, api_key, 300)
+    return f"The server did not answer like an OpenAI-compatible one ({type(error).__name__})."
+
+
+def probe(base_url: str | None, model: str, api_key: str = NO_KEY, timeout: float = 15.0) -> dict:
     """Check a server: list models, one tiny completion, and whether it honours a JSON-schema response format."""
-    result: dict = {"ok": False, "base_url": base_url, "model": model, "models_listed": [], "model_found": None, "json_schema": None, "latency_ms": None, "error": None}
+    result: dict = {"ok": False, "base_url": shown_address(base_url), "model": model, "models_listed": [], "model_found": None, "json_schema": None, "latency_ms": None, "error": None}
     try:
-        client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=0)
-        try:
-            listed = [m.id for m in client.models.list().data][:40]
-            result["models_listed"] = listed
-            result["model_found"] = model in listed if listed else None
-        except openai.OpenAIError:
-            pass
-        started = time.monotonic()
-        response = client.chat.completions.create(model=model, messages=[{"role": "user", "content": "Reply with the single word: ok"}], max_tokens=5)
-        result["latency_ms"] = int((time.monotonic() - started) * 1000)
-        result["reply"] = ((response.choices[0].message.content or "") if response.choices else "").strip()[:40]
-        result["served_model"] = getattr(response, "model", None)
-        result["ok"] = True
-        try:
-            schema_response = client.chat.completions.create(
-                model=model, messages=[{"role": "user", "content": "Return a JSON object with ok set to true."}], max_tokens=40,
-                response_format={"type": "json_schema", "json_schema": {"name": "Probe", "schema": lean_json_schema(_Probe)}},
-            )
-            content = (schema_response.choices[0].message.content or "") if schema_response.choices else ""
-            data = extract_json_object(content)
-            result["json_schema"] = bool(data and data.get("ok") is True)
-        except openai.BadRequestError:
-            result["json_schema"] = False
-        except openai.OpenAIError:
-            result["json_schema"] = None
-    except openai.OpenAIError as e:
-        result["error"] = f"{type(e).__name__}: {str(e)[:300]}"
+        with _probe_client(base_url, api_key, timeout) as client:
+            try:
+                listed = [m.id for m in client.models.list().data][:40]
+                result["models_listed"] = [without_keys(name, api_key) for name in listed]
+                result["model_found"] = model in listed if listed else None
+            except Exception:  # noqa: BLE001 - not every server has a list
+                pass
+            started = time.monotonic()
+            response = client.chat.completions.create(model=model, messages=[{"role": "user", "content": "Reply with the single word: ok"}], max_tokens=5)
+            result["latency_ms"] = int((time.monotonic() - started) * 1000)
+            result["reply"] = without_keys((response.choices[0].message.content or "") if response.choices else "", api_key).strip()[:40]
+            result["served_model"] = without_keys(getattr(response, "model", None) or "", api_key) or None
+            result["ok"] = True
+            try:
+                schema_response = client.chat.completions.create(
+                    model=model, messages=[{"role": "user", "content": "Return a JSON object with ok set to true."}], max_tokens=40,
+                    response_format={"type": "json_schema", "json_schema": {"name": "Probe", "schema": lean_json_schema(_Probe)}},
+                )
+                content = (schema_response.choices[0].message.content or "") if schema_response.choices else ""
+                data = extract_json_object(content)
+                result["json_schema"] = bool(data and data.get("ok") is True)
+            except openai.BadRequestError:
+                result["json_schema"] = False
+            except openai.OpenAIError:
+                result["json_schema"] = None
+    except Exception as e:  # noqa: BLE001 - an address can lead to anything, a web page for example
+        result["error"] = _probe_error(e, api_key)
+    return result
+
+
+def probe_embedder(base_url: str | None, model: str, api_key: str = NO_KEY, timeout: float = 15.0) -> dict:
+    """Check an embedding server with one short text, and report the size of its vectors."""
+    result: dict = {"ok": False, "dims": None, "latency_ms": None, "error": None}
+    try:
+        with _probe_client(base_url, api_key, timeout) as client:
+            started = time.monotonic()
+            response = client.embeddings.create(model=model, input="ok", encoding_format="float")  # the format mem0 asks for
+            latency_ms = int((time.monotonic() - started) * 1000)
+            result.update(ok=True, dims=len(response.data[0].embedding), latency_ms=latency_ms)
+    except Exception as e:  # noqa: BLE001 - as in probe()
+        result["error"] = _probe_error(e, api_key)
     return result
 
 
 def provider_summary(preferences: dict | None = None) -> dict:
     """What the settings page shows."""
-    route = resolve_route(preferences)
-    env = env_defaults()
+    route, cloud = resolve_route(preferences), cloud_route()
+    settings = _server().current()
     return {
         "mode": route.provider,
         "host": route.host,
@@ -410,11 +470,14 @@ def provider_summary(preferences: dict | None = None) -> dict:
         "is_local": route.provider == "local",
         "fallback_to_cloud": route.fallback_to_cloud,
         "cloud_available": cloud_available(),
-        "cloud_model": cloud_route().model,
-        "json_schema_supported": _json_schema_support.get(route.base_url or "") if route.base_url else True,
-        "embedding_model": os.getenv("EMBEDDING_MODEL", "text-embedding-3-small"),
-        "embedding_host": urlparse(os.getenv("EMBEDDING_BASE_URL") or "").netloc or "api.openai.com",
-        "server_defaults": {"local_base_url": env["local_base_url"], "local_model": env["local_model"], "use_local": env["use_local"], "fallback": env["fallback"]},
+        "cloud_model": cloud.model,
+        "json_schema_supported": True if route.is_native_openai else _json_schema_support.get(route.base_url),
+        "embedding_model": settings.embedding_model,
+        "embedding_host": shown_host(settings.embedder_endpoint()[0]),
+        "server_defaults": {
+            "local_base_url": shown_address(settings.local_base_url), "local_model": settings.local_model,
+            "use_local": settings.local_default, "fallback": settings.local_fallback,
+        },
     }
 
 

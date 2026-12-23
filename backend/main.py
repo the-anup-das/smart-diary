@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from database import engine
+from database import SessionLocal, engine
 import models
 
 import os
@@ -10,7 +10,19 @@ import os
 from run_migrations import ensure_schema_or_exit, migrate_on_startup
 
 migrate_on_startup()
-ensure_schema_or_exit(engine, allow_stale=os.getenv("ALLOW_STALE_SCHEMA", "false").lower() == "true")
+allow_stale = os.getenv("ALLOW_STALE_SCHEMA", "false").lower() == "true"
+ensure_schema_or_exit(engine, allow_stale=allow_stale)
+
+from sqlalchemy.exc import SQLAlchemyError
+from startup import run_startup
+
+with SessionLocal() as db:
+    try:
+        run_startup(db)
+    except SQLAlchemyError as e:
+        if not allow_stale:
+            raise
+        print(f"[settings] Starting without the saved server settings: {type(e).__name__}")
 
 app = FastAPI(title="AI Diary Core API", version="1.0")
 

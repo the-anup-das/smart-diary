@@ -33,6 +33,7 @@ from database import get_db
 from ownership import lock_owner_choice
 from routers import auth, entries, users
 from routers.auth import verify_session
+from startup import run_startup
 
 SERVER_URL = os.getenv("TEST_POSTGRES_URL")
 pytestmark = pytest.mark.skipif(not SERVER_URL, reason="TEST_POSTGRES_URL is not set")
@@ -653,3 +654,15 @@ def test_server_settings_are_saved_changed_and_removed(engine, monkeypatch):
     assert (settings.cloud_api_key, settings.local_api_key) == ("sk-two", None)
     assert rows(engine, "select key from server_settings order by key") == [("cloud_base_url",), ("embedding_dims",), ("local_default",)]
     assert rows(engine, "select name, host from server_secrets") == [("cloud_api_key", "openrouter.ai:443")]
+
+
+def test_the_start_names_the_owner_and_adopts_their_address(engine, monkeypatch):
+    for name in ("OWNER_EMAIL", "LOCAL_LLM_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    with engine.begin() as c:
+        c.execute(text("update users set preferences = :own"), {"own": json.dumps({"local_llm_base_url": "http://box:8080/v1"})})
+    for _ in range(2):
+        with Session(engine, autoflush=False) as db:
+            run_startup(db)
+    assert rows(engine, "select id, role from users") == [("user-1", "owner")]
+    assert server_settings.current().local_base_url == "http://box:8080/v1"

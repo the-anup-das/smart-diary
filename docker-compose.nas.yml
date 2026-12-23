@@ -26,6 +26,8 @@ services:
       - JWT_SECRET=${JWT_SECRET}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      # Usage statistics of the memory library (mem0) go to its makers only when this is true.
+      - MEM0_TELEMETRY=${MEM0_TELEMETRY:-false}
       - ALLOW_STALE_SCHEMA=${ALLOW_STALE_SCHEMA:-false}
       - DIARY_TIMEZONE=${DIARY_TIMEZONE:-}
     depends_on:

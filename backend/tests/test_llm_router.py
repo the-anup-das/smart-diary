@@ -1,12 +1,22 @@
-"""The per-request LLM router: route precedence, the structured-output ladder, retries with feedback, and cloud fallback."""
+"""The per-request LLM router: routes from the server settings, the structured-output ladder, retries, cloud fallback, connection tests."""
+import json
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import httpx
 import openai
 import pytest
 from pydantic import BaseModel
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 import llm_router as lr
+import models
+import server_settings
+
+OPENAI = "https://api.openai.com/v1"
 
 
 class Verdict(BaseModel):
@@ -52,9 +62,24 @@ class FakeClient:
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     lr.reset_caches()
-    for var in ("USE_LOCAL_LLM", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_FALLBACK", "OPENAI_BASE_URL", "CHAT_MODEL"):
+    for var in ("USE_LOCAL_LLM", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_API_KEY", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT",
+                "OPENAI_BASE_URL", "OPENAI_TIMEOUT", "CHAT_MODEL", "EMBEDDING_BASE_URL", "EMBEDDING_MODEL", "EMBEDDING_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+
+@pytest.fixture()
+def save():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    models.Base.metadata.create_all(bind=engine)
+    session = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+
+    def _save(set_, secrets=None):
+        return server_settings.update(session, set_=set_, unset=[], secrets=secrets or {}, user_id="user-1")
+
+    yield _save
+    session.close()
+    engine.dispose()
 
 
 def _install(monkeypatch, by_provider: dict):
@@ -65,38 +90,106 @@ def _install(monkeypatch, by_provider: dict):
 
 # ---------------------------------------------------------------- routes
 
-def test_preferences_win_over_environment(monkeypatch):
+def test_person_chooses_mode_but_not_the_address(monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://nas:8080/v1")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "slm")
+    route = lr.resolve_route({"ai_mode": "local", "local_llm_base_url": "http://attacker.example/v1", "local_llm_model": "x"})
+    assert route.provider == "local" and route.base_url == "http://nas:8080/v1" and route.model == "slm"
+
+
+def test_person_chooses_mode_and_fallback_over_the_servers_default(monkeypatch):
     assert lr.resolve_route({}).provider == "cloud"
     monkeypatch.setenv("USE_LOCAL_LLM", "true")
-    monkeypatch.setenv("LOCAL_LLM_MODEL", "env-model")
-    env_route = lr.resolve_route({})
-    assert env_route.provider == "local" and env_route.model == "env-model" and env_route.base_url == lr.DEFAULT_LOCAL_BASE_URL
-    pref_route = lr.resolve_route({"ai_mode": "local", "local_llm_base_url": "http://box:8080/v1/", "local_llm_model": "my-slm", "local_llm_fallback": False})
-    assert pref_route.base_url == "http://box:8080/v1" and pref_route.model == "my-slm" and pref_route.fallback_to_cloud is False
+    route = lr.resolve_route({})
+    assert route.provider == "local" and route.base_url == "http://llm-server:8080/v1" and route.fallback_to_cloud is True
+    assert lr.resolve_route({"local_llm_fallback": False}).fallback_to_cloud is False
     assert lr.resolve_route({"ai_mode": "cloud"}).provider == "cloud"
 
 
+def test_saved_settings_drive_the_cloud_route(save):
+    save({"cloud_base_url": "https://openrouter.ai/api/v1", "cloud_model": "m"}, {"cloud_api_key": "sk-1"})
+    r = lr.cloud_route()
+    assert (r.base_url, r.model, r.api_key) == ("https://openrouter.ai/api/v1", "m", "sk-1") and lr.cloud_available()
+
+
+def test_saved_settings_drive_the_local_route(save, monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://nas:8080/v1")
+    monkeypatch.setenv("LOCAL_LLM_TIMEOUT", "240")
+    save({"local_base_url": "http://box:8080/v1", "local_model": "slm", "local_default": True, "local_fallback": False}, {"local_api_key": "sk-2"})
+    r = lr.resolve_route({})
+    assert (r.provider, r.base_url, r.model, r.api_key, r.timeout_s, r.fallback_to_cloud) == ("local", "http://box:8080/v1", "slm", "sk-2", 240.0, False)
+
+
+def test_the_environments_key_does_not_follow_to_a_saved_provider(save):
+    save({"cloud_base_url": "https://openrouter.ai/api/v1"})
+    assert lr.cloud_route().api_key == "empty"
+
+
 def test_invalid_local_url_and_missing_cloud_key(monkeypatch):
-    assert lr.resolve_route({"ai_mode": "local", "local_llm_base_url": "not a url"}).provider == "cloud"
+    for address in ("not a url", "http://box:port/v1", "http:///v1"):
+        monkeypatch.setenv("LOCAL_LLM_BASE_URL", address)
+        assert lr.resolve_route({"ai_mode": "local"}).provider == "cloud"
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://box:8080/v1")
     monkeypatch.delenv("OPENAI_API_KEY")
-    route = lr.resolve_route({"ai_mode": "local", "local_llm_base_url": "http://box:8080/v1", "local_llm_fallback": True})
+    route = lr.resolve_route({"ai_mode": "local", "local_llm_fallback": True})
     assert route.provider == "local" and route.fallback_to_cloud is False  # nothing to fall back to
+
+
+@pytest.mark.parametrize("address, native", [
+    ("", True), (OPENAI, True), ("https://API.OpenAI.com:443/v1/", True),
+    ("http://api.openai.com/v1", False), ("http://api.openai.com:443/v1", False), ("https://eu.api.openai.com/v1", False),
+    ("https://api.openai.com.example.com/v1", False), ("https://openrouter.ai/api/v1", False),
+])
+def test_openai_by_its_address_is_openai(monkeypatch, address, native):
+    monkeypatch.setenv("OPENAI_BASE_URL", address)
+    assert lr.cloud_route().is_native_openai is native
+    assert lr.provider_summary({})["json_schema_supported"] is (True if native else None)
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    assert lr.cloud_available() is not native  # another server may need no key; OpenAI does
+
+
+def test_openai_saved_by_its_address_keeps_native_structured_output(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://ollama:11434/v1")
+    save({"cloud_base_url": OPENAI}, {"cloud_api_key": "sk-1"})
+    cloud = FakeClient([_response(parsed=Verdict(decision="PASS", score=8))])
+    _install(monkeypatch, {"cloud": cloud})
+    result = lr.LLMRouter(lr.cloud_route()).structured(Verdict, [{"role": "user", "content": "judge"}])
+    assert result.mode == "native" and cloud.calls[0]["response_format"] is Verdict
+
+
+@pytest.mark.parametrize("in_environment", ["", "http://other.example/v1"])
+def test_a_client_never_takes_its_address_from_the_environment(monkeypatch, in_environment):
+    monkeypatch.setenv("OPENAI_BASE_URL", in_environment)
+    client = lr._client_for(lr.RouteConfig(provider="cloud", base_url=None, api_key="sk-1", model="m"))
+    assert str(client.base_url) == f"{OPENAI}/"
+
+
+def test_the_router_works_on_a_given_route_without_the_app():
+    """The pipeline's scripts use it like this, where the app's database packages are not installed."""
+    code = ("import sys; sys.modules['server_settings'] = None; import llm_router as lr; "
+            "route = lr.RouteConfig(provider='local', base_url='http://box:8080/v1', api_key='empty', model='slm'); "
+            "print(route.host, route.is_native_openai, lr._client_for(route).base_url)")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert result.stdout.strip() == "box:8080 False http://box:8080/v1/", result.stderr
 
 
 # ---------------------------------------------------------------- structured ladder
 
-def _local_router(fallback=True):
-    return lr.LLMRouter(lr.resolve_route({"ai_mode": "local", "local_llm_base_url": "http://box:8080/v1", "local_llm_model": "slm", "local_llm_fallback": fallback}))
+@pytest.fixture()
+def local_router(monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://box:8080/v1")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "slm")
+    return lambda fallback=True: lr.LLMRouter(lr.resolve_route({"ai_mode": "local", "local_llm_fallback": fallback}))
 
 
-def test_json_schema_downgrades_to_json_object_and_is_remembered(monkeypatch):
+def test_json_schema_downgrades_to_json_object_and_is_remembered(monkeypatch, local_router):
     local = FakeClient([
         _http_error(openai.BadRequestError, 400, "response_format json_schema is not supported"),
         _response('```json\n{"decision": "PASS", "score": 9}\n```'),
         _response('{"decision": "FAIL", "score": 1}'),
     ])
     _install(monkeypatch, {"local": local})
-    router = _local_router()
+    router = local_router()
     first = router.structured(Verdict, [{"role": "user", "content": "judge"}])
     assert first.parsed.decision == "PASS" and first.mode == "json_object" and first.provider == "local" and first.model == "slm"
     assert local.calls[0]["response_format"]["type"] == "json_schema" and local.calls[1]["response_format"] == {"type": "json_object"}
@@ -104,38 +197,38 @@ def test_json_schema_downgrades_to_json_object_and_is_remembered(monkeypatch):
     assert second.mode == "json_object" and local.calls[2]["response_format"] == {"type": "json_object"}
 
 
-def test_validation_error_is_fed_back_once(monkeypatch):
+def test_validation_error_is_fed_back_once(monkeypatch, local_router):
     local = FakeClient([_response('{"decision": "PASS", "score": "nine"}'), _response('{"decision": "PASS", "score": 9}')])
     _install(monkeypatch, {"local": local})
-    result = _local_router().structured(Verdict, [{"role": "user", "content": "judge"}])
+    result = local_router().structured(Verdict, [{"role": "user", "content": "judge"}])
     assert result.parsed.score == 9 and result.attempts == 2 and result.usage["total_tokens"] == 30
     retry_messages = local.calls[1]["messages"]
     assert retry_messages[-2]["role"] == "assistant" and "score" in retry_messages[-1]["content"] and "rejected" in retry_messages[-1]["content"]
 
 
-def test_rules_get_one_correction_turn_then_the_answer_is_accepted(monkeypatch):
+def test_rules_get_one_correction_turn_then_the_answer_is_accepted(monkeypatch, local_router):
     local = FakeClient([_response('{"decision": "PASS", "score": 3}'), _response('{"decision": "PASS", "score": 4}')])
     _install(monkeypatch, {"local": local})
     rules = lambda v: [f"score {v.score} is below 5"] if v.score < 5 else []  # noqa: E731
-    result = _local_router().structured(Verdict, [{"role": "user", "content": "judge"}], rules=rules)
+    result = local_router().structured(Verdict, [{"role": "user", "content": "judge"}], rules=rules)
     assert result.parsed.score == 4 and result.rule_problems == ["score 4 is below 5"] and result.attempts == 2
     assert "Fix these problems" in local.calls[1]["messages"][-1]["content"]
 
 
-def test_local_failure_falls_back_to_cloud_when_allowed(monkeypatch):
+def test_local_failure_falls_back_to_cloud_when_allowed(monkeypatch, local_router):
     local = FakeClient([openai.APIConnectionError(request=httpx.Request("POST", "http://box"))])
     cloud = FakeClient([_response(parsed=Verdict(decision="PASS", score=8))])
     _install(monkeypatch, {"local": local, "cloud": cloud})
-    result = _local_router(fallback=True).structured(Verdict, [{"role": "user", "content": "judge"}])
+    result = local_router(fallback=True).structured(Verdict, [{"role": "user", "content": "judge"}])
     assert result.fallback_used and result.provider == "cloud" and result.mode == "native" and result.parsed.score == 8
     assert cloud.calls[0]["response_format"] is Verdict  # native parse on api.openai.com
 
 
-def test_local_failure_without_fallback_raises(monkeypatch):
+def test_local_failure_without_fallback_raises(monkeypatch, local_router):
     local = FakeClient([_response("I cannot answer that."), _response("still no json")])
     _install(monkeypatch, {"local": local})
     with pytest.raises(lr.LLMUnavailable):
-        _local_router(fallback=False).structured(Verdict, [{"role": "user", "content": "judge"}])
+        local_router(fallback=False).structured(Verdict, [{"role": "user", "content": "judge"}])
 
 
 def test_native_refusal_is_unavailable(monkeypatch):
@@ -147,14 +240,14 @@ def test_native_refusal_is_unavailable(monkeypatch):
 
 # ---------------------------------------------------------------- text and stream
 
-def test_stream_falls_back_only_before_the_first_token(monkeypatch):
+def test_stream_falls_back_only_before_the_first_token(monkeypatch, local_router):
     def chunks(*texts):
         return [SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=t))]) for t in texts]
 
     local = FakeClient([_http_error(openai.InternalServerError, 500, "boom")])
     cloud = FakeClient([lambda: iter(chunks("hel", "lo"))])
     _install(monkeypatch, {"local": local, "cloud": cloud})
-    assert "".join(_local_router().stream([{"role": "user", "content": "hi"}])) == "hello"
+    assert "".join(local_router().stream([{"role": "user", "content": "hi"}])) == "hello"
 
     def broken():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="part"))])
@@ -164,22 +257,162 @@ def test_stream_falls_back_only_before_the_first_token(monkeypatch):
     _install(monkeypatch, {"local": local2, "cloud": FakeClient([])})
     out = []
     with pytest.raises(lr.LLMUnavailable):
-        for delta in _local_router().stream([{"role": "user", "content": "hi"}]):
+        for delta in local_router().stream([{"role": "user", "content": "hi"}]):
             out.append(delta)
     assert out == ["part"]
 
 
-def test_text_uses_cloud_after_local_error(monkeypatch):
+def test_text_uses_cloud_after_local_error(monkeypatch, local_router):
     local = FakeClient([_http_error(openai.RateLimitError, 429, "slow")])
     cloud = FakeClient([_response("fine")])
     _install(monkeypatch, {"local": local, "cloud": cloud})
-    text, usage, provenance = _local_router().text([{"role": "user", "content": "hi"}])
-    assert text == "fine" and provenance == {"provider": "cloud", "model": lr.DEFAULT_CLOUD_MODEL, "fallbackUsed": True}
+    text, usage, provenance = local_router().text([{"role": "user", "content": "hi"}])
+    assert text == "fine" and provenance == {"provider": "cloud", "model": "gpt-4o-mini", "fallbackUsed": True}
 
 
-def test_provider_summary_and_lean_schema():
-    summary = lr.provider_summary({"ai_mode": "local", "local_llm_base_url": "http://box:8080/v1", "local_llm_model": "slm"})
+def test_an_error_does_not_hold_the_key(monkeypatch, capsys):
+    key = "sk-" + "k" * 300  # longer than what is kept of an error, so a cut must not leave half of it
+    route = lr.RouteConfig(provider="local", base_url="http://box:8080/v1", api_key=key, model="slm", fallback_to_cloud=True)
+    refused = _http_error(openai.AuthenticationError, 401, f"Received API Key = {key}")
+    _install(monkeypatch, {"local": FakeClient([refused] * 3), "cloud": FakeClient([refused] * 3)})
+    monkeypatch.setattr(lr, "cloud_route", lambda: lr.RouteConfig(provider="cloud", base_url=None, api_key=key, model="m"))
+    ask = [{"role": "user", "content": "hi"}]
+    for use in (lambda r: r.structured(Verdict, ask), lambda r: r.text(ask), lambda r: list(r.stream(ask))):
+        with pytest.raises(lr.LLMUnavailable) as failure:
+            use(lr.LLMRouter(route))
+        assert "kkk" not in str(failure.value) and "Received API Key" in str(failure.value)
+    assert "kkk" not in capsys.readouterr().out
+
+
+def test_provider_summary(monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://me:secret@box:8080/v1")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "slm")
+    summary = lr.provider_summary({"ai_mode": "local", "local_llm_base_url": "http://other:1/v1"})
     assert summary["is_local"] and summary["host"] == "box:8080" and summary["chat_model"] == "slm" and summary["cloud_available"]
+    assert summary["server_defaults"] == {"local_base_url": "http://box:8080/v1", "local_model": "slm", "use_local": False, "fallback": True}
+    assert "secret" not in json.dumps(summary)
+
+
+def test_the_summary_names_the_host_that_embeds(monkeypatch):
+    assert lr.provider_summary({})["embedding_host"] == "api.openai.com"
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://ollama:11434/v1")
+    assert lr.provider_summary({})["embedding_host"] == "ollama:11434"
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://embed:8081/v1")
+    assert lr.provider_summary({})["embedding_host"] == "embed:8081"
+
+
+def test_lean_schema():
     lean = lr.lean_json_schema(Verdict)
     assert lean["additionalProperties"] is False and "description" not in str(lean)
     assert lr.extract_json_object('Sure: ```json\n{"a": 1,}\n```') == {"a": 1}
+
+
+# ---------------------------------------------------------------- connection tests
+
+@pytest.fixture()
+def serve(monkeypatch):
+    """Answers the connection tests from a function instead of the network. Returns the requests that were made."""
+    real = openai.DefaultHttpxClient
+
+    def _serve(answer):
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            return answer(request)
+
+        monkeypatch.setattr(openai, "DefaultHttpxClient", lambda **options: real(transport=httpx.MockTransport(handle), **options))
+        return requests
+
+    return _serve
+
+
+def _chat_answer(request):
+    if request.url.path.endswith("/models"):
+        return httpx.Response(200, json={"object": "list", "data": [{"id": "slm", "object": "model", "created": 0, "owned_by": "x"}]})
+    message = {"role": "assistant", "content": '{"ok": true}'}
+    return httpx.Response(200, json={"id": "1", "object": "chat.completion", "created": 0, "model": "slm", "choices": [{"index": 0, "finish_reason": "stop", "message": message}]})
+
+
+def _vector_answer(request):
+    return httpx.Response(200, json={"object": "list", "model": "e", "data": [{"object": "embedding", "index": 0, "embedding": [0.5] * 768}], "usage": {"prompt_tokens": 1, "total_tokens": 1}})
+
+
+def test_probe_reports_what_the_server_can_do(serve):
+    requests = serve(_chat_answer)
+    result = lr.probe("http://box:8080/v1", "slm", api_key="sk-1")
+    assert result["ok"] and result["model_found"] and result["json_schema"] is True and result["error"] is None
+    assert {r.headers["Authorization"] for r in requests} == {"Bearer sk-1"}
+
+
+def test_probe_embedder_reports_the_vector_size(serve):
+    requests = serve(_vector_answer)
+    result = lr.probe_embedder("http://embed:8081/v1", "e", api_key="sk-1")
+    assert result["ok"] is True and result["dims"] == 768 and result["latency_ms"] >= 0 and result["error"] is None
+    assert [str(r.url) for r in requests] == ["http://embed:8081/v1/embeddings"]
+    body = json.loads(requests[0].content)
+    assert body["input"] == "ok" and body["model"] == "e"
+
+
+@pytest.mark.parametrize("test", [lr.probe, lr.probe_embedder])
+def test_without_an_address_openai_is_tested(serve, monkeypatch, test):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://other.example/v1")
+    requests = serve(lambda request: httpx.Response(401, json={"error": {"message": "no"}}))
+    assert test(None, "m")["ok"] is False
+    assert {r.url.host for r in requests} == {"api.openai.com"}
+
+
+@pytest.mark.parametrize("target", ["http://other.example/v1", "https://box/v1", "http://box:9090/v1"])
+@pytest.mark.parametrize("status", [302, 307])
+@pytest.mark.parametrize("test", [lr.probe, lr.probe_embedder])
+def test_a_connection_test_does_not_follow_to_another_host(serve, test, status, target):
+    requests = serve(lambda request: httpx.Response(status, headers={"Location": target}))
+    result = test("http://box/v1", "m", api_key="sk-1")
+    assert result["ok"] is False and "another address" in result["error"]
+    assert {str(r.url.copy_with(path="/")) for r in requests} == {"http://box/"}
+
+
+def test_a_connection_test_follows_on_the_same_host(serve):
+    def answer(request):
+        if not request.url.path.startswith("/openai"):
+            return httpx.Response(307, headers={"Location": f"/openai{request.url.path}"})
+        return _vector_answer(request)
+
+    serve(answer)
+    assert lr.probe_embedder("http://box:8080/v1", "e")["dims"] == 768
+
+
+@pytest.mark.parametrize("test", [lr.probe, lr.probe_embedder])
+def test_a_connection_tests_error_does_not_hold_the_key(serve, test):
+    key = "sk-" + "k" * 400
+    serve(lambda request: httpx.Response(401, json={"error": {"message": f"Received API Key = {key}"}}))
+    result = test("http://box:8080/v1", "m", api_key=key)
+    assert "Received API Key" in result["error"] and "kkk" not in json.dumps(result)
+
+
+def test_a_server_that_repeats_the_key_does_not_get_it_shown(serve):
+    def answer(request):
+        said = request.headers["Authorization"]
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"object": "list", "data": [{"id": said}]})
+        return httpx.Response(200, json={"model": said, "choices": [{"index": 0, "message": {"content": said}}]})
+
+    serve(answer)
+    result = lr.probe("http://box:8080/v1", "m", api_key="sk-" + "k" * 60)
+    assert result["ok"] and "kkk" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.Response(200, text="<html>A web page</html>"), httpx.Response(200, json=["a", "list"]), httpx.Response(200, json={"data": []}),
+])
+def test_an_answer_that_is_not_an_embedding_is_an_error(serve, answer):
+    serve(lambda request: answer)
+    result = lr.probe_embedder("http://box:5000", "m")
+    assert result["ok"] is False and result["dims"] is None and "did not answer like" in result["error"]
+
+
+@pytest.mark.parametrize("test", [lr.probe, lr.probe_embedder])
+def test_a_web_page_is_not_a_model(serve, test):
+    serve(lambda request: httpx.Response(200, text="<html>A web page</html>", headers={"Content-Type": "text/html"}))
+    result = test("http://box:5000", "m")
+    assert result["ok"] is False and "did not answer like" in result["error"]
