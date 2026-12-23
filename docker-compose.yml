@@ -30,7 +30,7 @@ services:
     environment:
       # Natively maps Docker PostgreSQL DNS directly to SQLAlchemy
       - DATABASE_URL=postgresql://diary_user:diary_password@db:5432/diary_db
-      - JWT_SECRET=super-secret-diary-key-you-should-change
+      - JWT_SECRET=${JWT_SECRET:-super-secret-diary-key-you-should-change}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
       - CHAT_MODEL=${CHAT_MODEL:-gpt-4o-mini}
@@ -197,7 +197,7 @@ services:
     environment:
       - INTERNAL_BACKEND_URL=http://backend:8000
       - NEXT_PUBLIC_API_URL=http://localhost:8000
-      - JWT_SECRET=super-secret-diary-key-you-should-change
+      - JWT_SECRET=${JWT_SECRET:-super-secret-diary-key-you-should-change}
     depends_on:
       - backend
 
