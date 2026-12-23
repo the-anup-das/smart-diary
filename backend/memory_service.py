@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 from contextlib import contextmanager
 
@@ -26,6 +27,7 @@ from llm_router import NO_KEY, OPENAI_BASE_URL, is_openai, refusal, resolve_rout
 # mem0 reads this when it is imported, and sends usage statistics to its makers unless it is off.
 os.environ.setdefault("MEM0_TELEMETRY", "false")
 from mem0 import Memory  # noqa: E402
+from mem0.configs.base import mem0_dir  # noqa: E402
 from qdrant_client import QdrantClient, models as qdrant  # noqa: E402
 
 _COLLECTION = "diary_memories"
@@ -33,6 +35,7 @@ _DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 _memory_clients: dict[str, Memory] = {}
 _warned_external_embedder = False
 _forgotten: set[str] = set()  # people whose account was deleted since the start
+_HISTORY_WAIT_S = 5.0
 _ALL = 100_000  # mem0 lists 20 memories unless it is told how many
 
 _FACT_PROMPT = (
@@ -88,6 +91,7 @@ def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
         "llm": {"provider": "openai", "config": llm_config},
         "embedder": {"provider": "openai", "config": embedder_config},
         "custom_fact_extraction_prompt": _FACT_PROMPT,
+        "history_db_path": ":memory:",  # else mem0 writes the last entries and every fact to a file, as text
     }
     return config, hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
@@ -344,3 +348,35 @@ def _delete_from_every_collection(user_id: str) -> None:
 def _store() -> QdrantClient:
     host, port = _store_address()
     return QdrantClient(host=host, port=port, timeout=5, check_compatibility=False)
+
+
+def empty_old_history() -> None:
+    """For start-up: remove the diary text from the file that mem0 wrote before its history was kept in this process.
+
+    In a container the file is this app's own. Elsewhere other programs that use mem0 write to the same one, and its
+    facts do not say whose they are, so it is only named in the log.
+    """
+    path = os.path.join(mem0_dir, "history.db")
+    if not os.path.exists(path):
+        return
+    advice = f"{path} is no longer used. It holds the last diary entries and the facts learned from them, as text."
+    if not _in_container():
+        print(f"[MemoryService] {advice} Delete it, unless another program here uses mem0.", flush=True)
+        return
+    try:
+        db = sqlite3.connect(path, timeout=_HISTORY_WAIT_S, isolation_level=None)
+        try:
+            db.execute("PRAGMA secure_delete = ON")  # overwrites what is deleted, also if the next step fails
+            tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} & {"messages", "history"}
+            removed = sum(db.execute(f"DELETE FROM {table}").rowcount for table in tables)
+            if removed:
+                db.execute("VACUUM")  # and what was deleted before
+                print(f"[MemoryService] Removed {removed} rows of diary text from {path}, which is no longer used.", flush=True)
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        print(f"[MemoryService] {advice} It could not be emptied ({e}). Delete it.", flush=True)
+
+
+def _in_container() -> bool:
+    return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")

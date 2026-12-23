@@ -366,14 +366,15 @@ def test_main_runs_the_start(tmp_path):
     """main.py runs the start on import, so it is imported in a process of its own."""
     url = f"sqlite:///{(tmp_path / 'new.db').as_posix()}"
     engine = create_engine(url)
-    env = {**os.environ, "DATABASE_URL": url}
+    (tmp_path / "history.db").write_bytes(b"")
+    env = {**os.environ, "DATABASE_URL": url, "MEM0_DIR": str(tmp_path)}
 
     def start(code="import main"):
         result = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, timeout=120, env=env)
         assert result.returncode == 0, result.stderr
         return result.stdout
 
-    start()
+    assert str(tmp_path / "history.db") in start()  # what mem0 kept in a file is dealt with
     with sessionmaker(bind=engine)() as db:
         add_user(db, "a", **OLD_CHOICE)
     assert start("import main, server_settings; print(server_settings.current().local_base_url)").strip().endswith(BOX)

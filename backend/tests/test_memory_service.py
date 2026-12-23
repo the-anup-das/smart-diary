@@ -2,12 +2,14 @@
 import os
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
 from mem0.configs.embeddings.base import BaseEmbedderConfig
 from mem0.embeddings.openai import OpenAIEmbedding
 from mem0.memory import main
+from mem0.memory.storage import SQLiteManager
 from mem0.utils.factory import LlmFactory
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -184,23 +186,23 @@ class Model:
 
     def generate_response(self, messages, **kwargs):
         self.asked += 1
+        self.last = messages
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
 
 
 @pytest.fixture()
-def mem0(monkeypatch, tmp_path):
-    """A real mem0 client. Its history is kept in the test's own folder, and nothing is contacted."""
-    parts = SimpleNamespace(store=Store(), embedder=Embedder(), model=Model())
+def mem0(monkeypatch):
+    """A real mem0 client with the app's own configuration. Nothing is contacted."""
+    parts = SimpleNamespace(store=Store(), embedder=Embedder(), model=Model(), files=[])
     entities = Store()
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
     monkeypatch.setattr(main.VectorStoreFactory, "create", lambda provider, config: parts.store)
     monkeypatch.setattr(main.EmbedderFactory, "create", lambda provider, config, store: parts.embedder)
     monkeypatch.setattr(main.LlmFactory, "create", lambda provider, config: parts.model)
     monkeypatch.setattr(main.Memory, "entity_store", entities)
-    from_config = main.Memory.from_config
-    monkeypatch.setattr(memory_service.Memory, "from_config", lambda config: from_config(config | {"history_db_path": str(tmp_path / "history.db")}))
+    monkeypatch.setattr(main, "SQLiteManager", lambda path: parts.files.append(path) or SQLiteManager(path))
     yield parts
     for client in memory_service._memory_clients.values():
         client.db.close()
@@ -214,6 +216,17 @@ def ingest():
 def test_an_entry_that_was_stored(mem0):
     assert ingest() is True
     assert [(row.payload["data"], row.payload["date"]) for row in mem0.store.rows.values()] == [("Has a sister", "2026-12-20"), ("Fears heights", "2026-12-20")]
+
+
+def test_mem0_keeps_recent_entries_in_this_process_only(mem0):
+    """Each entry is ingested on a thread of its own, and mem0 shows the model the ones before it."""
+    answers = []
+    for text in ("Dinner with my sister", "A walk"):
+        thread = threading.Thread(target=lambda: answers.append(memory_service.ingest_diary_entry("user-1", text, "2026-12-20")))
+        thread.start()
+        thread.join(10)
+    assert answers == [True, True] and mem0.files == [":memory:"]
+    assert "Dinner with my sister" in mem0.model.last[-1]["content"]
 
 
 def test_an_entry_without_lasting_facts_is_no_failure(mem0):

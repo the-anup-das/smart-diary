@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 
 # Make `import models`, `import database` and `from routers import calm` resolve exactly as they do
 # when the app runs with the backend folder as the working directory.
@@ -8,6 +9,8 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 os.chdir(BACKEND_DIR)  # database.py loads ../.env relative to the working directory
 os.environ.setdefault("MEM0_TELEMETRY", "false")  # a test may import mem0 before memory_service, which turns this off
+_mem0_dir = tempfile.TemporaryDirectory(prefix="mem0-tests-", ignore_cleanup_errors=True)
+os.environ["MEM0_DIR"] = _mem0_dir.name  # mem0's own files, which are otherwise in the home folder of whoever runs the tests
 
 import pytest  # noqa: E402
 
