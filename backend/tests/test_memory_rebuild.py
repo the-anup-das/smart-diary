@@ -291,14 +291,14 @@ def client(db_session, new_session, monkeypatch):
 
 def test_status_endpoint_counts(client, fakes):
     assert client.get("/api/memory/status").json() == {
-        "embedding_model": "text-embedding-3-small", "embedding_host": "api.openai.com", "memories": 3, "available": True,
+        "embedding_model": "text-embedding-3-small", "embedding_host": "api.openai.com", "memories": 3, "enabled": True, "available": True,
         "analysed_entries": 2, "rebuild": IDLE}
 
 
 def test_the_status_says_when_the_store_cannot_be_reached(client, fakes):
     fakes.count = None
     answer = client.get("/api/memory/status").json()
-    assert answer["available"] is False and answer["memories"] == 0 and answer["analysed_entries"] == 2
+    assert answer["enabled"] is True and answer["available"] is False and answer["memories"] == 0 and answer["analysed_entries"] == 2
 
 
 def test_the_status_shows_no_login_of_the_embedder(client, fakes, monkeypatch):
@@ -326,7 +326,7 @@ OFF = "Long-term memory is switched off on this server."
 def test_a_server_without_a_store_says_so_and_refuses_a_rebuild(client, monkeypatch, host):
     monkeypatch.setenv("QDRANT_HOST", host)
     answer = client.get("/api/memory/status").json()
-    assert answer["available"] is False and answer["memories"] == 0 and answer["analysed_entries"] == 2
+    assert answer["enabled"] is False and answer["available"] is False and answer["memories"] == 0 and answer["analysed_entries"] == 2
     answer = client.post("/api/memory/rebuild")
     assert answer.status_code == 503 and answer.json() == {"detail": OFF}
     assert client.get("/api/memory/status").json()["rebuild"] == IDLE

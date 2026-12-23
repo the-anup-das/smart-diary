@@ -20,6 +20,7 @@ def memory_status(user_id: str = Depends(verify_session), db: Session = Depends(
     return {
         "embedding_model": settings.embedding_model,
         "embedding_host": shown_host(settings.embedder_endpoint()[0]),
+        "enabled": not memory_service.is_off(),
         "available": memories is not None,  # whether the store could be asked
         "memories": memories or 0,
         "analysed_entries": memory_rebuild.analysed_entries(db, user_id).count(),
