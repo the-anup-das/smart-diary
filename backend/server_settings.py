@@ -7,12 +7,13 @@ stands in the environment file: choosing another provider must not send it the o
 """
 import base64
 import hashlib
+import math
 import os
 import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.orm import Session
@@ -103,6 +104,7 @@ class _Saved:
 
 
 _saved = _Saved({}, {})
+_reported: set[str] = set()  # the environment variables whose value was said to be unusable
 _changing = threading.RLock()  # a slow reload must not put back what a later change replaced
 
 
@@ -116,30 +118,28 @@ def current() -> ServerSettings:
     """The environment, read now, overlaid by what is saved."""
     environment, saved = _environment(), _saved
     in_force = _DEFAULTS | environment | saved.settings
-    keys = {name: _own_key(name, in_force, environment, saved)[0] for name in SECRET_NAMES}
-    if not keys["embedding_api_key"]:
-        if _host_for("embedding_api_key", in_force) == _host_for("cloud_api_key", in_force):
-            keys["embedding_api_key"] = keys["cloud_api_key"]
-        elif "embedding_base_url" not in saved.settings:  # the environment file pairs its embedder with its cloud key
-            keys["embedding_api_key"] = _variable("OPENAI_API_KEY") or None
+    keys = _keys_in_use(in_force, environment, saved)
     return ServerSettings(
-        **in_force, **keys,
-        cloud_timeout_s=_number("OPENAI_TIMEOUT", float) or 90.0,
-        local_timeout_s=_number("LOCAL_LLM_TIMEOUT", float) or 180.0,
+        **in_force, **{name: value for name, (value, _) in keys.items()},
+        cloud_timeout_s=_number("OPENAI_TIMEOUT", float, _is_timeout) or 90.0,
+        local_timeout_s=_number("LOCAL_LLM_TIMEOUT", float, _is_timeout) or 180.0,
     )
 
 
 def public_view() -> dict:
     """What an endpoint may return: no keys, only whether there is one for the address in force and where it comes from.
 
-    An embedder that uses the cloud provider's key has none of its own here.
+    The source of the embedder's key is "cloud" when its own address is sent the cloud provider's key. When the cloud
+    provider does the embedding, only a key of the embedder's own is reported.
     """
     environment, saved = _environment(), _saved
     in_force = _DEFAULTS | environment | saved.settings
-    key_sources = {name: _own_key(name, in_force, environment, saved)[1] for name in SECRET_NAMES}
+    key_sources = {name: source for name, (_, source) in _keys_in_use(in_force, environment, saved).items()}
+    if key_sources["embedding_api_key"] == "cloud" and not in_force["embedding_base_url"]:
+        key_sources["embedding_api_key"] = "none"
     readable = {name: secret for name, secret in saved.secrets.items() if secret.value is not None}
     return {
-        "settings": {key: _without_login(in_force[key]) if key in _ADDRESSES else in_force[key] for key in PUBLIC_KEYS},
+        "settings": {key: _plain_address(in_force[key]) if key in _ADDRESSES else in_force[key] for key in PUBLIC_KEYS},
         "secrets": {name: source != "none" for name, source in key_sources.items()},
         "unreadable": [name for name in SECRET_NAMES if name in saved.secrets and name not in readable],
         "other_host": [name for name in SECRET_NAMES if name in readable and readable[name].host != _host_for(name, in_force)],
@@ -165,6 +165,7 @@ def reset() -> None:
     """Forget what was loaded, for tests: back to the environment only."""
     global _saved
     _saved = _Saved({}, {})
+    _reported.clear()
 
 
 def _read(db: Session) -> _Saved:
@@ -185,12 +186,29 @@ def _variable(name: str) -> str:
     return (os.getenv(name) or "").strip()
 
 
-def _number(name: str, kind: type):
+def _number(name: str, kind: type, is_usable):
+    """The variable as a number, or None if it is not set or cannot be used, which is said once."""
     value = _variable(name)
+    if not value:
+        return None
     try:
-        return kind(value) if value else None
+        number = kind(value)
+        if is_usable(number):
+            return number
     except ValueError:
-        raise ValueError(f"{name} in the environment file is not a number.") from None
+        pass
+    if name not in _reported:
+        _reported.add(name)
+        print(f"[settings] {name} in the environment file is not a usable number, so it counts as not set.")
+    return None
+
+
+def _is_timeout(value: float) -> bool:
+    return 0 < value < math.inf
+
+
+def _is_price(value: float) -> bool:
+    return 0 <= value <= 10000
 
 
 def _environment() -> dict:
@@ -205,14 +223,14 @@ def _environment() -> dict:
         elif key in _SWITCHES:
             found[key] = value.lower() in ("1", "true", "yes", "on")
         elif key == "embedding_dims":
-            found[key] = _number(name, int)
+            found[key] = _number(name, int, lambda dims: dims > 0)
         elif key in _PRICES:
-            found[key] = _number(name, float)
+            found[key] = _number(name, float, _is_price)
         else:
             found[key] = value
     if os.getenv("LOCAL_LLM_FALLBACK") is not None:
         found.setdefault("local_fallback", False)  # left blank, it has always kept text off the cloud
-    return found
+    return {key: value for key, value in found.items() if value is not None}
 
 
 # ── Which host a key belongs to ─────────────────────────────────────────────
@@ -257,15 +275,36 @@ def _own_key(name: str, in_force: dict, environment: dict, saved: _Saved) -> tup
     return None, "none"
 
 
-def _without_login(address: str | None) -> str | None:
-    """An address from the environment file can hold a password."""
-    return re.sub(r"(?<=//)[^/]*@", "", address) if address else address
+def _keys_in_use(in_force: dict, environment: dict, saved: _Saved) -> dict[str, tuple[str | None, str]]:
+    """Every key as it is sent, with its source. The embedder without a key of its own can be sent the cloud's ("cloud")."""
+    keys = {name: _own_key(name, in_force, environment, saved) for name in SECRET_NAMES}
+    if keys["embedding_api_key"][1] == "none":
+        host = _host_for("embedding_api_key", in_force)
+        cloud_key = None
+        if host == _host_for("cloud_api_key", in_force):
+            cloud_key = keys["cloud_api_key"][0]
+        elif environment.get("embedding_base_url") and host == address_host(environment["embedding_base_url"]):
+            cloud_key = _variable("OPENAI_API_KEY")  # the environment file pairs its embedder with its cloud key
+        if cloud_key:
+            keys["embedding_api_key"] = cloud_key, "cloud"
+    return keys
+
+
+def _plain_address(address: str | None) -> str | None:
+    """Without a login, query or fragment: an address from the environment file can hold a password or a key."""
+    if not address:
+        return address
+    parts = _split(address)
+    if parts:
+        return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+    return re.split(r"[?#]", address.rpartition("@")[2])[0]
 
 
 # ── Changing ────────────────────────────────────────────────────────────────
 
 def update(db: Session, *, set_: dict, unset: list[str], secrets: dict[str, str | None], user_id: str) -> ServerSettings:
-    """Save, remove, commit and reload. Raises ValueError, with nothing changed, if any value cannot be used."""
+    """Save, remove and commit, then use the result. Raises ValueError, with nothing changed, if any value cannot be used."""
+    global _saved
     for key in [*set_, *unset]:
         if key not in PUBLIC_KEYS:
             raise ValueError(f"Unknown setting: {key}")
@@ -288,8 +327,11 @@ def update(db: Session, *, set_: dict, unset: list[str], secrets: dict[str, str 
         for name, value in secrets.items():
             if value is not None:
                 db.merge(models.ServerSecret(name=name, ciphertext=_encrypt(value), host=_host_for(name, in_force), updated_at=now))
+        db.flush()
+        saved = _read(db)  # before the commit, so that nothing can fail between it and the use of the result
         db.commit()
-        return load(db)
+        _saved = saved
+        return current()
 
 
 def _checked(key: str, value):
@@ -305,7 +347,7 @@ def _checked(key: str, value):
             raise ValueError(f"{key} must be true or false.")
         return value
     if key in _PRICES:
-        if type(value) not in (int, float) or not 0 <= value <= 10000:
+        if type(value) not in (int, float) or not _is_price(value):
             raise ValueError(f"{key} must be a number from 0 to 10000.")
         return value
     if type(value) is not int or not 1 <= value <= 8192:  # embedding_dims

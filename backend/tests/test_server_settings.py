@@ -4,7 +4,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -95,10 +95,28 @@ def test_a_blank_fallback_still_means_no_fallback(monkeypatch):
     assert server_settings.public_view()["sources"]["local_fallback"] == "environment"
 
 
-def test_a_number_that_is_not_one_is_named(monkeypatch):
-    monkeypatch.setenv("EMBEDDING_DIMS", "many")
-    with pytest.raises(ValueError, match="EMBEDDING_DIMS"):
-        server_settings.current()
+@pytest.mark.parametrize("name, key, values, default", [
+    ("OPENAI_TIMEOUT", "cloud_timeout_s", ("soon", "nan", "inf", "0", "-5"), 90.0),
+    ("LOCAL_LLM_TIMEOUT", "local_timeout_s", ("soon", "nan", "inf", "0", "-5"), 180.0),
+    ("EMBEDDING_DIMS", "embedding_dims", ("many", "7.5", "0"), None),
+    ("CLOUD_PRICE_IN_PER_M", "price_in_per_m", ("free", "nan", "inf", "-1", "10001"), None),
+    ("CLOUD_PRICE_OUT_PER_M", "price_out_per_m", ("free", "nan", "-inf", "-1", "10001"), None),
+])
+def test_an_unusable_number_counts_as_not_set_and_is_named_once(monkeypatch, capsys, name, key, values, default):
+    for value in values:
+        server_settings.reset()
+        monkeypatch.setenv(name, value)
+        for _ in range(2):
+            assert getattr(server_settings.current(), key) == default
+            view = server_settings.public_view()
+            assert view["environment"] == [] and view["sources"].get(key, "default") == "default"
+        [line] = capsys.readouterr().out.splitlines()
+        assert name in line and value not in line.replace(name, "")
+
+
+def test_settings_can_be_saved_beside_an_unusable_number(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_TIMEOUT", "soon")
+    assert save(cloud_model="m").cloud_model == server_settings.current().cloud_model == "m"
 
 
 # ── Saved values ────────────────────────────────────────────────────────────
@@ -163,28 +181,38 @@ def test_unknown_names_are_refused(save):
         save(secrets={"nonsense": "x"})
 
 
-def test_a_reload_that_started_earlier_does_not_undo_a_later_change(tmp_path, monkeypatch):
+def test_nothing_is_saved_when_the_result_cannot_be_read_back(save, db_session, monkeypatch):
+    save(cloud_model="before")
+
+    def fail(db):
+        raise RuntimeError("no connection")
+
+    monkeypatch.setattr(server_settings, "_read", fail)
+    with pytest.raises(RuntimeError):
+        save(cloud_model="after")
+    db_session.rollback()
+    assert db_session.query(models.ServerSetting.value).scalar() == server_settings.current().cloud_model == "before"
+
+
+def test_a_change_that_is_slow_to_finish_does_not_undo_a_later_one(tmp_path):
     engine = create_engine(f"sqlite:///{(tmp_path / 'settings.db').as_posix()}")
     models.Base.metadata.create_all(bind=engine)
     session = sessionmaker(bind=engine, autoflush=False)
-    first_has_read, second_is_done = threading.Event(), threading.Event()
-    read = server_settings._read
+    first_is_saved, second_is_done = threading.Event(), threading.Event()
 
-    def slow_first_read(db):
-        found = read(db)
-        if not first_has_read.is_set():
-            first_has_read.set()
-            second_is_done.wait(0.5)
-        return found
+    def pause(db):
+        first_is_saved.set()
+        second_is_done.wait(0.5)
 
-    def change(settings):
+    def change(settings, after_commit=None):
         with session() as db:
+            if after_commit:
+                event.listen(db, "after_commit", after_commit)
             server_settings.update(db, set_=settings, unset=[], secrets={}, user_id="user-1")
 
-    monkeypatch.setattr(server_settings, "_read", slow_first_read)
     with ThreadPoolExecutor(2) as pool:
-        first = pool.submit(change, {"cloud_model": "one"})
-        assert first_has_read.wait(5)
+        first = pool.submit(change, {"cloud_model": "one"}, pause)
+        assert first_is_saved.wait(5)
         second = pool.submit(change, {"local_model": "two"})
         second.add_done_callback(lambda _: second_is_done.set())
         first.result(), second.result()
@@ -277,13 +305,26 @@ def test_an_environment_key_stands_in_for_one_that_cannot_be_read(save, db_sessi
     assert server_settings.public_view()["unreadable"] == ["cloud_api_key"]
 
 
-@pytest.mark.parametrize("embedder", [None, OPENAI, EMBEDDER])
-def test_an_embedder_that_uses_the_cloud_key_has_none_of_its_own(monkeypatch, embedder):
+@pytest.mark.parametrize("embedder", [OPENAI, EMBEDDER])
+def test_the_view_says_when_an_embedder_is_sent_the_cloud_key(monkeypatch, embedder):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
-    if embedder:
-        monkeypatch.setenv("EMBEDDING_BASE_URL", embedder)
+    monkeypatch.setenv("EMBEDDING_BASE_URL", embedder)
+    assert server_settings.current().embedding_api_key == "sk-env"
+    assert key_state("embedding_api_key") == (True, "cloud", False, False)
+
+
+def test_the_view_says_when_a_saved_embedder_is_sent_the_saved_cloud_key(save):
+    save(cloud_base_url=ROUTER, embedding_base_url=f"{ROUTER}/embed", secrets={"cloud_api_key": "sk-or"})
+    assert server_settings.current().embedding_api_key == "sk-or"
+    assert key_state("embedding_api_key") == (True, "cloud", False, False)
+
+
+def test_when_the_cloud_provider_embeds_the_view_is_about_the_embedders_own_key(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
     assert server_settings.current().embedding_api_key == "sk-env"
     assert key_state("embedding_api_key") == (False, "none", False, False)
+    save(secrets={"embedding_api_key": "sk-embed"})
+    assert key_state("embedding_api_key") == (True, "saved", False, False)
 
 
 def test_the_view_names_what_the_environment_sets_under_a_saved_value(save, monkeypatch):
@@ -295,10 +336,19 @@ def test_the_view_names_what_the_environment_sets_under_a_saved_value(save, monk
     assert view["sources"]["cloud_model"] == view["sources"]["local_model"] == "saved"
 
 
-def test_a_password_in_an_environment_address_is_not_shown(monkeypatch):
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://me:hunter2@proxy.example/v1")
-    assert server_settings.current().cloud_base_url == "https://me:hunter2@proxy.example/v1"
-    assert server_settings.public_view()["settings"]["cloud_base_url"] == "https://proxy.example/v1"
+@pytest.mark.parametrize("address, shown", [
+    ("https://me:hunter2@proxy.example/v1", "https://proxy.example/v1"),
+    ("https://proxy.example:8443/v1?key=hunter2", "https://proxy.example:8443/v1"),
+    ("https://proxy.example/v1#hunter2", "https://proxy.example/v1"),
+    ("https://me:hunter2@proxy.example/v1?key=hunter2@x#hunter2", "https://proxy.example/v1"),
+    ("https://me:hunter2/@proxy.example/v1", "proxy.example/v1"),  # cannot be read as an address
+    ("proxy.example/v1?key=hunter2", "proxy.example/v1"),
+    ("http://llm-server:8080/v1", "http://llm-server:8080/v1"),
+])
+def test_only_the_plain_part_of_an_environment_address_is_shown(monkeypatch, address, shown):
+    monkeypatch.setenv("OPENAI_BASE_URL", address)
+    assert server_settings.current().cloud_base_url == address
+    assert server_settings.public_view()["settings"]["cloud_base_url"] == shown
 
 
 # ── A key goes only to the host it was entered for ──────────────────────────
@@ -408,6 +458,16 @@ def test_the_environments_embedder_keeps_its_key_when_a_cloud_provider_is_saved(
     monkeypatch.setenv("EMBEDDING_BASE_URL", EMBEDDER)
     save(cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-or"})
     assert server_settings.current().embedder_endpoint() == (EMBEDDER, "sk-env")
+
+
+def test_saving_the_environments_embedder_address_keeps_its_key(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", EMBEDDER)
+    save(embedding_base_url=EMBEDDER, cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-or"})
+    assert server_settings.current().embedder_endpoint() == (EMBEDDER, "sk-env")
+    save(embedding_base_url="http://elsewhere:8081/v1")
+    assert server_settings.current().embedder_endpoint() == ("http://elsewhere:8081/v1", None)
+    assert key_state("embedding_api_key") == (False, "none", False, False)
 
 
 def test_a_key_for_the_embedders_own_server_does_not_follow_it_to_the_cloud(save):
