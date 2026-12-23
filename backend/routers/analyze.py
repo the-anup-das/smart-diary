@@ -574,6 +574,8 @@ def get_user_usage(user_id: str = Depends(verify_session), db: Session = Depends
     settings = server_settings.current()
     price_in, price_out = settings.price_in_per_m, settings.price_out_per_m
     cost_known = price_in is not None and price_out is not None
+    sources = server_settings.public_view()["sources"]
+    from_environment = sources["price_in_per_m"] == sources["price_out_per_m"] == "environment"
     cost = round((cloud_prompt * price_in + cloud_completion * price_out) / 1_000_000, 4) if cost_known else None
 
     return {
@@ -589,8 +591,9 @@ def get_user_usage(user_id: str = Depends(verify_session), db: Session = Depends
             "cost_known": cost_known,
             "estimated_cost_usd": cost,
             "cost_note": (
-                "Estimated from the prices saved in Server settings, for cloud tokens only." if cost_known
-                else "No prices are saved for this model, so no estimate is shown."
+                "No prices are saved for this model, so no estimate is shown." if not cost_known
+                else "Estimated from the prices in the environment file, for cloud tokens only." if from_environment
+                else "Estimated from the prices saved in Server settings, for cloud tokens only."
             ),
         }
     }

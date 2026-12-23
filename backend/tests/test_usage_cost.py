@@ -11,6 +11,7 @@ from routers.auth import verify_session
 from tests.test_analyze_routing import TEST_USER, db_session  # noqa: F401  (fixture)
 
 NOT_KNOWN = "No prices are saved for this model, so no estimate is shown."
+FROM_ENVIRONMENT = "Estimated from the prices in the environment file, for cloud tokens only."
 FROM_PRICES = "Estimated from the prices saved in Server settings, for cloud tokens only."
 
 
@@ -78,7 +79,14 @@ def test_saved_prices_are_used(client, cloud_rows, db_session):
 def test_prices_in_the_environment_file_are_used(client, cloud_rows, monkeypatch):
     monkeypatch.setenv("CLOUD_PRICE_IN_PER_M", "1")
     monkeypatch.setenv("CLOUD_PRICE_OUT_PER_M", "2")
-    assert cost(client) == (True, 2.0, FROM_PRICES)
+    assert cost(client) == (True, 2.0, FROM_ENVIRONMENT)
+
+
+def test_the_note_names_settings_once_a_price_is_saved_there(client, cloud_rows, db_session, monkeypatch):
+    monkeypatch.setenv("CLOUD_PRICE_IN_PER_M", "1")
+    monkeypatch.setenv("CLOUD_PRICE_OUT_PER_M", "2")
+    save_prices(db_session, price_out_per_m=8.0)
+    assert cost(client) == (True, 5.0, FROM_PRICES)
 
 
 @pytest.mark.parametrize("price", ["price_in_per_m", "price_out_per_m"])
