@@ -13,16 +13,10 @@ migrate_on_startup()
 allow_stale = os.getenv("ALLOW_STALE_SCHEMA", "false").lower() == "true"
 ensure_schema_or_exit(engine, allow_stale=allow_stale)
 
-from sqlalchemy.exc import SQLAlchemyError
 from startup import run_startup
 
 with SessionLocal() as db:
-    try:
-        run_startup(db)
-    except SQLAlchemyError as e:
-        if not allow_stale:
-            raise
-        print(f"[settings] Starting without the saved server settings: {type(e).__name__}")
+    run_startup(db, allow_stale=allow_stale)
 
 app = FastAPI(title="AI Diary Core API", version="1.0")
 

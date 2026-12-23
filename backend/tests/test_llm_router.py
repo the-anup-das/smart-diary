@@ -128,11 +128,43 @@ def test_the_environments_key_does_not_follow_to_a_saved_provider(save):
 OWN = {"ai_mode": "local", "local_llm_base_url": "http://desk:1234/v1"}
 
 
-@pytest.mark.parametrize("address", ["not a url", "http://box:port/v1", "ftp://box/v1"])
-def test_an_unusable_address_does_not_send_them_to_the_cloud_either(monkeypatch, address):
+UNUSABLE = ["not a url", "http://box:808O/v1", "http://box:port/v1", "http://box:99999/v1", "http://büro_pc:8080/v1", "http://[::1/v1",
+            "ftp://box/v1", "http:///v1", "http://a box/v1"]
+
+
+@pytest.mark.parametrize("address", UNUSABLE)
+@pytest.mark.parametrize("fallback", [False, True])
+def test_an_unusable_local_address_is_an_error_and_not_the_cloud(monkeypatch, address, fallback):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", address)
+    route = lr.resolve_route({"ai_mode": "local", "local_llm_fallback": fallback})
+    assert route.provider == "local" and route.fallback_to_cloud is fallback
+    ask = [{"role": "user", "content": "hi"}]
+    cloud = FakeClient([_response(parsed=Verdict(decision="PASS", score=8)), _response("from the cloud"), lambda: iter([
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="from the cloud"))])])])
+    client_for = lr._client_for
+    monkeypatch.setattr(lr, "_client_for", lambda r: cloud if r.provider == "cloud" else client_for(r))
+    router = lr.LLMRouter(route)
+    uses = [lambda: router.structured(Verdict, ask).provider, lambda: router.text(ask)[0], lambda: "".join(router.stream(ask))]
+    if fallback:
+        assert [use() for use in uses] == ["cloud", "from the cloud", "from the cloud"]
+    else:
+        for use in uses:
+            with pytest.raises(lr.LLMUnavailable, match="address"):
+                use()
+        assert cloud.calls == []
+
+
+@pytest.mark.parametrize("address", UNUSABLE)
+def test_someone_who_had_their_own_server_gets_an_error_there_too(monkeypatch, address):
     monkeypatch.setenv("LOCAL_LLM_BASE_URL", address)
     route = lr.resolve_route(OWN)
-    assert route.provider == "local" and route.base_url == "http://llm-server:8080/v1" and route.fallback_to_cloud is False
+    assert route.provider == "local" and route.fallback_to_cloud is False
+
+
+def test_an_unusable_cloud_address_is_an_error(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://box:808O/v1")
+    with pytest.raises(lr.LLMUnavailable):
+        lr.LLMRouter(lr.cloud_route()).text([{"role": "user", "content": "hi"}])
 
 
 @pytest.mark.parametrize("from_compose", [False, True])
@@ -147,6 +179,8 @@ def test_requests_of_someone_who_had_their_own_server_do_not_fall_to_the_cloud(m
 
 def test_their_fallback_is_their_own_choice_again_with_a_chosen_local_server(save, monkeypatch):
     monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://nas:8080/v1")
+    assert lr.resolve_route(OWN).fallback_to_cloud is False
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "env-model")
     assert lr.resolve_route(OWN).fallback_to_cloud is True
     assert lr.resolve_route({**OWN, "local_llm_fallback": False}).fallback_to_cloud is False
     monkeypatch.delenv("LOCAL_LLM_BASE_URL")
@@ -159,10 +193,28 @@ def test_who_had_no_other_server_keeps_the_fallback(own):
     assert lr.resolve_route({"ai_mode": "local", "local_llm_base_url": own}).fallback_to_cloud is True
 
 
-def test_invalid_local_url_and_missing_cloud_key(monkeypatch):
-    for address in ("not a url", "http://box:port/v1", "http:///v1"):
-        monkeypatch.setenv("LOCAL_LLM_BASE_URL", address)
-        assert lr.resolve_route({"ai_mode": "local"}).provider == "cloud"
+@pytest.mark.parametrize("from_environment", [None, "smart-diary-slm"])
+def test_someone_who_had_their_own_model_does_not_fall_to_the_cloud(save, monkeypatch, from_environment):
+    own_model = {"ai_mode": "local", "local_llm_model": "gemma"}
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://nas:8080/v1")
+    if from_environment:
+        monkeypatch.setenv("LOCAL_LLM_MODEL", from_environment)
+    assert lr.resolve_route(own_model).fallback_to_cloud is False
+    assert lr.resolve_route({**own_model, "local_llm_model": " smart-diary-slm "}).fallback_to_cloud is True
+    save({"local_model": "smart-diary-slm"})
+    assert lr.resolve_route(own_model).fallback_to_cloud is True
+
+
+@pytest.mark.parametrize("fallback", ["false", "true", 1, [], {}])
+def test_a_fallback_that_is_not_yes_or_no_is_off(fallback):
+    assert lr.resolve_route({"ai_mode": "local", "local_llm_fallback": fallback}).fallback_to_cloud is False
+
+
+def test_a_route_can_be_printed_without_its_key():
+    assert "sk-secret" not in repr(lr.RouteConfig(provider="cloud", base_url=None, api_key="sk-secret", model="m"))
+
+
+def test_no_fallback_without_a_cloud_key(monkeypatch):
     monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://box:8080/v1")
     monkeypatch.delenv("OPENAI_API_KEY")
     route = lr.resolve_route({"ai_mode": "local", "local_llm_fallback": True})

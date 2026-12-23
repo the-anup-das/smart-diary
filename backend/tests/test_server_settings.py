@@ -376,6 +376,23 @@ def test_a_saved_key_stays_with_its_host(save, secret, address):
     assert server_settings.public_view()["secrets"][secret] is True and server_settings.public_view()["other_host"] == []
 
 
+def test_the_scheme_belongs_to_the_host_of_a_key(save):
+    save(cloud_base_url="https://proxy.example:8443/v1", secrets={"cloud_api_key": "sk-1"})
+    assert save(cloud_base_url="http://proxy.example:8443/v1").cloud_api_key is None
+    assert save(cloud_base_url="https://proxy.example:8443/v2").cloud_api_key == "sk-1"
+
+
+@pytest.mark.parametrize("address", ["http://büro_pc:8080/v1", "http://box:808O/v1", "http://box:99999/v1", "http://[::1/v1", "http:///v1", "http://a box/v1"])
+def test_an_address_that_the_http_library_refuses_is_not_saved(save, address):
+    with pytest.raises(ValueError, match="local_base_url must be an address"):
+        save(local_base_url=address)
+
+
+@pytest.mark.parametrize("address", ["http://bücher.example/v1", "http://buero_pc:8080/v1", "http://[::1]:8080/v1", "http://192.168.1.10:8080"])
+def test_unusual_addresses_that_work_are_saved(save, address):
+    assert save(local_base_url=address).local_base_url == address
+
+
 def test_key_for_an_address_that_is_not_in_force(save, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
     save(local_base_url="http://nas:8080/v1", secrets={"local_api_key": "sk-nas"})
@@ -404,10 +421,10 @@ def test_a_key_belongs_to_the_address_saved_with_it(save, db_session):
     save(cloud_base_url="http://old.example/v1")
     save(cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-or"})
     assert server_settings.current().cloud_api_key == "sk-or"
-    assert db_session.query(models.ServerSecret).one().host == "openrouter.ai:443"
+    assert db_session.query(models.ServerSecret).one().host == "https://openrouter.ai:443"
     save(unset=["cloud_base_url"], secrets={"cloud_api_key": "sk-openai"})
     assert server_settings.current().cloud_api_key == "sk-openai"
-    assert db_session.query(models.ServerSecret).one().host == "api.openai.com:443"
+    assert db_session.query(models.ServerSecret).one().host == "https://api.openai.com:443"
 
 
 @pytest.mark.parametrize("environment, secret, address", [

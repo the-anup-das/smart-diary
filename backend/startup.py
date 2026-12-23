@@ -1,77 +1,124 @@
 """What runs once when the app starts, after the database has its tables."""
 import os
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 import models
 import server_settings
-from llm_router import own_address_replaced, resolve_route
+from llm_router import own_choice_replaced, own_local_address, own_local_model, wants_local
 from ownership import OWNER, ensure_owner
 
-# Not a setting, so server_settings ignores it: a row that says the owner's old address was taken over before.
-_ADOPTED = "local_prefs_adopted"
+# Not a setting, so server_settings ignores it: a row that says it was decided whether the owner's old choice is taken over.
+_DECIDED = "local_prefs_decided"
 
 
-def run_startup(db: Session) -> None:
+def run_startup(db: Session, allow_stale: bool = False) -> None:
+    """With `allow_stale` the database may lack changes this version needs: a step that fails on that is left out."""
+    # The settings come first, so that nothing can keep them from being used: they say where diary text may go.
+    ready = [_run(step, db, allow_stale) for step in (server_settings.load, _name_owner)]
+    if all(ready):
+        _run(_replace_personal_choices, db, allow_stale)
+
+
+def _run(step, db: Session, allow_stale: bool) -> bool:
+    try:
+        step(db)
+        return True
+    except SQLAlchemyError as e:
+        if not allow_stale:
+            raise
+        db.rollback()
+        print(f"[settings] A step of the start was left out, because the database is not up to date: {type(e).__name__}")
+        return False
+
+
+def _name_owner(db: Session) -> None:
     ensure_owner(db)
     db.commit()
-    server_settings.load(db)
+
+
+def _replace_personal_choices(db: Session) -> None:
+    """Everyone could choose a local server before. Now there is one, and the people this moves are counted in the log."""
+    before = server_settings.current().local_base_url
     adopt_legacy_local_prefs(db)
-    _count_replaced_addresses(db)
+    others = [preferences for preferences, in db.query(models.User.preferences).filter(models.User.role != OWNER) if wants_local(preferences)]
+    if server_settings.current().local_base_url != before:
+        _say_who_is_moved(sum(not own_local_address(preferences) for preferences in others))
+    _say_whose_choice_is_replaced(sum(map(own_choice_replaced, others)))
 
 
 def adopt_legacy_local_prefs(db: Session) -> bool:
-    """Save the owner's own local address and model for the whole server, once. Returns whether it did.
+    """Save the owner's own local address and model for the whole server. Returns whether it did.
 
-    Everyone could choose an address before; now there is one, and the owner's keeps working, with the key from the
-    environment file, which went to whatever address that was. If the owner removes the address from the server
-    settings later, it does not come back at the next start. An owner who uses the cloud now needs no local server,
-    and an old address of theirs could take a working one from the others.
+    The owner's own model keeps working like this, with the key from the environment file, which went to whatever
+    address that was. It is decided at the first start that has an owner and never again, so that a later start does
+    not replace what everyone uses with an old address. An owner who uses the cloud at that start needs no local
+    server, and theirs could take a working one from the others.
     """
-    sources = server_settings.public_view()["sources"]
-    if sources["local_base_url"] == "saved" or db.get(models.ServerSetting, _ADOPTED):
+    if db.get(models.ServerSetting, _DECIDED):
         return False
     owner = db.query(models.User.id, models.User.preferences).filter(models.User.role == OWNER).first()
-    if not owner or resolve_route(owner.preferences).provider != "local":
+    if not owner:
         return False
+
+    address, reason = own_local_address(owner.preferences), ""
+    adopted, secrets = _what_to_adopt(db, owner.preferences)
+    db.add(models.ServerSetting(key=_DECIDED, value=True, updated_by=owner.id))
+    if adopted:
+        try:
+            server_settings.update(db, set_=adopted, unset=[], secrets=secrets, user_id=owner.id)  # commits
+            return True
+        except ValueError as e:
+            db.rollback()
+            db.add(models.ServerSetting(key=_DECIDED, value=True, updated_by=owner.id))
+            reason = f" {e}"
+    db.commit()
+    if reason or (address and address != server_settings.current().local_base_url):
+        print(f"[settings] The owner's own local AI address is not used.{reason} "
+              "It can be entered under Settings, Server, or set as LOCAL_LLM_BASE_URL in the environment file.")
+    return False
+
+
+def _what_to_adopt(db: Session, preferences) -> tuple[dict, dict]:
+    sources = server_settings.public_view()["sources"]
+    if sources["local_base_url"] == "saved" or not wants_local(preferences):
+        return {}, {}
     adopted, secrets = {}, {}
-    address = _own_text(owner.preferences, "local_llm_base_url").rstrip("/")
+    address, model = own_local_address(preferences), own_local_model(preferences)
     if address:
         adopted["local_base_url"] = address
         key = os.getenv("LOCAL_LLM_API_KEY", "").strip()
         if key and not server_settings.key_for("local_api_key", address) and not db.get(models.ServerSecret, "local_api_key"):
             secrets["local_api_key"] = key
-    model = _own_text(owner.preferences, "local_llm_model")
     if model and sources["local_model"] != "saved":
         adopted["local_model"] = model
-    if not adopted:
-        return False
-
-    db.add(models.ServerSetting(key=_ADOPTED, value=True, updated_by=owner.id))
-    try:
-        server_settings.update(db, set_=adopted, unset=[], secrets=secrets, user_id=owner.id)  # commits
-    except ValueError as e:
-        db.rollback()
-        print(f"[settings] The owner's own local AI server is not used: {e} "
-              "Set LOCAL_LLM_BASE_URL and LOCAL_LLM_MODEL in the environment file instead, or enter it under Settings, Server.")
-        return False
-    return True
+    return adopted, secrets
 
 
-def _count_replaced_addresses(db: Session) -> None:
-    others = [preferences for preferences, in db.query(models.User.preferences).filter(models.User.role != OWNER)]
-    count = sum(own_address_replaced(preferences) and resolve_route(preferences).provider == "local" for preferences in others)
+def _people(count: int) -> str:
+    return "1 person" if count == 1 else f"{count} people"
+
+
+def _say_who_is_moved(count: int) -> None:
+    if count:
+        print(f"[settings] The owner's own local AI address is now the one for everyone. It replaces the server's earlier one for {_people(count)}. "
+              "To go back to that, change the address under Settings, Server.")
+
+
+def _say_whose_choice_is_replaced(count: int) -> None:
     if not count:
         return
-    people = "1 person" if count == 1 else f"{count} people"
-    if server_settings.has_chosen_local_address():
-        what_now = "Their requests go to this server's local address. To use another one, change it under Settings, Server."
+    missing = [
+        (what, variable) for what, variable, chosen in (
+            ("address", "LOCAL_LLM_BASE_URL", server_settings.has_chosen_local_address()),
+            ("model", "LOCAL_LLM_MODEL", server_settings.has_chosen_local_model()),
+        ) if not chosen
+    ]
+    if missing:
+        names, variables = (" and ".join(parts) for parts in zip(*missing))
+        what_now = (f"Nobody has chosen a local {names} for this server, so when the local model fails they get an error, and their text is "
+                    f"not sent to the cloud. Enter the local {names} under Settings, Server, or set {variables} in the environment file.")
     else:
-        what_now = ("This server has none of its own. Unless the bundled local model is running, their requests fail; they are not sent "
-                    "to the cloud. Enter an address under Settings, Server, or set LOCAL_LLM_BASE_URL in the environment file.")
-    print(f"[settings] The local AI address saved for {people} is no longer used. {what_now}")
-
-
-def _own_text(preferences: dict | None, key: str) -> str:
-    value = (preferences or {}).get(key)
-    return value.strip() if isinstance(value, str) else ""
+        what_now = "Their requests go to this server's local address and model. To use others, change them under Settings, Server."
+    print(f"[settings] The local AI address or model that {_people(count)} chose is no longer used. {what_now}")

@@ -59,10 +59,12 @@ def test_ai_connection(payload: TestRequest | None = None, user_id: str = Depend
         require_owner(user_id, db)
     if len(typed_key) > 500 or not typed_key.isascii() or not typed_key.isprintable():
         raise HTTPException(422, "api_key must be a key of 1 to 500 characters on one line.")
+    if typed_key and not (payload.base_url or "").strip():  # the address in use can have changed since the page was loaded
+        raise HTTPException(422, "base_url is missing: the address this api_key was typed for.")
+    address = address or saved_address
     if address and not valid_http_url(address):
         return {"ok": False, "error": "That is not a valid http(s) URL.", "mode": target}
 
-    address = address or saved_address
     key = typed_key or key_for(f"{target}_api_key", address)
     test = probe_embedder if target == "embedding" else probe
     result = test(address, model or saved_model, api_key=key or NO_KEY, timeout=15.0)

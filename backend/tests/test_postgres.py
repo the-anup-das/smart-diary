@@ -653,7 +653,7 @@ def test_server_settings_are_saved_changed_and_removed(engine, monkeypatch):
     assert (settings.cloud_base_url, settings.local_default, settings.embedding_dims) == ("https://openrouter.ai/api/v1", True, 1024)
     assert (settings.cloud_api_key, settings.local_api_key) == ("sk-two", None)
     assert rows(engine, "select key from server_settings order by key") == [("cloud_base_url",), ("embedding_dims",), ("local_default",)]
-    assert rows(engine, "select name, host from server_secrets") == [("cloud_api_key", "openrouter.ai:443")]
+    assert rows(engine, "select name, host from server_secrets") == [("cloud_api_key", "https://openrouter.ai:443")]
 
 
 def test_the_start_names_the_owner_and_adopts_their_address(engine, monkeypatch):

@@ -55,7 +55,7 @@ class ServerSecret(Base):
     __tablename__ = "server_secrets"
     name = Column(String, primary_key=True)
     ciphertext = Column(Text, nullable=False)
-    host = Column(String, nullable=False)  # with its port, for example api.openai.com:443
+    host = Column(String, nullable=False)  # with scheme and port, for example https://api.openai.com:443
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 class JournalEntry(Base):

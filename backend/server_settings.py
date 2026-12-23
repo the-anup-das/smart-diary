@@ -13,12 +13,13 @@ import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
-from urllib.parse import SplitResult, urlsplit, urlunsplit
+from urllib.parse import urlunsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.orm import Session
 
 import models
+from addresses import split_address, usable_address
 
 PUBLIC_KEYS = ("cloud_base_url", "cloud_model", "local_base_url", "local_model", "local_default",
                "local_fallback", "embedding_base_url", "embedding_model", "embedding_dims",
@@ -32,11 +33,12 @@ _SWITCHES = ("local_default", "local_fallback", "allow_registration")
 _PRICES = ("price_in_per_m", "price_out_per_m")
 
 BUILT_IN_LOCAL_ADDRESS = "http://llm-server:8080/v1"
+BUILT_IN_LOCAL_MODEL = "smart-diary-slm"
 _DEFAULTS = {
     "cloud_base_url": None,  # OpenAI
     "cloud_model": "gpt-4o-mini",
     "local_base_url": BUILT_IN_LOCAL_ADDRESS,
-    "local_model": "smart-diary-slm",
+    "local_model": BUILT_IN_LOCAL_MODEL,
     "local_default": False,
     "local_fallback": True,
     "embedding_base_url": None,  # the cloud provider
@@ -141,9 +143,12 @@ def key_for(name: str, address: str | None) -> str | None:
 def has_chosen_local_address() -> bool:
     """Whether someone chose the local address. The built-in one is no choice unless it is saved: the compose files pass it too."""
     address = _environment().get("local_base_url", BUILT_IN_LOCAL_ADDRESS)
-    parts = _split(address)
-    usable = parts is not None and parts.scheme in ("http", "https")
-    return "local_base_url" in _saved.settings or (usable and address != BUILT_IN_LOCAL_ADDRESS)
+    return "local_base_url" in _saved.settings or (usable_address(address) and address != BUILT_IN_LOCAL_ADDRESS)
+
+
+def has_chosen_local_model() -> bool:
+    """The same for the local model."""
+    return "local_model" in _saved.settings or _environment().get("local_model", BUILT_IN_LOCAL_MODEL) != BUILT_IN_LOCAL_MODEL
 
 
 def public_view() -> dict:
@@ -255,22 +260,12 @@ def _environment() -> dict:
 
 # ── Which host a key belongs to ─────────────────────────────────────────────
 
-def _split(address: str) -> SplitResult | None:
-    """The parts of an address, or None if it names no host or has a port that is not a number."""
-    try:
-        parts = urlsplit(address)
-        parts.port  # raises ValueError if it cannot be used
-    except ValueError:
-        return None
-    return parts if parts.hostname else None
-
-
 def address_host(address: str | None) -> str:
-    """The host an address reaches, in lower case and always with its port. No address is OpenAI."""
-    parts = _split(address or "https://api.openai.com/v1")
+    """The host an address reaches, in lower case and always with its scheme and port. No address is OpenAI."""
+    parts = split_address(address or "https://api.openai.com/v1")
     if parts is None:
         return address.lower()  # an unusable address from the environment file is at least the same as itself
-    return f"{parts.hostname}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
+    return f"{parts.scheme}://{parts.hostname}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
 
 
 def _host_for(name: str, settings: dict) -> str:
@@ -314,7 +309,7 @@ def plain_address(address: str | None) -> str | None:
     """Without a login, query or fragment: an address from the environment file can hold a password or a key."""
     if not address:
         return address
-    parts = _split(address)
+    parts = split_address(address)
     if parts:
         return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
     return re.split(r"[?#]", address.rpartition("@")[2])[0]
@@ -401,10 +396,9 @@ def _checked(key: str, value):
 
 def _checked_address(key: str, value) -> str:
     address = value.strip().rstrip("/") if isinstance(value, str) else ""
-    parts = _split(address)
-    if parts is None or parts.scheme not in ("http", "https") or not address.isprintable() or re.search(r"[\s\\]", address):
+    if not usable_address(address):
         raise ValueError(f"{key} must be an address that starts with http:// or https://.")
-    if "@" in parts.netloc or "?" in address or "#" in address:  # everyone who is signed in can see an address
+    if "@" in split_address(address).netloc or "?" in address or "#" in address:  # everyone who is signed in can see an address
         raise ValueError(f"{key} must not contain a password or a key. Enter the key in its own field.")
     return address
 

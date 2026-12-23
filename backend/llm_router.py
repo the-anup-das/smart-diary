@@ -4,8 +4,9 @@ Per-request routing between the configured cloud model and a local OpenAI-compat
 Addresses, models and keys come from the server settings (server_settings.py), which only the owner
 changes. A person's preferences choose between the two providers and allow the fallback: ai_mode
 ("cloud" | "local") and local_llm_fallback. Older pages also save local_llm_base_url and
-local_llm_model there; those are ignored, except that someone who had a server of their own is not
-moved to the cloud by losing it (resolve_route).
+local_llm_model there; those are ignored, except that someone who had chosen a server or model of their
+own is not moved to the cloud by losing it (resolve_route). Local mode reaches the cloud through the
+fallback only: a local address that cannot be used is an error like a server that does not answer.
 
 Nothing is resolved at import time. Structured output uses a ladder: OpenAI's native parse for
 api.openai.com, otherwise a `json_schema` response format, downgraded to `json_object` and then
@@ -27,6 +28,8 @@ import httpx
 import openai
 from openai import OpenAI
 from pydantic import BaseModel, ValidationError
+
+from addresses import usable_address
 
 try:  # optional: mends trailing commas and truncated objects from small models
     import json_repair
@@ -50,14 +53,10 @@ def _server():
     return server_settings
 
 
-def _truthy(value) -> bool:
-    return str(value).strip().lower() in ("1", "true", "yes", "on")
-
-
 def shown_host(address: str | None) -> str:
     """The host as everyone may see it: an address from the environment file can hold a login."""
-    address = address or OPENAI_BASE_URL
-    return re.split(r"[/?#]", (urlparse(address).netloc or address).rpartition("@")[2])[0]
+    without_scheme = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", address or OPENAI_BASE_URL)
+    return re.split(r"[/?#]", without_scheme)[0].rpartition("@")[2]
 
 
 def without_keys(text: str, *keys: str | None) -> str:
@@ -69,6 +68,8 @@ def without_keys(text: str, *keys: str | None) -> str:
 
 
 def _describe(error: Exception, api_key: str, limit: int = 240) -> str:
+    if isinstance(error, LLMUnavailable):
+        return str(error)
     return f"{type(error).__name__}: {without_keys(str(error), api_key)[:limit]}"
 
 
@@ -76,7 +77,7 @@ def _describe(error: Exception, api_key: str, limit: int = 240) -> str:
 class RouteConfig:
     provider: str                     # "cloud" | "local"
     base_url: Optional[str]
-    api_key: str
+    api_key: str = field(repr=False)
     model: str
     timeout_s: float = 90.0
     fallback_to_cloud: bool = False
@@ -88,8 +89,7 @@ class RouteConfig:
     @property
     def is_native_openai(self) -> bool:
         """OpenAI itself, whether it is meant by no address or named by its own."""
-        address = self.base_url or OPENAI_BASE_URL
-        return self.provider == "cloud" and address.lower().startswith("https:") and _server().address_host(address) == "api.openai.com:443"
+        return self.provider == "cloud" and _server().address_host(self.base_url) == "https://api.openai.com:443"
 
 
 def cloud_route() -> RouteConfig:
@@ -110,46 +110,71 @@ def cloud_available() -> bool:
 
 
 def valid_http_url(url: str) -> bool:
+    return usable_address(url)
+
+
+def _preference(preferences, key: str, kind: type):
+    """One preference, or None if it is not set. The browser writes them, so the value can be anything; another type is not set."""
+    value = preferences.get(key) if isinstance(preferences, dict) else None
+    return value if isinstance(value, kind) else None
+
+
+def own_local_address(preferences) -> str:
+    """The local server this person chose for themselves on an older page, as it was typed, or an empty text."""
+    return (_preference(preferences, "local_llm_base_url", str) or "").strip().rstrip("/")
+
+
+def own_local_model(preferences) -> str:
+    return (_preference(preferences, "local_llm_model", str) or "").strip()
+
+
+def wants_local(preferences) -> bool:
+    """Whether this person uses the local model: their own choice, or else the server's default."""
+    mode = (_preference(preferences, "ai_mode", str) or "").strip().lower()
+    return mode == "local" if mode else _server().current().local_default
+
+
+def _was_an_address(own: str) -> bool:
+    """Whether the version before used it as one. It accepted more than can be reached, and sent the rest to the cloud."""
     try:
-        parsed = httpx.URL(url)
-    except httpx.InvalidURL:
-        return False
-    return parsed.scheme in ("http", "https") and bool(parsed.host)
+        parts = urlparse(own)
+    except ValueError:
+        return True  # it failed on this
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
 
 
-def own_address_replaced(preferences: dict | None) -> bool:
+def own_address_replaced(preferences) -> bool:
     """Whether this person had chosen a local server of their own, before there was one for everyone, and it is another one."""
-    own = (preferences or {}).get("local_llm_base_url")
-    own = own.strip().rstrip("/") if isinstance(own, str) else ""
-    return valid_http_url(own) and own != _server().current().local_base_url
+    own = own_local_address(preferences)
+    return _was_an_address(own) and own != _server().current().local_base_url
+
+
+def own_choice_replaced(preferences) -> bool:
+    """The same for the server or the model."""
+    own_model = own_local_model(preferences)
+    return own_address_replaced(preferences) or bool(own_model) and own_model != _server().current().local_model
 
 
 def resolve_route(preferences: dict | None = None) -> RouteConfig:
-    """The route for one request. A local mode with an unusable URL falls back to the cloud route.
+    """The route for one request. Local mode always gives the local route, also when its address cannot be used.
 
-    Someone who had a local server of their own is moved to this server's. If nobody has chosen one here, there may be
-    nothing at the built-in address, so they get an error then: the cloud must not take over their diary unnoticed.
+    Someone who had chosen a local server or model of their own is moved to this server's. Unless somebody chose both
+    here, there may be nothing at the built-in address, or not that model. They get an error then: the cloud must not
+    take over their diary unnoticed.
     """
-    prefs = preferences or {}
-    settings = _server().current()
-    mode = (prefs.get("ai_mode") or ("local" if settings.local_default else "cloud")).strip().lower()
-    if mode != "local":
+    if not wants_local(preferences):
         return cloud_route()
-    stay_local = own_address_replaced(prefs) and not _server().has_chosen_local_address()
-    address = settings.local_base_url
-    if not valid_http_url(address):
-        if not stay_local:
-            return cloud_route()
-        address = _server().BUILT_IN_LOCAL_ADDRESS
-    fallback = prefs.get("local_llm_fallback")
-    fallback = settings.local_fallback if fallback is None else _truthy(fallback)
+    server, settings = _server(), _server().current()
+    fallback = preferences.get("local_llm_fallback") if isinstance(preferences, dict) else None
+    allowed = settings.local_fallback if fallback is None else fallback is True  # anything but a clear yes is a no
+    stay_local = own_choice_replaced(preferences) and not (server.has_chosen_local_address() and server.has_chosen_local_model())
     return RouteConfig(
         provider="local",
-        base_url=address,
+        base_url=settings.local_base_url,
         api_key=settings.local_api_key or NO_KEY,
         model=settings.local_model,
         timeout_s=settings.local_timeout_s,
-        fallback_to_cloud=fallback and not stay_local and cloud_available(),
+        fallback_to_cloud=allowed and not stay_local and cloud_available(),
     )
 
 
@@ -157,6 +182,8 @@ def _client_for(route: RouteConfig) -> OpenAI:
     key = (route.base_url, route.api_key, route.timeout_s)
     client = _clients.get(key)
     if client is None:
+        if route.base_url and not valid_http_url(route.base_url):
+            raise LLMUnavailable(f"The {route.provider} address is not a valid http(s) URL. It can be corrected under Settings, Server.")
         # Without an address the SDK would take the one in the environment, which may not be the one in force.
         client = OpenAI(api_key=route.api_key, base_url=route.base_url or OPENAI_BASE_URL, timeout=route.timeout_s, max_retries=1)
         _clients[key] = client
@@ -364,7 +391,7 @@ class LLMRouter:
                 )
                 content = (response.choices[0].message.content or "").strip() if response.choices else ""
                 return content, usage_dict(response), {"provider": route.provider, "model": route.model, "fallbackUsed": i > 0}
-            except openai.OpenAIError as e:
+            except (openai.OpenAIError, LLMUnavailable) as e:
                 failure = _describe(e, route.api_key)
                 if i < len(routes) - 1:
                     print(f"[llm] {route.model} on {route.host} failed ({type(e).__name__}); trying the cloud model", flush=True)
@@ -386,7 +413,7 @@ class LLMRouter:
                         started = True
                         yield delta
                 return
-            except openai.OpenAIError as e:
+            except (openai.OpenAIError, LLMUnavailable) as e:
                 if started or i == len(routes) - 1:
                     raise LLMUnavailable(_describe(e, route.api_key)) from e
                 print(f"[llm] {route.model} on {route.host} failed before streaming ({type(e).__name__}); trying the cloud model", flush=True)

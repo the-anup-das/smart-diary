@@ -5,10 +5,12 @@ import sys
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 import models
 import server_settings
+import startup
 from llm_router import resolve_route
 from startup import adopt_legacy_local_prefs, run_startup
 
@@ -109,7 +111,7 @@ def test_the_adopted_key_is_saved_for_the_adopted_host_only_when_it_is_needed(db
     add_user(db_session, "a", role="owner", **OLD_CHOICE)
     adopt_legacy_local_prefs(db_session)
     secret = db_session.query(models.ServerSecret).one()
-    assert (secret.name, secret.host) == ("local_api_key", "box:8080") and "sk-local" not in secret.ciphertext
+    assert (secret.name, secret.host) == ("local_api_key", "http://box:8080") and "sk-local" not in secret.ciphertext
 
 
 def test_no_key_is_saved_when_the_environments_reaches_the_adopted_address(db_session, monkeypatch):
@@ -125,7 +127,7 @@ def test_a_key_that_cannot_be_saved_leaves_nothing_half_adopted(db_session, monk
     monkeypatch.setenv("OPENAI_API_KEY", "sk-cloud")
     add_user(db_session, "a", role="owner", **OLD_CHOICE)
     assert adopt_legacy_local_prefs(db_session) is False
-    assert db_session.query(models.ServerSetting).count() == 0
+    assert server_settings.current().local_base_url == DEFAULT and db_session.query(models.ServerSecret).count() == 0
     assert resolve_route(OLD_CHOICE).fallback_to_cloud is False  # an error is shown, and the diary stays off the cloud
     out = capsys.readouterr().out
     assert "local_api_key" in out and "LOCAL_LLM_BASE_URL" in out and "kkk" not in out
@@ -157,15 +159,59 @@ def test_a_saved_address_is_not_replaced(db_session):
     assert server_settings.current().local_base_url == "http://nas:8080/v1"
 
 
-def test_an_address_the_owner_does_not_use_now_is_not_adopted(new_session, monkeypatch):
+def test_an_address_the_owner_does_not_use_now_is_not_adopted(new_session, monkeypatch, capsys):
     """It can be a server that is long gone, and the others' requests would go there instead of to the one that works."""
     monkeypatch.setenv("LOCAL_LLM_BASE_URL", NAS)
     monkeypatch.setenv("LOCAL_LLM_MODEL", "env-model")
     with new_session() as db:
         add_user(db, "a", role="owner", **{**OLD_CHOICE, "ai_mode": "cloud"})
         assert adopt_legacy_local_prefs(db) is False
+        out = capsys.readouterr().out
+        assert out.count("\n") == 1 and "can be entered under Settings, Server" in out and "box" not in out
+        db.query(models.User).update({"preferences": OLD_CHOICE})  # a later start does not change its mind
+        assert adopt_legacy_local_prefs(db) is False
+    assert capsys.readouterr().out == ""
     route = resolve_route({"ai_mode": "local"})
     assert (route.base_url, route.model) == (NAS, "env-model")
+
+
+def test_what_the_owner_gets_later_is_not_adopted(db_session):
+    """An old page or a restored backup can still write the old preference."""
+    add_user(db_session, "a", role="owner")
+    run_startup(db_session)
+    db_session.query(models.User).update({"preferences": OLD_CHOICE})
+    run_startup(db_session)
+    assert server_settings.public_view()["sources"]["local_base_url"] == "default"
+
+
+def test_nothing_is_decided_before_there_is_an_owner(db_session):
+    run_startup(db_session)
+    add_user(db_session, "a", role="owner", **OLD_CHOICE)
+    run_startup(db_session)
+    assert server_settings.current().local_base_url == BOX
+
+
+@pytest.mark.parametrize("address", ["http://box:808O/v1", "http://box:port/v1", "not a url"])
+def test_the_owners_address_is_adopted_over_an_unusable_one_in_the_environment(db_session, monkeypatch, address):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", address)
+    add_user(db_session, "a", role="owner", **OLD_CHOICE)
+    run_startup(db_session)
+    assert resolve_route(OLD_CHOICE).base_url == BOX
+
+
+@pytest.mark.parametrize("preferences", [
+    {"ai_mode": 5, "local_llm_base_url": BOX}, {"ai_mode": ["local"]}, {"ai_mode": "local", "local_llm_base_url": {"a": 1}, "local_llm_model": 7},
+    ["a", "list"], "text", 5,
+])
+def test_malformed_preferences_do_not_stop_the_start(new_session, monkeypatch, preferences):
+    monkeypatch.setenv("USE_LOCAL_LLM", "true")
+    with new_session() as db:
+        for name, role in (("a", "owner"), ("b", "member")):
+            db.add(models.User(id=name, email=f"{name}@x.io", password="x", name=name, role=role, preferences=preferences))
+        db.commit()
+        run_startup(db)
+        run_startup(db)
+    assert resolve_route(preferences).provider == "local"
 
 
 def test_a_members_address_is_not_adopted(db_session):
@@ -215,29 +261,74 @@ def test_an_empty_database_starts(db_session, capsys):
     assert capsys.readouterr().out == ""
 
 
-def test_the_log_counts_the_people_whose_own_address_is_no_longer_used(db_session, capsys):
+def test_the_log_counts_the_people_whose_own_choice_is_no_longer_used(db_session, capsys, monkeypatch):
     add_user(db_session, "a", role="owner", **OLD_CHOICE)
-    add_user(db_session, "same", ai_mode="local", local_llm_base_url=f"{BOX}/")
+    add_user(db_session, "same", ai_mode="local", local_llm_base_url=f"{BOX}/", local_llm_model="slm")
     add_user(db_session, "cloud", ai_mode="cloud", local_llm_base_url="http://desk:1234/v1")
-    add_user(db_session, "none", ai_mode="local")
     run_startup(db_session)
     assert capsys.readouterr().out == ""
     add_user(db_session, "desk", ai_mode="local", local_llm_base_url="http://desk:1234/v1")
-    add_user(db_session, "attic", ai_mode="local", local_llm_base_url="http://attic:1234/v1")
+    add_user(db_session, "attic", ai_mode="local", local_llm_model="attic-model")
     run_startup(db_session)
     out = capsys.readouterr().out
-    assert out.count("\n") == 1 and "for 2 people" in out and "Their requests go to this server's local address" in out
+    assert out.count("\n") == 1 and "2 people" in out and "Their requests go to this server's local address and model" in out
     assert "desk" not in out and "attic" not in out
 
 
-def test_the_log_says_what_to_do_when_the_server_has_no_local_address(db_session, capsys, monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-cloud")
+@pytest.mark.parametrize("environment, missing, chosen", [
+    ({}, ["LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL"], []),
+    ({"LOCAL_LLM_BASE_URL": NAS}, ["LOCAL_LLM_MODEL"], ["LOCAL_LLM_BASE_URL"]),
+    ({"LOCAL_LLM_MODEL": "env-model"}, ["LOCAL_LLM_BASE_URL"], ["LOCAL_LLM_MODEL"]),
+])
+def test_the_log_says_what_to_do_when_nobody_chose_a_local_server(db_session, capsys, monkeypatch, environment, missing, chosen):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
     add_user(db_session, "a", role="owner")
     add_user(db_session, "desk", ai_mode="local", local_llm_base_url="http://desk:1234/v1")
     run_startup(db_session)
     out = capsys.readouterr().out
-    assert out.count("\n") == 1 and "for 1 person" in out and "are not sent to the cloud" in out
-    assert "Settings, Server" in out and "LOCAL_LLM_BASE_URL" in out and "desk" not in out
+    assert out.count("\n") == 1 and "1 person" in out and "not sent to the cloud" in out and "Settings, Server" in out
+    assert all(name in out for name in missing) and not any(name in out for name in chosen) and "desk" not in out
+
+
+def test_people_who_are_moved_to_the_owners_address_are_counted_once(db_session, capsys, monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", NAS)
+    add_user(db_session, "a", role="owner", **OLD_CHOICE)
+    add_user(db_session, "b", ai_mode="local")
+    add_user(db_session, "c", ai_mode="local", local_llm_base_url=" ")
+    add_user(db_session, "cloud", ai_mode="cloud")
+    run_startup(db_session)
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "2 people" in out and "The owner's own" in out and "Settings, Server" in out
+    assert "box" not in out and "nas" not in out
+    run_startup(db_session)
+    assert capsys.readouterr().out == ""
+
+
+def test_nobody_is_moved_when_the_owners_address_is_the_one_in_use(db_session, capsys, monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", BOX)
+    add_user(db_session, "a", role="owner", **OLD_CHOICE)
+    add_user(db_session, "b", ai_mode="local")
+    run_startup(db_session)
+    assert capsys.readouterr().out == ""
+
+
+# ── A database without the newest changes ───────────────────────────────────
+
+def test_the_saved_settings_are_loaded_when_no_owner_can_be_named(db_session, monkeypatch, capsys):
+    server_settings.update(db_session, set_={"local_base_url": NAS}, unset=[], secrets={}, user_id="user-a")
+    server_settings.reset()
+
+    def fail(db):
+        raise OperationalError("select role from users", {}, Exception("no such column"))
+
+    monkeypatch.setattr(startup, "ensure_owner", fail)
+    with pytest.raises(OperationalError):
+        run_startup(db_session)
+    server_settings.reset()
+    run_startup(db_session, allow_stale=True)
+    assert server_settings.current().local_base_url == NAS
+    assert "OperationalError" in capsys.readouterr().out
 
 
 def test_main_runs_the_start(tmp_path):

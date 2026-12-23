@@ -206,6 +206,23 @@ def test_without_any_key_none_is_mentioned(client, as_owner, probed, monkeypatch
         assert "note" not in try_connection(client, **body).json()
 
 
+def test_a_typed_key_needs_the_address_it_was_typed_for(client, as_owner, probed):
+    """The address in use can have changed since the page was loaded."""
+    for base_url in (None, " "):
+        r = try_connection(client, target="cloud", api_key="sk-typed", base_url=base_url)
+        assert r.status_code == 422 and "base_url" in r.json()["detail"] and "sk-typed" not in r.text
+    assert probed == []
+    assert try_connection(client, target="local", api_key="sk-typed", base_url=BOX).status_code == 200
+    assert probed == [("chat", BOX, "slm", "sk-typed")]
+
+
+def test_an_unusable_address_in_the_environment_is_not_contacted(client, as_member, probed, monkeypatch, db_session):
+    server_settings.update(db_session, set_={}, unset=["local_base_url"], secrets={}, user_id="user-owner")
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://box:808O/v1")
+    data = client.post("/api/ai/test").json()
+    assert data["ok"] is False and "valid http" in data["error"] and data["mode"] == "local" and probed == []
+
+
 @pytest.mark.parametrize("address", ["nope", "ftp://box/v1", "http://box:port/v1", "http:///v1"])
 def test_an_address_that_is_none(client, as_owner, probed, address):
     data = try_connection(client, target="cloud", base_url=address).json()
