@@ -7,6 +7,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks"
 import { vi } from "vitest"
+import type { Person } from "./currentUser"
 import type { OpenDay } from "./savers"
 import { createClock, createRandom } from "./savers.simulation"
 
@@ -26,8 +27,10 @@ const STEPS = 30
 const DAY = "2026-12-23"
 const PEOPLE = ["ann", "ben"]
 const DRAFTS = "offline_drafts"
+// A page asks once a minute who is signed in. That is how long it can show somebody else when nothing tells it earlier.
+const NOTICES_WITHIN = 61_000
 
-type App = typeof import("./savers") & typeof import("./currentUser") & typeof import("./signOut") & typeof import("./deleteAccount")
+type App = typeof import("./savers") & typeof import("./currentUser") & typeof import("./signOut") & typeof import("./deleteAccount") & typeof import("./sendAs")
 type View = "diary" | "signIn" | "nothing"
 type Listener = (event: object) => void
 
@@ -37,11 +40,13 @@ type Page = {
   kind: "diary" | "signInPage" | "error"
   app: App
   alive: boolean
-  /** Set while the browser keeps the page for the Back button: what waits until it is shown again. */
+  /** Set while the browser keeps the page for the Back button, or a question of the browser holds it: what waits until that is over. */
   frozen: (() => void)[] | null
   listeners: Map<string, Listener[]>
   view: View
   covered: boolean
+  /** For whom the app started what it shows. */
+  person: Person
   route: "editor" | "history"
   editor: { text: string; ready: boolean; owner: string | null; day: OpenDay } | null
   /** Whose saved words History shows. */
@@ -55,6 +60,10 @@ type Page = {
   historyIsNews: boolean
   /** Changes of the storage it has not heard of yet. */
   unheard: number
+  /** Since when it shows somebody who is not signed in, while the server could tell it. */
+  staleSince: number | null
+  /** Who could be read on it when its person asked to delete the account. */
+  deletes: string | null
 }
 type Tab = { page: Page; back: Page[] }
 
@@ -63,7 +72,7 @@ const copies: App[] = []
 async function makeCopies() {
   while (copies.length < 12) {
     vi.resetModules()
-    copies.push({ ...(await import("./currentUser")), ...(await import("./savers")), ...(await import("./signOut")), ...(await import("./deleteAccount")) } as App)
+    copies.push({ ...(await import("./currentUser")), ...(await import("./savers")), ...(await import("./signOut")), ...(await import("./deleteAccount")), ...(await import("./sendAs")) } as App)
   }
 }
 
@@ -125,8 +134,16 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
     if (!page) throw new Error("outside a page")
     return page
   }
-  const fire = (page: Page, name: string, event: object = {}) =>
-    current.run(page, () => [...(page.listeners.get(name) ?? [])].forEach((run) => run(event)))
+  const fire = (page: Page, name: string, event: object = {}) => {
+    const run = () => [...(page.listeners.get(name) ?? [])].forEach((run) => run(event))
+    if (page.frozen) page.frozen.push(run)
+    else current.run(page, run)
+  }
+  function thaw(page: Page, first: () => void = () => {}) {
+    const waited = page.frozen!
+    page.frozen = null
+    for (const run of [first, ...waited]) current.run(page, run)
+  }
 
   function stored(key: string, value: string | null) {
     const from = here()
@@ -166,7 +183,11 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
     const there = online ? 5 + random() * 150 : 1
     let result: { status: number; body: object } | null = null
     if (online) {
-      elsewhere(() => void (result = answer(url, init, cookie)), there)
+      elsewhere(() => {
+        result = answer(url, init, cookie)
+        const { gone } = result.body as { gone?: string }
+        if (gone && gone !== page.deletes) problem(`${page.name}, which showed ${page.deletes ?? "nobody"}, deleted the account of ${gone}`)
+      }, there)
       elsewhere(() => result && setCookie(url, result), there + 5)
     }
     await new Promise<void>((done) => setTimeout(done, there + 6))
@@ -204,12 +225,21 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
       account.epoch++
       return { status: 200, body: {} }
     }
+    const named = new Headers(init.headers).get("X-Diary-User")
+    if (named !== null && named !== cookie.id) return { status: 401, body: {} }
     if (url === "/api/users/me") {
       if (init.method !== "DELETE") return { status: 200, body: { id: cookie.id } }
-      if (new URLSearchParams(query).get("user_id") !== cookie.id) return { status: 401, body: {} }
+      // Pages from before do not say whose account they show.
+      const shown = new URLSearchParams(query).get("user_id")
+      if (shown !== null && shown !== cookie.id) return { status: 401, body: {} }
       accounts.delete(cookie.id)
       deleted.add(cookie.id)
-      return { status: 200, body: { gone: true } }
+      return { status: 200, body: { gone: cookie.id } }
+    }
+    if (url === "/api/users/import") {
+      const { author } = JSON.parse(init.body as string)
+      if (author !== cookie.id) problem(`the archive of ${author} was added to the diary of ${cookie.id}`)
+      return { status: 200, body: {} }
     }
     if (url === "/api/entries/versioned") {
       const { content, base_version, user_id } = JSON.parse(init.body as string)
@@ -256,15 +286,17 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
     page.kind = "diary"
     page.view = "diary"
     page.covered = false
+    page.person = { id: page.app.rememberedUser() }
     mount(page)
     page.app.savers.start()
     page.stop = page.app.savers.watch({
       cover: () => void (page.covered = true),
       uncover: () => void (page.covered = false),
-      show: (view) => {
+      show: (view, person) => {
         log(`  ${page.name} shows ${view} in the same window`)
         unmount(page)
         page.view = view
+        page.person = person
         page.covered = false
         if (view === "diary") mount(page)
       },
@@ -273,7 +305,7 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
         const tab = tabOf(page)
         elsewhere(() => tab.page === page && load(tab, "/login", "the app"), 1)
       },
-    }, { cameBack })
+    }, { cameBack, person: page.person })
   }
   const tabOf = (page: Page) => tabs.find((tab) => tab.page === page) ?? ({ page, back: [] } as Tab)
 
@@ -290,14 +322,17 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
     const app = copies.pop()
     if (!app) throw new Error("too many pages at once")
     return {
-      name: `page ${++pages}`, kind, app, alive: true, frozen: null, listeners: new Map(), view: "diary", covered: false, route: "editor",
+      name: `page ${++pages}`, kind, app, alive: true, frozen: null, listeners: new Map(), view: "diary", covered: false, person: { id: null }, route: "editor",
       editor: null, history: null, mounted: 0, stop: () => {}, told: undefined, toldCount: 0, historyIsNews: false, unheard: 0,
+      staleSince: null, deletes: null,
     }
   }
 
   /** Loads an address in place of the page, as the middleware and the service worker answer it. */
   function load(tab: Tab, path: "/" | "/login", by: string, { cameBack = false, route = "editor" as Page["route"] } = {}) {
     const old = tab.page
+    // The browser loads nothing while one of its questions is open.
+    if (old.frozen) return void old.frozen.push(() => load(tab, path, by, { cameBack, route }))
     if (isHeld(old, by)) return
     fire(old, "pagehide", { persisted: false })
     if (setup.pageMemory && old.kind !== "error" && !cameBack) {
@@ -333,6 +368,9 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
     for (const { page } of tabs) {
       // The page hears the answer that changed the cookie a moment after the browser.
       if (clock.now() - cookieChanged < 2) break
+      const stale = server.online && visible(page).find((author) => author !== signedIn())
+      page.staleSince = stale ? page.staleSince ?? clock.now() : null
+      if (stale && clock.now() - page.staleSince! > NOTICES_WITHIN) problem(`${page.name} still shows ${stale} a minute after ${signedIn() ?? "nobody"} is signed in`)
       if (page.told === undefined || page.unheard > 0) continue
       for (const author of visible(page)) {
         // Where nothing can be stored, a tab hears of another person only when it asks, once a minute.
@@ -365,10 +403,23 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
     if (page.kind === "signInPage") openDiary(page, false)
     else page.app.savers.check()
   }
+  const onScreen = (page: Page) => visible(page)[0] ?? page.app.rememberedUser()
   async function deleteAccount({ page }: Tab) {
-    const id = page.app.rememberedUser()
-    // A browser that stores nothing at all cannot tell its other tabs.
-    if ((await page.app.deleteAccount()) && id && browser.refuses !== "everything") known.add(id)
+    page.deletes = onScreen(page)
+    // The browser's own questions hold the page, which hears nothing of the other tabs until they are answered.
+    page.frozen = []
+    await new Promise<void>((answered) => elsewhere(() => thaw(page, () => {
+      const { id } = page.person
+      // A browser that stores nothing at all cannot tell its other tabs.
+      void page.app.deleteAccount(page.person).then((done) => void (done && id && browser.refuses !== "everything" && known.add(id)))
+      answered()
+    }), pick([0, 300, 5000, 20_000])))
+  }
+  async function importArchive({ page }: Tab) {
+    const author = onScreen(page)
+    const send = page.app.sendAs(page.person)
+    await new Promise<void>((read) => setTimeout(read, pick([0, 5, 100, 2000])))
+    if (author !== null) await send("/api/users/import", { method: "POST", body: JSON.stringify({ author }) })
   }
   const go = (page: Page, route: Page["route"]) => {
     unmount(page)
@@ -381,7 +432,6 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
   const STEP_LIST: Step[] = [
     { name: "type", weight: 30, can: (t) => canRead(t) && !!t.page.editor?.ready && t.page.editor.owner !== null, run: ({ page }) => {
       const editor = page.editor!
-      if (page.app.rememberedUser() !== editor.owner) return
       const word = `w${words.size + 1}x`
       words.set(word, editor.owner!)
       editor.text = editor.text === "<p></p>" ? `<p>${word}</p>` : editor.text.replace(/<\/p>$/, ` ${word}</p>`)
@@ -422,10 +472,8 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
       page.alive = false
       tab.back.pop()
       tab.page = before
-      const waited = before.frozen!
-      before.frozen = null
       log(`  ${before.name} is shown again`)
-      waited.forEach((run) => current.run(before, run))
+      thaw(before)
       fire(before, "pageshow", { persisted: true })
     } },
     { name: "reload", weight: 6, can: () => true, run: (tab) => load(tab, tab.page.kind === "signInPage" ? "/login" : "/", "the person", { route: tab.page.route }) },
@@ -435,6 +483,7 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
         if (page.kind !== "error") current.run(page, () => void page.app.savers.whenSafe(() => tab.page === page && load(tab, "/", "the app", { route: page.route })))
       }
     } },
+    { name: "import", weight: 6, can: canRead, run: (tab) => void importArchive(tab).catch(() => {}) },
     { name: "delete account", weight: 2, can: canRead, run: (tab) => void deleteAccount(tab) },
     { name: "network", weight: setup.offline ? 8 : 0, can: () => true, run: () => {
       server.online = !server.online
@@ -446,6 +495,7 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
 
   async function step(only?: string, on?: Tab) {
     const tab = on ?? pick(tabs)
+    if (tab.page.frozen) return advance(300)
     const possible = STEP_LIST.filter((s) => s.weight > 0 && s.can(tab) && (!only || s.name === only))
     let at = random() * possible.reduce((sum, s) => sum + s.weight, 0)
     const chosen = possible.find((s) => (at -= s.weight) < 0)
@@ -466,6 +516,7 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
     log("everything works again")
     Object.assign(server, { online: true, savesFail: false, false401: 0 })
     browser.refuses = "nothing"
+    await advance(20_000) // every question is answered by then
     tabs.forEach(({ page }) => fire(page, "online"))
     await advance(70_000)
     for (const person of PEOPLE) {
