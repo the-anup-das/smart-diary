@@ -5,7 +5,7 @@ from database import get_db
 from day_entries import entry_for_day, next_version, replace_content
 import models
 import days
-from ownership import ensure_owner, lock_owner_choice
+from ownership import OWNER, is_owner_email, lock_owner_choice, name_next_owner, role_of
 from preferences_store import apply_preference_patch, merge_client_preferences
 from revisions import KEEP_ALWAYS, is_blank, keep_imported_text
 from .auth import verify_session
@@ -133,6 +133,8 @@ def update_me(data: UserUpdate, user_id: str = Depends(verify_session), db: Sess
         user.name = data.name
     if data.email is not None:
         if data.email != user.email:
+            if is_owner_email(data.email) and role_of(db, user_id) != OWNER:
+                raise HTTPException(status_code=409, detail="This address is reserved for the owner.")
             existing = db.query(models.User).filter(models.User.email == data.email).first()
             if existing:
                 raise HTTPException(status_code=400, detail="Email already in use")
@@ -170,7 +172,7 @@ def delete_me(response: Response, user_id: str = Depends(verify_session), db: Se
         raise HTTPException(status_code=404, detail="User not found")
     db.delete(user)
     db.flush()
-    ensure_owner(db)  # the people who stay are not left without an owner
+    name_next_owner(db)  # the people who stay are not left without an owner
     db.commit()
     response.delete_cookie("session")
     return {"success": True}

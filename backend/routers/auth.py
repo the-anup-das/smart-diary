@@ -92,7 +92,7 @@ def _send_reset_link(email: str, reset_url: str):
 
 @router.post("/api/auth/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit("register", 5, 3600))])
 def register(user: UserCreate, response: Response, db: Session = Depends(get_db)):
-    from ownership import MEMBER, OWNER, lock_owner_choice  # here, because ownership imports this module
+    from ownership import MEMBER, OWNER, is_owner_email, lock_owner_choice  # here, because ownership imports this module
 
     db_user = db.query(models.User).filter(models.User.email == user.email).first()
     if db_user:
@@ -102,6 +102,8 @@ def register(user: UserCreate, response: Response, db: Session = Depends(get_db)
     hashed_password = bcrypt.hashpw(user.password.encode('utf-8'), salt).decode('utf-8')
     lock_owner_choice(db)  # two people signing up at once cannot both be the first
     is_first = db.query(models.User.id).first() is None
+    if not is_first and is_owner_email(user.email):
+        raise HTTPException(status_code=409, detail="This address is reserved. Create the account first, then set OWNER_EMAIL.")
     new_user = models.User(email=user.email, password=hashed_password, name=user.name, role=OWNER if is_first else MEMBER)
     db.add(new_user)
     db.commit()

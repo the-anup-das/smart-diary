@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 import models
 import rate_limit
 from database import get_db
-from ownership import ensure_owner, require_owner, role_of
+from ownership import ensure_owner, name_next_owner, require_owner, role_of
 from routers import auth, users
 from routers.auth import verify_session
 
@@ -47,11 +47,12 @@ def signed_in(client, user_id):
 
 
 def add_user(db, letter, role="member", first_entry=None, email=None):
+    """An account whose first entry, if any, was stored at that time."""
     user_id = f"user-{letter}"
     db.add(models.User(id=user_id, email=email or f"{letter}@x.io", password="x", name=letter.upper(), role=role))
     if first_entry:
-        db.add(models.JournalEntry(user_id=user_id, content="first", date=first_entry))
-        db.add(models.JournalEntry(user_id=user_id, content="later", date=datetime(2026, 12, 1)))
+        for stored_at in (first_entry, datetime(2026, 12, 1)):
+            db.add(models.JournalEntry(user_id=user_id, content="words", date=stored_at, created_at=stored_at))
     db.commit()
 
 
@@ -95,14 +96,52 @@ def test_ensure_owner_picks_the_earliest_writer(db_session):
     assert roles(db_session) == {"user-a": "member", "user-b": "owner", "user-c": "member"}
 
 
-def test_ensure_owner_dates_an_entry_without_a_date_by_when_it_was_stored(db_session):
-    add_user(db_session, "a", first_entry=datetime(2026, 1, 1))
+def add_entry_without_times(db, user_id, **times):
+    entry = models.JournalEntry(user_id=user_id, content="old")
+    db.add(entry)
+    db.flush()
+    db.query(models.JournalEntry).filter_by(id=entry.id).update({"created_at": None, "date": None, **times})
+    db.commit()
+
+
+def test_the_day_an_entry_is_written_for_does_not_count(db_session):
+    add_user(db_session, "a", first_entry=datetime(2025, 1, 1))
     add_user(db_session, "b")
-    db_session.add(models.JournalEntry(user_id="user-b", content="undated", created_at=datetime(2025, 1, 1)))
-    db_session.flush()
-    db_session.query(models.JournalEntry).filter_by(content="undated").update({"date": None})
+    db_session.add(models.JournalEntry(user_id="user-b", content="about long ago", date=datetime(1990, 1, 1)))
     db_session.commit()
+    assert ensure_owner(db_session) == "user-a"
+
+
+def test_an_entry_without_a_stored_time_counts_by_its_date(db_session):
+    add_user(db_session, "a", first_entry=datetime(2025, 1, 1))
+    add_user(db_session, "b")
+    add_entry_without_times(db_session, "user-b", date=datetime(2024, 1, 1))
     assert ensure_owner(db_session) == "user-b"
+
+
+def test_a_writer_whose_entries_have_no_time_at_all_comes_last(db_session):
+    add_user(db_session, "a")
+    add_user(db_session, "b")
+    add_entry_without_times(db_session, "user-b")
+    assert name_next_owner(db_session) == "user-b"  # the only one who has written
+    db_session.rollback()
+    db_session.add(models.JournalEntry(user_id="user-a", content="today"))
+    db_session.commit()
+    assert name_next_owner(db_session) == "user-a"
+
+
+def test_an_import_cannot_make_someone_the_earliest_writer(auth_client, db_session):
+    add_user(db_session, "a", first_entry=datetime(2025, 1, 1))
+    add_user(db_session, "b")
+    early = "1990-01-01T00:00:00"
+    entry = {"id": "x", "content": "<p>old</p>", "date": early, "entryDay": "1990-01-01", "created_at": early, "createdAt": early,
+             "earlierVersions": [{"content": "<p>older</p>", "created_at": early}]}
+    before = datetime.utcnow()
+    answer = signed_in(auth_client, "user-b").post("/api/users/import", json={"entries": [entry], "openLoops": []})
+    assert answer.status_code == 200, answer.text
+    [stored] = db_session.query(models.JournalEntry).filter_by(user_id="user-b")
+    assert stored.date.year == 1990 and stored.created_at >= before
+    assert ensure_owner(db_session) == "user-a"
 
 
 def test_ensure_owner_keeps_an_existing_owner(db_session, capsys):
@@ -162,6 +201,64 @@ def test_an_address_that_differs_only_in_case_does_not_take_over(db_session, mon
     assert ensure_owner(db_session) == "user-b"
     monkeypatch.setenv("OWNER_EMAIL", "B@X.IO")
     assert ensure_owner(db_session) == "user-b"
+
+
+RESERVED = "This address is reserved for the owner."
+RESERVED_AT_SIGN_UP = "This address is reserved. Create the account first, then set OWNER_EMAIL."
+
+
+def test_a_member_cannot_become_owner_through_an_unused_owner_email(auth_client, db_session, monkeypatch):
+    """One person with two accounts tries to take the address, then to have the owner chosen again."""
+    monkeypatch.setenv("OWNER_EMAIL", " Boss@x.io")
+    add_user(db_session, "a", role="owner", first_entry=datetime(2026, 1, 1))
+    add_user(db_session, "b", first_entry=datetime(2025, 1, 1))
+    add_user(db_session, "c")
+    for address in ("boss@x.io", "BOSS@X.IO", " boss@x.io "):
+        answer = signed_in(auth_client, "user-b").put("/api/users/me", json={"name": "Boss", "email": address})
+        assert (answer.status_code, answer.json()["detail"]) == (409, RESERVED)
+        answer = auth_client.post("/api/auth/register", json={"email": address, "password": "secret1", "name": "Boss"})
+        assert (answer.status_code, answer.json()["detail"]) == (409, RESERVED_AT_SIGN_UP)
+    db_session.rollback()
+    assert {(u.name, u.email) for u in db_session.query(models.User)} == {("A", "a@x.io"), ("B", "b@x.io"), ("C", "c@x.io")}
+    assert signed_in(auth_client, "user-c").delete("/api/users/me").status_code == 200
+    assert roles(db_session) == {"user-a": "owner", "user-b": "member"}
+
+
+def test_deleting_an_account_does_not_apply_owner_email(auth_client, db_session, monkeypatch):
+    """It is read at start-up only. Here someone had the address before the variable was set."""
+    monkeypatch.setenv("OWNER_EMAIL", "b@x.io")
+    add_user(db_session, "a", role="owner")
+    add_user(db_session, "b")
+    add_user(db_session, "c", first_entry=datetime(2025, 1, 1))
+    add_user(db_session, "d")
+    assert signed_in(auth_client, "user-d").delete("/api/users/me").status_code == 200
+    assert roles(db_session) == {"user-a": "owner", "user-b": "member", "user-c": "member"}
+    assert signed_in(auth_client, "user-a").delete("/api/users/me").status_code == 200
+    assert roles(db_session) == {"user-b": "member", "user-c": "owner"}
+    assert ensure_owner(db_session) == "user-b"
+
+
+def test_the_owner_may_take_the_owner_email(auth_client, db_session, monkeypatch):
+    monkeypatch.setenv("OWNER_EMAIL", "boss@x.io")
+    add_user(db_session, "a", role="owner")
+    assert signed_in(auth_client, "user-a").put("/api/users/me", json={"email": "Boss@x.io"}).status_code == 200
+    assert db_session.query(models.User.email).scalar() == "Boss@x.io"
+
+
+def test_a_member_who_already_has_the_owner_email_keeps_it(auth_client, db_session, monkeypatch):
+    monkeypatch.setenv("OWNER_EMAIL", "B@x.io")
+    add_user(db_session, "a", role="owner")
+    add_user(db_session, "b")
+    member = signed_in(auth_client, "user-b")
+    assert member.put("/api/users/me", json={"name": "Bea", "email": "b@x.io"}).status_code == 200
+    assert member.put("/api/users/me", json={"email": "B@x.io"}).status_code == 409
+    assert db_session.query(models.User.name, models.User.email).filter_by(id="user-b").one() == ("Bea", "b@x.io")
+
+
+def test_the_first_account_may_use_the_owner_email(auth_client, db_session, monkeypatch):
+    monkeypatch.setenv("OWNER_EMAIL", "A@x.io")
+    assert register(auth_client, "a").status_code == 201
+    assert [u.role for u in db_session.query(models.User)] == ["owner"]
 
 
 # ── Asking for the owner ────────────────────────────────────────────────────

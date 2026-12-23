@@ -1,7 +1,9 @@
 """The owner of this Notebook: the one account that may change server-wide settings.
 
-The first account to register is the owner. ensure_owner() names one where there is none, on an install
-from before accounts had roles or after the owner's account is deleted. OWNER_EMAIL overrides both.
+The first account to register is the owner. At start-up ensure_owner() applies OWNER_EMAIL, and names an owner
+where there is none, as on an install from before accounts had roles. When an account is deleted,
+name_next_owner() does the latter only: OWNER_EMAIL is for whoever runs the server, and no request applies it.
+Addresses are not verified, so nobody else can take the one it names either.
 """
 import os
 from datetime import datetime
@@ -26,11 +28,21 @@ def lock_owner_choice(db: Session) -> None:
 
 
 def ensure_owner(db: Session) -> str | None:
-    """Make sure that one account is the owner, and return its id. The caller commits."""
+    """For start-up: make the account that OWNER_EMAIL names the only owner. If it names none, do as
+    name_next_owner(). Returns the owner's id. The caller commits."""
+    return _settle_owner(db, _named_in_environment)
+
+
+def name_next_owner(db: Session) -> str | None:
+    """Keep the owner there is, or name one if there is none, and return its id. The caller commits."""
+    return _settle_owner(db, lambda accounts: None)
+
+
+def _settle_owner(db: Session, named) -> str | None:
     lock_owner_choice(db)
     accounts = db.query(models.User.id, models.User.email, models.User.role, models.User.created_at).all()
     owner_id = (
-        _named_in_environment(accounts)
+        named(accounts)
         or next((account.id for account in accounts if account.role == OWNER), None)
         or (accounts[0].id if len(accounts) == 1 else _earliest_writer(db))
     )
@@ -45,11 +57,21 @@ def ensure_owner(db: Session) -> str | None:
     return owner_id
 
 
+def _owner_email() -> str:
+    return os.getenv("OWNER_EMAIL", "").strip()
+
+
+def is_owner_email(address: str) -> bool:
+    """Whether OWNER_EMAIL is this address, without regard to case and surrounding spaces."""
+    wanted = _owner_email()
+    return bool(wanted) and address.strip().casefold() == wanted.casefold()
+
+
 def _named_in_environment(accounts) -> str | None:
-    wanted = os.getenv("OWNER_EMAIL", "").strip()
+    wanted = _owner_email()
     if not wanted:
         return None
-    matches = [account for account in accounts if account.email.strip().casefold() == wanted.casefold()]
+    matches = [account for account in accounts if is_owner_email(account.email)]
     if not matches:
         print("[accounts] OWNER_EMAIL does not name an account here, so it is not used.")
         return None
@@ -59,12 +81,16 @@ def _named_in_environment(accounts) -> str | None:
 
 
 def _earliest_writer(db: Session) -> str | None:
-    written = func.min(func.coalesce(models.JournalEntry.date, models.JournalEntry.created_at))
+    """Whose first entry was stored first. The time it was stored is set here, while its date is the writer's to choose.
+
+    The app has always recorded that time, so only rows that came from elsewhere lack it. They count by their date,
+    and those without either come last.
+    """
+    stored = func.min(func.coalesce(models.JournalEntry.created_at, models.JournalEntry.date))
     return (
         db.query(models.JournalEntry.user_id)
         .group_by(models.JournalEntry.user_id)
-        .having(written.isnot(None))
-        .order_by(written, models.JournalEntry.user_id)
+        .order_by(stored.nulls_last(), models.JournalEntry.user_id)
         .limit(1)
         .scalar()
     )
