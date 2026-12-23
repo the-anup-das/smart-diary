@@ -272,9 +272,9 @@ function UnrecordedNotice() {
 // ---------------------------------------------------------------- steps
 
 function CheckIn({
-  plan, planPending, personalized, unrecorded, ruminationCoaching, mind, setMind, onBegin,
+  plan, planPending, personalized, notice, unrecorded, ruminationCoaching, mind, setMind, onBegin,
 }: {
-  plan: ResetPlan; planPending: boolean; personalized: boolean; unrecorded: boolean; ruminationCoaching?: string | null
+  plan: ResetPlan; planPending: boolean; personalized: boolean; notice: string | null; unrecorded: boolean; ruminationCoaching?: string | null
   mind: number | null; setMind: (v: number) => void; onBegin: () => void
 }) {
   return (
@@ -296,6 +296,8 @@ function CheckIn({
           </>
         )}
       </div>
+
+      {notice && <p className="mt-2 text-xs text-gray-500 text-center">{notice}</p>}
 
       <p className="text-sm font-medium text-center mt-8">How busy is your mind right now?</p>
       <MindScale value={mind} onChange={setMind} label="How busy is your mind right now" />
@@ -474,6 +476,8 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
   const [session, setSession] = React.useState<CalmSession | null>(null)
   const [planPending, setPlanPending] = React.useState(false)
   const [unrecorded, setUnrecorded] = React.useState(false)
+  // Why the server could not write a script of its own.
+  const [notice, setNotice] = React.useState<string | null>(null)
   const [mindBefore, setMindBefore] = React.useState<number | null>(null)
   const [mindAfter, setMindAfter] = React.useState<number | null>(null)
   const [note, setNote] = React.useState("")
@@ -509,6 +513,7 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
     setStep("checkin")
     setSession(null)
     setUnrecorded(false)
+    setNotice(null)
     setMindBefore(null)
     setMindAfter(null)
     setNote("")
@@ -529,7 +534,9 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
         if (record.waiting) {
           personFetch(`/api/calm/sessions/${record.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(record.waiting) }).catch(() => {})
         }
-        if (!cancelled) setSession(data.session)
+        if (cancelled) return
+        setSession(data.session)
+        setNotice(typeof data.notice === "string" ? data.notice : null)
       })
       .catch(() => { if (!cancelled) setUnrecorded(true) })
       .finally(() => { if (!cancelled) setPlanPending(false) })
@@ -699,6 +706,7 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
               <CheckIn
                 plan={plan}
                 planPending={planPending}
+                notice={notice}
                 personalized={!!session?.personalized}
                 unrecorded={unrecorded}
                 ruminationCoaching={ruminationCoaching}
