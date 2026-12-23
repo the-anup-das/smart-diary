@@ -819,6 +819,18 @@ describe("when the person changes in another tab", () => {
     expect(app.views).toEqual([LOADS])
   })
 
+  it("stores nothing of a deleted account again when it hears of that only after somebody has signed in", async () => {
+    const { app, page } = await writing()
+    putDraft(OTHER, { content: "<p>older</p>", baseVersion: 1, savedAt: 1 }, draftsOf(() => "A", app.store))
+    app.store.setItem(USER_KEY, "B") // which took the mark away
+    listeners.get("storage")!({ key: SIGNED_OUT_KEY, newValue: "deleted A" })
+    personIs(null)
+    personIs("B")
+    page.close()
+    listeners.get("pagehide")!({})
+    expect(drafts(app.store, "A")).toEqual({})
+  })
+
   it("starts a page that was left again when its person has signed in by the time it comes back", async () => {
     const { app } = windowOfA()
     personIs(null)

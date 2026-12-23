@@ -33,9 +33,11 @@ export function isSignedOut(store?: KeyValueStore): boolean {
 
 /** The person whose account was deleted on this device, until somebody signs in. */
 export function deletedUser(store?: KeyValueStore): string | null {
-  const mark = readSignedOut(store)
-  return mark?.startsWith(DELETED) ? mark.slice(DELETED.length) : deletedHere
+  return deletedIn(readSignedOut(store)) ?? deletedHere
 }
+
+/** Whose account was deleted, according to a value of SIGNED_OUT_KEY. */
+export const deletedIn = (mark: string | null): string | null => (mark?.startsWith(DELETED) ? mark.slice(DELETED.length) : null)
 
 function readSignedOut(store?: KeyValueStore): string | null {
   try {

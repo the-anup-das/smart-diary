@@ -1,5 +1,5 @@
 import { eraseDrafts } from "./accountDrafts"
-import { deletedUser, forgetHere, identifyUser, isSignedOut, rememberedUser, SIGNED_OUT_KEY, USER_KEY, type Identity, type Person } from "./currentUser"
+import { deletedIn, deletedUser, forgetHere, identifyUser, isSignedOut, rememberedUser, SIGNED_OUT_KEY, USER_KEY, type Identity, type Person } from "./currentUser"
 import { adoptUnownedDrafts, draftsOf, readDrafts, type KeyValueStore } from "./drafts"
 import { createEntrySaver, type EntrySaver, type Page, type ServerEntry } from "./entrySaver"
 import { loadEntry, type LoadResult } from "./loadEntry"
@@ -80,6 +80,8 @@ export function createSavers(opts: {
   let signedOut = false
   // What this window shows of the pages behind the sign-in, and whose they are. Null on other pages.
   let shown: { person: Person; ownerLeft: boolean; page: SignedInPage; what: Shown; loading: boolean } | null = null
+  // Accounts this window has heard were deleted. The mark of that is gone once somebody signs in.
+  const deletedAccounts = new Set<string>()
   // What waits until no text exists only in this window.
   let waiting: (() => void)[] = []
 
@@ -118,7 +120,8 @@ export function createSavers(opts: {
     return {
       ...drafts,
       setItem: (key, value) => {
-        if (owner() === null || owner() !== deletedUser(store)) drafts.setItem(key, value)
+        const person = owner()
+        if (person === null || (person !== deletedUser(store) && !deletedAccounts.has(person))) drafts.setItem(key, value)
       },
     }
   }
@@ -250,12 +253,13 @@ export function createSavers(opts: {
     shown!.page.show(what, shown!.person)
   }
 
-  /** Somebody signed in or out, here or in another tab. */
-  function personChanged(id: string | null) {
+  /** Somebody signed in or out, here or in another tab. `deleted`: whose account no longer exists. */
+  function personChanged(id: string | null, deleted: string | null = null) {
     if (id === null) {
       forgetHere()
-      const deleted = deletedUser(store)
+      deleted ??= deletedUser(store)
       if (deleted !== null) {
+        deletedAccounts.add(deleted)
         entries = entries.filter((e) => e.owner !== deleted)
         eraseDrafts(deleted, { store })
       }
@@ -526,8 +530,9 @@ export function createSavers(opts: {
       })
       window.addEventListener("storage", (event) => {
         if (event.key === USER_KEY) personChanged(event.newValue)
-        // Also when the person was forgotten before: the account can turn out to be deleted.
-        if (event.key === SIGNED_OUT_KEY && event.newValue !== null) personChanged(null)
+        // Also when the person was forgotten before: the account can turn out to be deleted. By now somebody else
+        // can have signed in, so the storage may no longer say it.
+        if (event.key === SIGNED_OUT_KEY && event.newValue !== null) personChanged(null, deletedIn(event.newValue))
       })
       // The Back button can bring a page back as it was, without what other pages stored meanwhile.
       window.addEventListener("pageshow", (event) => {
