@@ -13,6 +13,8 @@ import models
 DAILY_ACTIONS_PREFIX = "energy_micro_actions_"
 SERVER_OWNED_PREFIXES = (DAILY_ACTIONS_PREFIX, "daily_intentions_")
 SERVER_OWNED_KEYS = ("arrival_moods", "mind_guide", "weekly_review_cache")
+# Where a person's text goes. It is their choice on this server, so a backup, which can come from another one, does not change it.
+AI_CHOICE_KEYS = ("ai_mode", "local_llm_fallback", "local_llm_base_url", "local_llm_model")
 
 
 def is_server_owned(key: str) -> bool:

@@ -12,7 +12,7 @@ import days
 from ownership import (
     OWNER, address_in_use, is_owner_email, lock_owner_choice, name_next_owner, role_of, same_address,
 )
-from preferences_store import apply_preference_patch, merge_client_preferences
+from preferences_store import AI_CHOICE_KEYS, apply_preference_patch, merge_client_preferences
 from revisions import KEEP_ALWAYS, is_blank, keep_imported_text
 from .auth import verify_session
 from pydantic import BaseModel
@@ -462,7 +462,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
     if payload.preferences:
         user = db.query(models.User).filter(models.User.id == user_id).first()
         if user:
-            merged = dict(payload.preferences)
+            merged = {key: value for key, value in payload.preferences.items() if key not in AI_CHOICE_KEYS}
             merged.update(user.preferences or {})
             user.preferences = merged
 

@@ -101,3 +101,17 @@ def test_import_accepts_an_old_backup_without_the_new_sections(db_session, make_
     res = b.post("/api/users/import", json=old)
     assert res.status_code == 200 and res.json()["entries_imported"] == 1 and res.json()["mind_logs_imported"] == 0
     assert db_session.get(models.User, USER_B).preferences == {"hide_mood": True}
+
+
+BACKUP_CHOICE = {"ai_mode": "cloud", "local_llm_fallback": True, "local_llm_base_url": "http://old-desk:1234/v1", "local_llm_model": "old-model"}
+
+
+@pytest.mark.parametrize("own", [{}, {"ai_mode": "local"}, {"ai_mode": "local", "local_llm_fallback": False}])
+def test_an_import_does_not_choose_where_text_goes(db_session, make_client, own):
+    """On a server that uses the local model by default, a backup from elsewhere would otherwise send the diary to the cloud."""
+    db_session.get(models.User, USER_B).preferences = own
+    db_session.commit()
+    backup = {"entries": [], "openLoops": [], "preferences": {**BACKUP_CHOICE, "custom_persona_prompt": "be brief"}}
+    assert make_client(USER_B).post("/api/users/import", json=backup).status_code == 200
+    db_session.expire_all()
+    assert db_session.get(models.User, USER_B).preferences == {**own, "custom_persona_prompt": "be brief"}
