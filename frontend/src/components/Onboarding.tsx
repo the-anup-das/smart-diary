@@ -35,7 +35,7 @@ export function Onboarding() {
   const prefsRef = React.useRef<any>({})
 
   React.useEffect(() => {
-    fetch("/api/users/me")
+    personFetch("/api/users/me")
       .then(res => (res.ok ? res.json() : null))
       .then(data => {
         if (!data || data.detail) return
@@ -43,7 +43,7 @@ export function Onboarding() {
         if (!prefsRef.current.onboarded) setVisible(true)
       })
       .catch(() => {})
-  }, [])
+  }, [personFetch])
 
   const finish = React.useCallback(() => {
     setVisible(false)

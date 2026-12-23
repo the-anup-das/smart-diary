@@ -57,11 +57,11 @@ export default function ChatPage() {
   }, [messages, loading])
 
   const refreshConversations = React.useCallback(() => {
-    fetch("/api/chat/conversations")
+    personFetch("/api/chat/conversations")
       .then(res => (res.ok ? res.json() : null))
       .then(data => { if (data?.conversations) setConversations(data.conversations) })
       .catch(() => {})
-  }, [])
+  }, [personFetch])
 
   React.useEffect(() => { refreshConversations() }, [refreshConversations])
 
@@ -69,7 +69,7 @@ export default function ChatPage() {
     setShowHistory(false)
     setError("")
     try {
-      const res = await fetch(`/api/chat/conversations/${id}`)
+      const res = await personFetch(`/api/chat/conversations/${id}`)
       if (!res.ok) throw new Error()
       const data = await res.json()
       setConversationId(data.id)

@@ -183,9 +183,9 @@ export function localToday() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 }
 
-export async function fetchOverview(): Promise<FocusOverview | null> {
+export async function fetchOverview(fetchImpl: typeof fetch): Promise<FocusOverview | null> {
   try {
-    const res = await fetch(`/api/focus/overview?tz_offset=${tzOffset()}`)
+    const res = await fetchImpl(`/api/focus/overview?tz_offset=${tzOffset()}`)
     if (!res.ok) return null
     const data = await res.json()
     return data?.success ? data : null

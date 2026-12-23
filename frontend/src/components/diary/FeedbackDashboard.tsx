@@ -373,15 +373,16 @@ export function FeedbackDashboard({ feedback, preferences = {}, onClose, arrival
 /** Shown on low-mood days (never during acute distress — SupportCard owns that):
  *  a past bright spot to revisit, gentler templates, and a one-minute breather. */
 function LowMoodSupport({ onInsertTemplate, onCloseDashboard }: { onInsertTemplate?: (key: string) => void, onCloseDashboard?: () => void }) {
+  const personFetch = usePersonFetch()
   const [brightSpot, setBrightSpot] = React.useState<any>(null)
   const [breathing, setBreathing] = React.useState(false)
 
   React.useEffect(() => {
-    fetch(`/api/entries/bright-spot?date=${localDay()}`)
+    personFetch(`/api/entries/bright-spot?date=${localDay()}`)
       .then(res => (res.ok ? res.json() : null))
       .then(data => { if (data?.found) setBrightSpot(data) })
       .catch(() => {})
-  }, [])
+  }, [personFetch])
 
   const suggestTemplate = (key: string) => {
     onInsertTemplate?.(key)

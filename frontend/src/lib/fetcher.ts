@@ -1,7 +1,8 @@
 import { dropFreshCopies } from "./offlineCache"
 
-export const fetcher = async (url: string) => {
-  const res = await fetch(url)
+/** For useSWR. `fetchImpl`: see sendAs. */
+export const fetcherWith = (fetchImpl: typeof fetch) => async (url: string) => {
+  const res = await fetchImpl(url)
   if (!res.ok) {
     const error = new Error('An error occurred while fetching the data.')
     // Attach extra info to the error object.
@@ -28,7 +29,7 @@ function clearLater() {
  * before an update answers a slow request from its own copy, which it finds by the address. The copies it makes of
  * these answers are deleted again, because it keeps only so many and would give up pages kept for reading offline.
  */
-export async function fetchFresh<T>(url: string, fetchImpl: typeof fetch = fetch): Promise<T | null> {
+export async function fetchFresh<T>(url: string, fetchImpl: typeof fetch): Promise<T | null> {
   try {
     const res = await fetchImpl(`${url}${url.includes("?") ? "&" : "?"}fresh=${Date.now()}-${++asked}`, { cache: "no-store", signal: AbortSignal.timeout?.(10_000) })
     return res.ok ? await res.json() : null

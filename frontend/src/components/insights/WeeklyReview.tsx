@@ -2,6 +2,7 @@
 import * as React from "react"
 import { ScrollText, RefreshCw, Trophy, CloudRain, Repeat, Compass } from "lucide-react"
 import { HelpfulnessVote } from "@/components/ui/HelpfulnessVote"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface ReviewData {
   narrative: string
@@ -13,6 +14,7 @@ interface ReviewData {
 }
 
 export function WeeklyReview() {
+  const personFetch = usePersonFetch()
   const [review, setReview] = React.useState<ReviewData | null>(null)
   const [unavailableReason, setUnavailableReason] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -22,7 +24,7 @@ export function WeeklyReview() {
     setLoading(true)
     setError("")
     try {
-      const res = await fetch(`/api/insights/weekly-review${refresh ? "?refresh=true" : ""}`)
+      const res = await personFetch(`/api/insights/weekly-review${refresh ? "?refresh=true" : ""}`)
       if (!res.ok) {
         setError("Couldn't generate your weekly review right now.")
         return
@@ -40,7 +42,7 @@ export function WeeklyReview() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [personFetch])
 
   React.useEffect(() => { fetchReview() }, [fetchReview])
 

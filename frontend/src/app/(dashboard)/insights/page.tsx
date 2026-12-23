@@ -14,9 +14,8 @@ import { FocusSignalCard } from "@/components/insights/FocusSignalCard"
 import type { WellbeingAxis } from "@/lib/wellbeing"
 import { Target, TrendingUp, TrendingDown, Minus, Calendar, Brain, ListTodo, Activity, Zap, MessageSquare, Sun, BookOpen, RefreshCw, Sparkles, PenTool, BarChart2, Pin, Check, X, Flame, Repeat, Wind } from "lucide-react"
 import useSWR from "swr"
-import { fetcher } from "@/lib/fetcher"
 import { getMoodTier, getSentimentStyle } from "@/lib/mood"
-import { usePersonFetch } from "@/lib/usePersonFetch"
+import { usePersonFetch, usePersonFetcher } from "@/lib/usePersonFetch"
 
 type TimeRange = "day" | "week" | "month" | "year" | "all"
 
@@ -103,12 +102,13 @@ function useAnimatedCounter(target: number, duration = 800) {
 // --- Cache helper ---
 export default function InsightsPage() {
   const personFetch = usePersonFetch()
+  const personFetcher = usePersonFetcher()
   const [range, setRange] = React.useState<TimeRange>("week")
   
   const { data, error: swrError, isLoading: loading, mutate } = useSWR<InsightsData>(
     // Days and weekdays are bucketed in the viewer's local time.
     `/api/insights?range=${range}&tz_offset=${-new Date().getTimezoneOffset()}`,
-    fetcher,
+    personFetcher,
     { keepPreviousData: true }
   )
   const error = swrError?.message || (swrError ? "Failed to load insights" : null)

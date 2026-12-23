@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react"
 import { motion } from "framer-motion"
 import { PieChart } from "lucide-react"
 import { InfoTooltip } from "@/components/ui/InfoTooltip"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface DomainHistory {
   topic: string
@@ -10,13 +11,14 @@ interface DomainHistory {
 }
 
 export function DomainPanel() {
+  const personFetch = usePersonFetch()
   const [history, setHistory] = useState<DomainHistory[]>([])
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     async function fetchDomainHistory() {
       try {
-        const res = await fetch("/api/energy/domain-history")
+        const res = await personFetch("/api/energy/domain-history")
         const data = await res.json()
         if (data.success) {
           setHistory(data.history)
@@ -28,7 +30,7 @@ export function DomainPanel() {
       }
     }
     fetchDomainHistory()
-  }, [])
+  }, [personFetch])
 
   if (loading) {
     return (

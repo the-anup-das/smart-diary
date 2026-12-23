@@ -1,6 +1,7 @@
 "use client"
 import * as React from "react"
 import { Wind, Timer, Check } from "lucide-react"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 /**
  * CalmPracticeCard - habit-style view of the 3-Minute Reset on the Energy page:
@@ -40,19 +41,20 @@ interface CalmSummary {
 }
 
 export function CalmPracticeCard({ onStart, refreshKey = 0 }: { onStart: () => void; refreshKey?: number }) {
+  const personFetch = usePersonFetch()
   const [summary, setSummary] = React.useState<CalmSummary | null>(null)
   const [loading, setLoading] = React.useState(true)
 
   React.useEffect(() => {
     let cancelled = false
     // Days are bucketed in the viewer's local time so a late-night reset counts for the right day.
-    fetch(`/api/calm/summary?tz_offset=${-new Date().getTimezoneOffset()}`)
+    personFetch(`/api/calm/summary?tz_offset=${-new Date().getTimezoneOffset()}`)
       .then(res => (res.ok ? res.json() : null))
       .then(data => { if (!cancelled && data?.success) setSummary(data) })
       .catch(() => {})
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [refreshKey])
+  }, [refreshKey, personFetch])
 
   const doneToday = !!summary?.today?.completed
   const streak = summary?.streak ?? 0

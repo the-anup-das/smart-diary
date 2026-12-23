@@ -2,6 +2,7 @@
 import * as React from "react"
 import { Sunrise, Sun, Sunset, Moon, Plus, RotateCw } from "lucide-react"
 import { localDay } from "@/lib/day"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 type TimeOfDay = "morning" | "afternoon" | "evening" | "night"
 
@@ -51,6 +52,7 @@ const TIME_CONFIG: Record<TimeOfDay, {
 }
 
 export function MorningIntentions({ onSelect, isVisible }: { onSelect: (prompt: string) => void, isVisible: boolean }) {
+  const personFetch = usePersonFetch()
   const [intentions, setIntentions] = React.useState<string[]>([])
   const [openLoops, setOpenLoops] = React.useState<any[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -63,7 +65,7 @@ export function MorningIntentions({ onSelect, isVisible }: { onSelect: (prompt: 
   React.useEffect(() => {
     if (!isVisible) return;
 
-    fetch(`/api/analyze/intentions?time_of_day=${timeOfDay}&date=${localDay()}`)
+    personFetch(`/api/analyze/intentions?time_of_day=${timeOfDay}&date=${localDay()}`)
       .then(res => res.json())
       .then(data => {
         if (data.intentions) {
@@ -73,7 +75,7 @@ export function MorningIntentions({ onSelect, isVisible }: { onSelect: (prompt: 
       })
       .catch(() => setLoading(false))
 
-    fetch(`/api/open-loops`)
+    personFetch(`/api/open-loops`)
       .then(res => res.json())
       .then(data => {
         if (data.items) {
@@ -81,7 +83,7 @@ export function MorningIntentions({ onSelect, isVisible }: { onSelect: (prompt: 
         }
       })
       .catch(() => {})
-  }, [isVisible, timeOfDay])
+  }, [isVisible, timeOfDay, personFetch])
 
   if (!isVisible) return null;
   if (!loading && intentions.length === 0) return null;

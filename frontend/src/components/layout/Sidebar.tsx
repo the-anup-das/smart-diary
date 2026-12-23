@@ -5,8 +5,10 @@ import { usePathname } from "next/navigation"
 import { useTheme } from "next-themes"
 import { PenSquare, Calendar, BarChart2, Settings, BookHeart, Sun, Moon, ChevronLeft, ChevronRight, Target, GitMerge, BatteryCharging, MessageCircle, Crosshair } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 export function Sidebar() {
+  const personFetch = usePersonFetch()
   const pathname = usePathname()
   const { resolvedTheme, setTheme } = useTheme()
   const [mounted, setMounted] = React.useState(false)
@@ -19,12 +21,12 @@ export function Sidebar() {
   const [focusActive, setFocusActive] = React.useState(false)
   React.useEffect(() => {
     let cancelled = false
-    fetch(`/api/focus/overview?tz_offset=${-new Date().getTimezoneOffset()}`)
+    personFetch(`/api/focus/overview?tz_offset=${-new Date().getTimezoneOffset()}`)
       .then(res => (res.ok ? res.json() : null))
       .then(data => { if (!cancelled) setFocusActive(!!data?.active) })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [pathname])
+  }, [pathname, personFetch])
 
   const navSections = [
     {

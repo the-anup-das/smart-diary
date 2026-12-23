@@ -388,7 +388,7 @@ const send = (url: string, method: string, body: unknown, fetchImpl: typeof fetc
 const isView = (body: unknown): body is ServerView => !!(body as Partial<ServerView> | null)?.settings
 
 /** Null when the server cannot be reached or is too old to have these settings. */
-export async function loadServerSettings(fetchImpl: typeof fetch = fetch): Promise<ServerView | null> {
+export async function loadServerSettings(fetchImpl: typeof fetch): Promise<ServerView | null> {
   const body = await fetchFresh<unknown>("/api/server/settings", fetchImpl)
   return isView(body) ? body : null
 }

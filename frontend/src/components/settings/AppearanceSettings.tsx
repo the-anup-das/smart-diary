@@ -27,7 +27,7 @@ export function AppearanceSettings() {
 
   React.useEffect(() => {
     setMounted(true)
-    fetch("/api/users/me")
+    personFetch("/api/users/me")
       .then(res => res.json())
       .then(data => {
         if (!data.detail && data.preferences) {
@@ -36,7 +36,7 @@ export function AppearanceSettings() {
         }
       })
       .catch(err => console.error(err))
-  }, [])
+  }, [personFetch])
 
   const isOn = (key: string) => prefs?.[key] !== false
   const updatePref = (key: string, value: unknown) => setPrefs((p: any) => ({ ...p, [key]: value }))

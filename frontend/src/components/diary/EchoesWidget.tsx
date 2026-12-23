@@ -1,13 +1,15 @@
 "use client"
 import * as React from "react"
 import { History, X } from "lucide-react"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 export function EchoesWidget() {
+  const personFetch = usePersonFetch()
   const [echo, setEcho] = React.useState<any>(null)
   const [visible, setVisible] = React.useState(true)
 
   React.useEffect(() => {
-    fetch("/api/entries/echoes")
+    personFetch("/api/entries/echoes")
       .then(res => res.json())
       .then(data => {
         if (data.echo) {
@@ -15,7 +17,7 @@ export function EchoesWidget() {
         }
       })
       .catch(() => {})
-  }, [])
+  }, [personFetch])
 
   if (!echo || !visible) return null;
 

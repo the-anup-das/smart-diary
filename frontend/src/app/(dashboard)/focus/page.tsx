@@ -23,10 +23,10 @@ export default function FocusPage() {
   const [notice, setNotice] = React.useState<string | null>(null)
 
   const reload = React.useCallback(async () => {
-    const d = await fetchOverview()
+    const d = await fetchOverview(personFetch)
     setData(d)
     setLoading(false)
-  }, [])
+  }, [personFetch])
   React.useEffect(() => { reload() }, [reload])
 
   const logUrge = async (acted: boolean, intensity: number, trigger?: string) => {

@@ -4,9 +4,8 @@ import { useParams, useRouter } from "next/navigation"
 import { ArrowLeft, Sparkles, AlertCircle, Bot, Zap, Clock, TrendingUp, CheckCircle2 } from "lucide-react"
 import { ReflectingIndicator } from "@/components/ui/ReflectingIndicator"
 import useSWR from "swr"
-import { fetcher } from "@/lib/fetcher"
 import { analyseDecision } from "@/lib/decisionAnalysis"
-import { usePersonFetch } from "@/lib/usePersonFetch"
+import { usePersonFetch, usePersonFetcher } from "@/lib/usePersonFetch"
 
 interface Decision {
   id: string
@@ -19,9 +18,10 @@ interface Decision {
 
 export default function DecisionCanvasPage() {
   const personFetch = usePersonFetch()
+  const personFetcher = usePersonFetcher()
   const params = useParams()
   const router = useRouter()
-  const { data: swrDecision, isLoading: loading, mutate } = useSWR<Decision>(`/api/decisions/${params.id}`, fetcher)
+  const { data: swrDecision, isLoading: loading, mutate } = useSWR<Decision>(`/api/decisions/${params.id}`, personFetcher)
   const [decision, setDecision] = React.useState<Decision | null>(null)
   const [simulating, setSimulating] = React.useState(false)
   const [agentResult, setAgentResult] = React.useState<any>(null)

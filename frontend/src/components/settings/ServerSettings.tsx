@@ -63,14 +63,14 @@ export function ServerSettings() {
   const [reloads, setReloads] = React.useState({ count: 0, lost: false })
 
   React.useEffect(() => {
-    loadServerSettings().then((loaded) => {
+    loadServerSettings(personFetch).then((loaded) => {
       setView(loaded)
       setLoading(false)
     })
-  }, [])
+  }, [personFetch])
 
   const reload = async (why: "lost" | "changed") => {
-    const loaded = await loadServerSettings()
+    const loaded = await loadServerSettings(personFetch)
     if (loaded) {
       setView(loaded)
       setReloads((now) => ({ count: now.count + 1, lost: why === "lost" }))
@@ -271,7 +271,7 @@ function MemoryCard(props: CardProps) {
         <TestRow card={card} target="embedding" disabled={incomplete} />
         <SaveRow card={card} onSave={() => card.submit((after) => memorySaved(own, after))} disabled={incomplete} />
       </SettingsCard>
-      <p className={`${noteClass} px-2`}>Changing this starts a new, empty memory. Each person can rebuild theirs under Data &amp; Security.</p>
+      <p className={`${noteClass} px-2`}>Changing the model or its vector size starts a new, empty memory. Each person can rebuild theirs under Data &amp; Security.</p>
     </div>
   )
 }

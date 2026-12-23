@@ -256,7 +256,7 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
   function mount(page: Page) {
     const turn = ++page.mounted
     if (page.route === "history") {
-      void fetchInPage("/api/entries/history").then(async (res) => {
+      void page.app.sendAs(page.person)("/api/entries/history").then(async (res) => {
         const { user_id } = (await res.json()) as { user_id?: string }
         if (page.mounted === turn) Object.assign(page, { history: user_id ?? null, historyIsNews: true })
       }, () => {})

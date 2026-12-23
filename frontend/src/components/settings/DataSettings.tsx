@@ -25,7 +25,7 @@ export function DataSettings() {
   const fileInputRef = React.useRef<HTMLInputElement>(null)
 
   React.useEffect(() => {
-    fetch("/api/users/me")
+    personFetch("/api/users/me")
       .then(res => res.json())
       .then(data => {
         if (!data.detail) {
@@ -34,7 +34,7 @@ export function DataSettings() {
         setLoading(false)
       })
       .catch(() => setLoading(false))
-  }, [])
+  }, [personFetch])
 
   const handleUpdateDeletionPref = async (val: boolean) => {
     // One save at a time, so that a failed one knows which position to go back to.
@@ -58,7 +58,9 @@ export function DataSettings() {
   const handleExport = async () => {
     setExporting(true)
     try {
-      const res = await fetch("/api/users/export")
+      const res = await personFetch("/api/users/export")
+      if (res.status === 401) return setExporting(false) // then the page goes to whoever is signed in
+      if (!res.ok) throw new Error()
       const blob = await res.blob()
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement("a")
@@ -103,7 +105,7 @@ export function DataSettings() {
 
   const handleDelete = async () => {
     setDeleting(true)
-    const server = await loadServerSettings()
+    const server = await loadServerSettings(personFetch)
     setDeleting(false)
     if (!window.confirm(deletionQuestion(server?.role === "owner"))) return
 

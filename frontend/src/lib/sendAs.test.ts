@@ -13,21 +13,18 @@ const answering = (status = 200) => {
 }
 
 describe("sendAs", () => {
-  it.each(["POST", "PUT", "PATCH", "DELETE"])("names the person of the page in a %s, and changes nothing else", async (method) => {
+  it.each(["GET", "POST", "PUT", "PATCH", "DELETE"])("names the person of the page in a %s, and changes nothing else", async (method) => {
     const { calls, impl } = answering()
-    await sendAs({ id: "A" }, vi.fn(), impl)("/api/x", { method, headers: { "Content-Type": "application/json" }, body: "{}" })
+    await sendAs({ id: "A" }, vi.fn(), impl)("/api/x", { method, headers: { "Content-Type": "application/json" }, cache: "no-store" })
     expect(calls[0][0]).toBe("/api/x")
     expect(calls[0][1]).toEqual({ "content-type": "application/json", "x-diary-user": "A" })
-    expect(calls[0][2]).toMatchObject({ method, body: "{}" })
+    expect(calls[0][2]).toMatchObject({ method, cache: "no-store" })
   })
 
-  it("leaves requests that only read as they are", async () => {
-    const { calls, impl } = answering(401)
-    const refused = vi.fn()
-    await sendAs({ id: "A" }, refused, impl)("/api/x", { cache: "no-store" })
-    await sendAs({ id: "A" }, refused, impl)("/api/x")
-    expect(calls.map(([, headers]) => headers)).toEqual([{}, {}])
-    expect(refused).not.toHaveBeenCalled()
+  it("names them without any options as well", async () => {
+    const { calls, impl } = answering()
+    await sendAs({ id: "A" }, vi.fn(), impl)("/api/x")
+    expect(calls[0][1]).toEqual({ "x-diary-user": "A" })
   })
 
   it("names nobody while it is not known whose page it is, and the person from then on", async () => {
@@ -53,20 +50,11 @@ describe("the pages behind the sign-in", () => {
   const source = join(import.meta.dirname, "..")
   const files = ["app/(dashboard)", "components"].flatMap((dir) =>
     readdirSync(join(source, dir), { recursive: true, encoding: "utf8" }).map((file) => join(dir, file).replaceAll("\\", "/")))
-    // The forms there are for people who are not signed in.
-    .filter((file) => /\.tsx?$/.test(file) && !file.startsWith("components/auth/"))
+    // Not the forms for people who are not signed in, nor the colours around every page.
+    .filter((file) => /\.tsx?$/.test(file) && !file.startsWith("components/auth/") && file !== "components/MoodProvider.tsx")
 
-  /** The arguments of every plain `fetch(...)`. */
-  function calls(text: string): string[] {
-    return [...text.matchAll(/\bfetch\(/g)].map(({ index }) => {
-      let end = index + "fetch(".length
-      for (let open = 1; open > 0 && end < text.length; end++) open += text[end] === "(" ? 1 : text[end] === ")" ? -1 : 0
-      return text.slice(index, end)
-    })
-  }
-
-  it("name their person in every request that changes something", () => {
-    const plain = files.filter((file) => calls(readFileSync(join(source, file), "utf8")).some((call) => /\bmethod\b/.test(call)))
+  it("name their person in every request", () => {
+    const plain = files.filter((file) => /\bfetch\(/.test(readFileSync(join(source, file), "utf8")))
     expect(files.length).toBeGreaterThan(50)
     expect(plain).toEqual([])
   })

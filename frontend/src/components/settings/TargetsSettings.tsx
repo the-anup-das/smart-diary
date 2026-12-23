@@ -32,7 +32,7 @@ export function TargetsSettings() {
   const hideMessageRef = React.useRef<ReturnType<typeof setTimeout>>(undefined)
 
   React.useEffect(() => {
-    fetch("/api/users/me")
+    personFetch("/api/users/me")
       .then(res => res.json())
       .then(data => {
         if (!data.detail && data.preferences?.targets) {
@@ -45,7 +45,7 @@ export function TargetsSettings() {
         console.error(err)
         setLoading(false)
       })
-  }, [])
+  }, [personFetch])
 
   const updateTarget = (key: string, value: number) => {
     setTargets((t: any) => ({ ...t, [key]: value }))

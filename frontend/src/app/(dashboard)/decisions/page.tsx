@@ -4,8 +4,7 @@ import { GitMerge, Plus, ArrowRight, Activity, CheckCircle2, Archive, Sparkles }
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import useSWR from "swr"
-import { fetcher } from "@/lib/fetcher"
-import { usePersonFetch } from "@/lib/usePersonFetch"
+import { usePersonFetch, usePersonFetcher } from "@/lib/usePersonFetch"
 
 interface DecisionData {
   id: string
@@ -18,8 +17,9 @@ interface DecisionData {
 
 export default function DecisionsLedgerPage() {
   const personFetch = usePersonFetch()
+  const personFetcher = usePersonFetcher()
   const router = useRouter()
-  const { data: decisions, error: swrError, isLoading: loading, mutate } = useSWR<DecisionData[]>("/api/decisions", fetcher)
+  const { data: decisions, error: swrError, isLoading: loading, mutate } = useSWR<DecisionData[]>("/api/decisions", personFetcher)
   const loadError = !!swrError
   const [creating, setCreating] = React.useState(false)
   const [showModal, setShowModal] = React.useState(false)

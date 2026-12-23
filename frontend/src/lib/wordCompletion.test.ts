@@ -31,18 +31,18 @@ describe("loadVocabulary", () => {
   })
 
   it("asks once and then uses the words this device kept for the person", async () => {
-    expect((await loadVocabulary({ id: "A" })).complete("zebr")).toBe("zebrafish")
-    expect((await loadVocabulary({ id: "A" })).complete("zebr")).toBe("zebrafish")
+    expect((await loadVocabulary({ id: "A" }, fetch)).complete("zebr")).toBe("zebrafish")
+    expect((await loadVocabulary({ id: "A" }, fetch)).complete("zebr")).toBe("zebrafish")
     expect(asked).toBe(1)
   })
 
   it("ignores words kept for somebody else, or from before it was noted whose they are", async () => {
-    await loadVocabulary({ id: "A" })
+    await loadVocabulary({ id: "A" }, fetch)
     words = ["kangaroo"]
     await rememberUser("B")
     for (const kept of [{ ts: Date.now(), user: "A", words: [{ w: "zebrafish", n: 3 }] }, { ts: Date.now(), words: [{ w: "zebrafish", n: 3 }] }]) {
       stored.set(VOCABULARY_KEY, JSON.stringify(kept))
-      const index = await loadVocabulary({ id: "B" })
+      const index = await loadVocabulary({ id: "B" }, fetch)
       expect([index.complete("zebr"), index.complete("kang")]).toEqual([null, "kangaroo"])
     }
   })
@@ -53,7 +53,7 @@ describe("loadVocabulary", () => {
   ])("neither keeps nor uses an answer that comes after %s", async (_, change) => {
     let arrive = () => {}
     answer = new Promise((resolve) => (arrive = resolve))
-    const loading = loadVocabulary({ id: "A" })
+    const loading = loadVocabulary({ id: "A" }, fetch)
     await change()
     arrive()
     expect((await loading).complete("zebr")).toBeNull()
@@ -61,7 +61,7 @@ describe("loadVocabulary", () => {
   })
 
   it("keeps nothing while it is not known whose words they are", async () => {
-    expect((await loadVocabulary({ id: null })).complete("zebr")).toBe("zebrafish")
+    expect((await loadVocabulary({ id: null }, fetch)).complete("zebr")).toBe("zebrafish")
     expect(stored.has(VOCABULARY_KEY)).toBe(false)
   })
 })

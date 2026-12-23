@@ -96,7 +96,7 @@ export class CompletionIndex {
 }
 
 /** Fetch the writer's vocabulary, using a half-day localStorage cache so the editor opens instantly. The cache says whose it is. */
-export async function loadVocabulary(person: Person): Promise<CompletionIndex> {
+export async function loadVocabulary(person: Person, fetchImpl: typeof fetch): Promise<CompletionIndex> {
   const owner = person.id
   try {
     const raw = localStorage.getItem(VOCABULARY_KEY)
@@ -106,7 +106,7 @@ export async function loadVocabulary(person: Person): Promise<CompletionIndex> {
     }
   } catch {}
   try {
-    const res = await fetch("/api/entries/vocabulary")
+    const res = await fetchImpl("/api/entries/vocabulary")
     if (res.ok) {
       const data = await res.json()
       // The person signed out while the request was on its way, or someone else signed in.

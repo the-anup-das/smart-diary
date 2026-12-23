@@ -35,7 +35,7 @@ export function EntryRevisions({ entryId, onRestored }: { entryId: string; onRes
     setError("")
     setLoading(true)
     try {
-      const res = await fetch(`/api/entries/${entryId}/revisions`)
+      const res = await personFetch(`/api/entries/${entryId}/revisions`)
       if (!res.ok) throw new Error()
       setRevisions((await res.json()).revisions)
     } catch {

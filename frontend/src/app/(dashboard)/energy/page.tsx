@@ -3,10 +3,9 @@ import React, { useEffect, useState } from "react"
 import { motion } from "framer-motion"
 import { BatteryCharging, AlertCircle } from "lucide-react"
 import useSWR from "swr"
-import { fetcher } from "@/lib/fetcher"
 import { localDay } from "@/lib/day"
 import { tzOffset } from "@/lib/focus"
-import { usePersonFetch } from "@/lib/usePersonFetch"
+import { usePersonFetch, usePersonFetcher } from "@/lib/usePersonFetch"
 
 import { HumanBattery } from "@/components/energy/HumanBattery"
 import { DomainPanel } from "@/components/energy/DomainPanel"
@@ -19,7 +18,8 @@ import { ThreeMinuteReset } from "@/components/calm/ThreeMinuteReset"
 
 export default function EnergyPage() {
   const personFetch = usePersonFetch()
-  const { data: rawData, error: swrError, isLoading: loading, mutate } = useSWR(`/api/energy/today?date=${localDay()}&tz_offset=${tzOffset()}`, fetcher)
+  const personFetcher = usePersonFetcher()
+  const { data: rawData, error: swrError, isLoading: loading, mutate } = useSWR(`/api/energy/today?date=${localDay()}&tz_offset=${tzOffset()}`, personFetcher)
   
   const energyData = rawData?.success ? rawData.energy_data : null
   const error = swrError 

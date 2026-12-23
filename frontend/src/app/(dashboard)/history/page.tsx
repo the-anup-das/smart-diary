@@ -7,11 +7,10 @@ import { DeleteConfirmationModal } from "@/components/diary/DeleteConfirmationMo
 import { getMoodTier, getSentimentStyle } from "@/lib/mood"
 import dynamic from "next/dynamic"
 import useSWR from "swr"
-import { fetcher } from "@/lib/fetcher"
 import { localDay } from "@/lib/day"
 import { EntryRevisions } from "@/components/diary/EntryRevisions"
 import { entrySummary } from "@/lib/revisions"
-import { usePersonFetch } from "@/lib/usePersonFetch"
+import { usePersonFetch, usePersonFetcher } from "@/lib/usePersonFetch"
 
 const ReadOnlyEditor = dynamic(
   () => import("@/components/diary/ReadOnlyEditor").then((mod) => mod.ReadOnlyEditor),
@@ -39,6 +38,7 @@ type ViewMode = "month" | "year"
 
 export default function HistoryPage() {
   const personFetch = usePersonFetch()
+  const personFetcher = usePersonFetcher()
   const router = useRouter()
   const [entries, setEntries] = React.useState<EntryData[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -47,7 +47,7 @@ export default function HistoryPage() {
   const LIMIT = 50
   const [expandedId, setExpandedId] = React.useState<string | null>(null)
   const [viewMode, setViewMode] = React.useState<ViewMode>("month")
-  const { data: prefData } = useSWR("/api/users/me", fetcher)
+  const { data: prefData } = useSWR("/api/users/me", personFetcher)
   const preferences = prefData?.preferences || {}
   
   const [selectedEntry, setSelectedEntry] = React.useState<EntryData | null>(null)
@@ -87,7 +87,7 @@ export default function HistoryPage() {
           params.set("mood_min", String(lo))
           params.set("mood_max", String(hi))
         }
-        const res = await fetch(`/api/entries/search?${params}`, { signal: controller.signal })
+        const res = await personFetch(`/api/entries/search?${params}`, { signal: controller.signal })
         if (res.ok) {
           const json = await res.json()
           setSearchResults((json.results || []).map((r: any) => ({ id: r.id, snippet: r.snippet })))
@@ -101,12 +101,12 @@ export default function HistoryPage() {
       }
     }, 350)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [searchQ, searchSentiment, searchMood, searchActive])
+  }, [searchQ, searchSentiment, searchMood, searchActive, personFetch])
 
   const fetchHistory = React.useCallback(async (currentSkip: number, isLoadMore = false) => {
     try {
       if (!isLoadMore) setLoading(true)
-      const res = await fetch(`/api/entries/history?skip=${currentSkip}&limit=${LIMIT}`)
+      const res = await personFetch(`/api/entries/history?skip=${currentSkip}&limit=${LIMIT}`)
       if (res.ok) {
         const json = await res.json()
         const fetchedEntries = json.entries || []
@@ -124,7 +124,7 @@ export default function HistoryPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [personFetch])
 
   React.useEffect(() => {
     fetchHistory(0, false)

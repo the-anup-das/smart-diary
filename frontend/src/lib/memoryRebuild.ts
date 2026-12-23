@@ -43,7 +43,7 @@ export function rebuildLine({ state, done, total, error, failed_entries }: Rebui
 }
 
 /** Null when the server cannot be reached or is too old to have a status. */
-export async function loadMemoryStatus(fetchImpl: typeof fetch = fetch): Promise<MemoryStatus | null> {
+export async function loadMemoryStatus(fetchImpl: typeof fetch): Promise<MemoryStatus | null> {
   const status = await fetchFresh<MemoryStatus>("/api/memory/status", fetchImpl)
   return status?.rebuild ? status : null
 }
@@ -73,7 +73,7 @@ export const REBUILD_SILENT = "No answer from the server. The rebuild may still 
  * Follows a running rebuild every 5 seconds until it is over. A missed answer does not end it; `onSilent` is called
  * when three or more were missed in a row. Returns how to stop.
  */
-export function pollRebuild(onStatus: (status: MemoryStatus) => void, onSilent: () => void, load: () => Promise<MemoryStatus | null> = loadMemoryStatus): () => void {
+export function pollRebuild(onStatus: (status: MemoryStatus) => void, onSilent: () => void, load: () => Promise<MemoryStatus | null>): () => void {
   let stopped = false
   let missed = 0
   let timer: ReturnType<typeof setTimeout>

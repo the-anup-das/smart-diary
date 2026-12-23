@@ -124,7 +124,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
   const typeQueueRef = React.useRef<string[]>([])
 
   React.useEffect(() => {
-    fetch("/api/users/me")
+    personFetch("/api/users/me")
       .then(res => res.json())
       .then(data => {
         if (!data.detail && data.preferences) {
@@ -135,26 +135,26 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
         setPrefsLoaded(true)
       })
       .catch(() => setPrefsLoaded(true))
-  }, [])
+  }, [personFetch])
 
   React.useEffect(() => { preferencesRef.current = preferences }, [preferences])
 
   React.useEffect(() => {
     let cancelled = false
-    fetch(`/api/entries/streak?tz_offset=${-new Date().getTimezoneOffset()}`)
+    personFetch(`/api/entries/streak?tz_offset=${-new Date().getTimezoneOffset()}`)
       .then(res => (res.ok ? res.json() : null))
       .then(data => { if (!cancelled && data && typeof data.streak === 'number') setStreakInfo(data) })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [currentEntryId])
+  }, [currentEntryId, personFetch])
 
   React.useEffect(() => () => { if (idleRef.current) clearTimeout(idleRef.current) }, [])
 
   React.useEffect(() => {
     let cancelled = false
-    loadVocabulary(person).then(index => { if (!cancelled) completionIndexRef.current = index })
+    loadVocabulary(person, personFetch).then(index => { if (!cancelled) completionIndexRef.current = index })
     return () => { cancelled = true }
-  }, [person])
+  }, [person, personFetch])
 
   // Typewriter scrolling: keep the line being typed a little above the middle of the writing area.
   const typewriterScroll = React.useCallback((ed: any) => {
@@ -186,7 +186,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
 
   // Check if STT is configured and kick off a background model warm-up
   React.useEffect(() => {
-    fetch("/api/voice/status")
+    personFetch("/api/voice/status")
       .then(res => res.json())
       .then(data => {
         if (data.enabled) {
@@ -196,7 +196,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
         }
       })
       .catch(() => {})
-  }, [])
+  }, [personFetch])
 
   const refreshCounts = React.useCallback((text: string) => {
     setLoopScore(detectLoopScore(text))

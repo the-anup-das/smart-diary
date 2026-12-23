@@ -357,7 +357,7 @@ export function VoiceRecorder({ onTranscript, onRecordingChange, disabled, model
     setWarmError(null)
 
     try {
-      const res = await fetch("/api/voice/status")
+      const res = await personFetch("/api/voice/status")
       const data = await res.json()
       
       if (data.error_detail) {
@@ -375,7 +375,7 @@ export function VoiceRecorder({ onTranscript, onRecordingChange, disabled, model
       if (warmPollRef.current) clearInterval(warmPollRef.current)
       warmPollRef.current = setInterval(async () => {
         try {
-          const r = await fetch("/api/voice/status")
+          const r = await personFetch("/api/voice/status")
           const d = await r.json()
           
           if (d.error_detail) {
@@ -396,7 +396,7 @@ export function VoiceRecorder({ onTranscript, onRecordingChange, disabled, model
     } catch {
       await beginRecording()
     }
-  }, [state, warmPhase, beginRecording, stopRecording, startWarmProgress, stopWarmProgress])
+  }, [state, warmPhase, beginRecording, stopRecording, startWarmProgress, stopWarmProgress, personFetch])
 
   // Cleanup
   React.useEffect(() => {

@@ -3,18 +3,20 @@ import * as React from "react"
 import Link from "next/link"
 import { Crosshair, ArrowRight } from "lucide-react"
 import { fetchOverview, type FocusOverview } from "@/lib/focus"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 const LOAD_COLOUR = ["transparent", "#fbbf24", "#f97316", "#f43f5e"]
 const ROT_COLOUR = ["transparent", "#c4b5fd", "#8b5cf6", "#5b21b6"]
 
 /** Insights card for stimulation signals. Renders nothing at all unless the entries carry a signal or a plan is running. */
 export function FocusSignalCard() {
+  const personFetch = usePersonFetch()
   const [data, setData] = React.useState<FocusOverview | null>(null)
   React.useEffect(() => {
     let cancelled = false
-    fetchOverview().then(d => { if (!cancelled) setData(d) })
+    fetchOverview(personFetch).then(d => { if (!cancelled) setData(d) })
     return () => { cancelled = true }
-  }, [])
+  }, [personFetch])
   if (!data || !data.active) return null
 
   const top = data.topBehaviours.slice(0, 3)

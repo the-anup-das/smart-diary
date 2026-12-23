@@ -2,6 +2,7 @@
 import * as React from "react"
 import Link from "next/link"
 import { GitMerge, X, ChevronRight } from "lucide-react"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface DueDecision {
   id: string
@@ -14,6 +15,7 @@ interface DueDecision {
  * loop: compare what they expected with what actually happened.
  */
 export function DecisionNudge() {
+  const personFetch = usePersonFetch()
   const [due, setDue] = React.useState<DueDecision[]>([])
   const [visible, setVisible] = React.useState(true)
 
@@ -23,7 +25,7 @@ export function DecisionNudge() {
       setVisible(false)
       return
     }
-    fetch("/api/decisions")
+    personFetch("/api/decisions")
       .then(res => res.json())
       .then((decisions: any[]) => {
         if (!Array.isArray(decisions)) return
@@ -38,7 +40,7 @@ export function DecisionNudge() {
         )
       })
       .catch(() => {})
-  }, [])
+  }, [personFetch])
 
   function dismiss() {
     sessionStorage.setItem("decision_nudge_dismissed", "1")

@@ -1,5 +1,6 @@
 import * as React from "react"
 import type { Person } from "./currentUser"
+import { fetcherWith } from "./fetcher"
 import { sendAs } from "./sendAs"
 
 /** Whose pages these are. SignedIn starts all of them again for another person. */
@@ -11,4 +12,10 @@ export const usePerson = () => React.useContext(PersonContext)
 export function usePersonFetch(): typeof fetch {
   const person = usePerson()
   return React.useMemo(() => sendAs(person), [person])
+}
+
+/** The same for useSWR. */
+export function usePersonFetcher() {
+  const personFetch = usePersonFetch()
+  return React.useMemo(() => fetcherWith(personFetch), [personFetch])
 }

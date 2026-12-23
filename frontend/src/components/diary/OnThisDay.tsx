@@ -3,6 +3,7 @@ import * as React from "react"
 import { CalendarHeart, X } from "lucide-react"
 import { localDay } from "@/lib/day"
 import { getMoodHex } from "@/lib/mood"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface Memory {
   id: string
@@ -13,15 +14,16 @@ interface Memory {
 }
 
 export function OnThisDay() {
+  const personFetch = usePersonFetch()
   const [memories, setMemories] = React.useState<Memory[]>([])
   const [visible, setVisible] = React.useState(true)
 
   React.useEffect(() => {
-    fetch(`/api/entries/on-this-day?date=${localDay()}`)
+    personFetch(`/api/entries/on-this-day?date=${localDay()}`)
       .then(res => res.json())
       .then(data => setMemories(data.memories || []))
       .catch(() => {})
-  }, [])
+  }, [personFetch])
 
   if (memories.length === 0 || !visible) return null
 

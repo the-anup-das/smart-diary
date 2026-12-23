@@ -19,12 +19,12 @@ export function MemorySettings() {
   const [report, setReport] = React.useState<EgressReport | null>(null)
 
   React.useEffect(() => {
-    void Promise.all([loadMemoryStatus(), fetchFresh<EgressReport>("/api/ai/egress")]).then(([loaded, report]) => {
+    void Promise.all([loadMemoryStatus(personFetch), fetchFresh<EgressReport>("/api/ai/egress", personFetch)]).then(([loaded, report]) => {
       setStatus(loaded)
       setReport(report)
       setLoading(false)
     })
-  }, [])
+  }, [personFetch])
 
   const running = status?.rebuild.state === "running"
   React.useEffect(() => {
@@ -35,8 +35,9 @@ export function MemorySettings() {
         setStatus((before) => withRebuild(before, next))
       },
       () => setSilent(true),
+      () => loadMemoryStatus(personFetch),
     )
-  }, [running])
+  }, [running, personFetch])
 
   const handleRebuild = async () => {
     if (!status || !window.confirm(REBUILD_QUESTION)) return
@@ -47,7 +48,7 @@ export function MemorySettings() {
       setStatus({ ...status, rebuild: { state: "running", done: 0, total: answer.total, error: null } })
     } else {
       // It may be running all the same: started in another tab, or the answer was lost.
-      const now = await loadMemoryStatus()
+      const now = await loadMemoryStatus(personFetch)
       if (now) setStatus(now)
       if (now?.rebuild.state !== "running") setError(answer.error)
     }

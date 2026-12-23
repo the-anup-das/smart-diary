@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react"
 import { motion } from "framer-motion"
 import { Coins, Zap, Activity, Info, BarChart3 } from "lucide-react"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface UsageStats {
   prompt_tokens: number
@@ -18,11 +19,12 @@ interface UsageStats {
 }
 
 export function UsageDashboard() {
+  const personFetch = usePersonFetch()
   const [stats, setStats] = useState<UsageStats | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    fetch("/api/user/usage")
+    personFetch("/api/user/usage")
       .then(res => res.json())
       .then(data => {
         if (data.success) {
@@ -34,7 +36,7 @@ export function UsageDashboard() {
         console.error("Failed to fetch usage stats:", err)
         setLoading(false)
       })
-  }, [])
+  }, [personFetch])
 
   if (loading) {
     return (

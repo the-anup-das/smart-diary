@@ -68,7 +68,7 @@ function ProfileDetails() {
   const hideMessageRef = React.useRef<ReturnType<typeof setTimeout>>(undefined)
 
   React.useEffect(() => {
-    fetch("/api/users/me")
+    personFetch("/api/users/me")
       .then(res => res.json())
       .then(data => {
         if (!data.detail) {
@@ -83,7 +83,7 @@ function ProfileDetails() {
         console.error(err)
         setLoading(false)
       })
-  }, [])
+  }, [personFetch])
 
   /** Sends the name or email if edited. True when there was nothing to send or the server accepted it. */
   const saveProfile = async () => {

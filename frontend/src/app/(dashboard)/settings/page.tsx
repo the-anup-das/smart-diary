@@ -9,6 +9,7 @@ import { UsageDashboard } from "@/components/settings/UsageDashboard"
 import { TargetsSettings } from "@/components/settings/TargetsSettings"
 import { ServerSettings } from "@/components/settings/ServerSettings"
 import { loadServerSettings } from "@/lib/serverSettings"
+import { usePersonFetch } from "@/lib/usePersonFetch"
 import { User, Palette, Brain, Shield, Coins, Target, Server } from "lucide-react"
 
 export default function SettingsPage() {
@@ -17,12 +18,13 @@ export default function SettingsPage() {
 }
 
 function Settings() {
+  const personFetch = usePersonFetch()
   const [chosenTab, setActiveTab] = React.useState(useSearchParams().get("tab") ?? "profile");
   const [isOwner, setIsOwner] = React.useState(false);
 
   React.useEffect(() => {
-    loadServerSettings().then(server => setIsOwner(server?.role === "owner"));
-  }, []);
+    loadServerSettings(personFetch).then(server => setIsOwner(server?.role === "owner"));
+  }, [personFetch]);
 
   const tabs = [
     { id: "profile", label: "Profile", icon: User },
