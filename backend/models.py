@@ -1,5 +1,7 @@
 from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Text, JSON, Boolean, Index, text
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import relationship
+from sqlalchemy.sql.functions import FunctionElement
 from datetime import datetime
 import uuid
 from database import Base
@@ -12,6 +14,19 @@ def _entry_day_default(context):
     """The UTC date of the row's timestamp, for code that does not set the day itself."""
     stamp = context.get_current_parameters().get("date")
     return stamp.strftime("%Y-%m-%d") if stamp else days.utc_today()
+
+class utc_day(FunctionElement):
+    """The current UTC date as YYYY-MM-DD, worked out by the database."""
+    type = String()
+    inherit_cache = True
+
+@compiles(utc_day, "postgresql")
+def _utc_day_postgresql(element, compiler, **kw):
+    return "to_char(timezone('utc', now()), 'YYYY-MM-DD')"
+
+@compiles(utc_day, "sqlite")
+def _utc_day_sqlite(element, compiler, **kw):
+    return "strftime('%Y-%m-%d', 'now')"
 
 class User(Base):
     __tablename__ = "users"
@@ -29,8 +44,10 @@ class JournalEntry(Base):
     user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     content = Column(Text, nullable=False)
     date = Column(DateTime, default=datetime.utcnow, index=True)
-    entry_day = Column(String(10), nullable=False, index=True, default=_entry_day_default)  # the writer's local day
-    version = Column(Integer, nullable=False, default=1)  # goes up with each change to the content
+    # The database defaults are for the previous version of the app, which can run on this schema but
+    # does not know these two columns.
+    entry_day = Column(String(10), nullable=False, index=True, default=_entry_day_default, server_default=utc_day())  # the writer's local day
+    version = Column(Integer, nullable=False, default=1, server_default=text("1"))  # goes up with each change to the content
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     is_deleted = Column(Boolean, default=False, index=True)

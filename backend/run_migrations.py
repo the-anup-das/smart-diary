@@ -127,6 +127,6 @@ def ensure_schema_or_exit(engine, allow_stale: bool) -> None:
     for problem in problems:
         print(f"  - {problem}")
     if not allow_stale:
-        print("Your data has not been changed. Restore the previous image version, "
-              "or set ALLOW_STALE_SCHEMA=true to start anyway.")
+        print("Your data has not been changed. Restore the previous version of both the backend and the frontend image "
+              "and reload open pages, or set ALLOW_STALE_SCHEMA=true to start anyway.")
         raise SystemExit(1)

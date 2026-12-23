@@ -393,6 +393,17 @@ def test_tables_without_a_revision_reach_the_current_schema(empty_database, make
         assert rows(c, "select id, journal_entry_id, mood_score from feedback_reports") == [("report", "a", 8)]
 
 
+def test_the_previous_version_can_still_save(old_database):
+    """It does not know the two new columns, so its inserts leave them out."""
+    run_migrations.run_migrations()
+    before = datetime.utcnow().date().isoformat()
+    with old_database.begin() as c:
+        add_entry(c, "later", "written after going back")
+        [(day, version)] = rows(c, "select entry_day, version from journal_entries where id = 'later'")
+    assert before <= day <= datetime.utcnow().date().isoformat()
+    assert version == 1
+
+
 def test_downgrade_restores_the_old_schema(old_database):
     before = describe_old(old_database)
     run_migrations.run_migrations()
@@ -441,8 +452,8 @@ def test_ensure_schema_exits_unless_allowed(engine_without_index, capsys):
     assert capsys.readouterr().out == (
         "[migrations] The database is missing changes this version needs, so the app will not start:\n"
         f"  - {problem}\n"
-        "Your data has not been changed. Restore the previous image version, "
-        "or set ALLOW_STALE_SCHEMA=true to start anyway.\n"
+        "Your data has not been changed. Restore the previous version of both the backend and the frontend image "
+        "and reload open pages, or set ALLOW_STALE_SCHEMA=true to start anyway.\n"
     )
 
     ensure_schema_or_exit(engine_without_index, allow_stale=True)  # no raise

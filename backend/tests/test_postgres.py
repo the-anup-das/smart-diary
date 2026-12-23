@@ -187,6 +187,20 @@ def test_migrating_an_old_database_keeps_every_word(old_database, migrate):
         ("report", "morning", 8, ["चाय"])]
 
 
+@pytest.mark.parametrize("server_zone", ["Pacific/Kiritimati", "Pacific/Pago_Pago"])
+def test_the_previous_version_can_still_save(old_database, migrate, server_zone):
+    """Its inserts leave out the two new columns. At any moment, one of these zones is on another day than UTC."""
+    migrate(old_database)
+    with old_database.begin() as c:
+        c.execute(text(f"set time zone '{server_zone}'"))
+        before = datetime.utcnow().date().isoformat()
+        add_entry(c, "later", "written after going back", user_id="user-2")
+        after = datetime.utcnow().date().isoformat()
+    [(day, version)] = rows(old_database, "select entry_day, version from journal_entries where id = 'later'")
+    assert before <= day <= after
+    assert version == 1
+
+
 def test_a_migrated_database_matches_a_fresh_one(old_database, new_database, migrate):
     migrate(old_database)
     fresh = new_database()

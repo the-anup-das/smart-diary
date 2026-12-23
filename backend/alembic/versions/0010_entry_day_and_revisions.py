@@ -21,6 +21,13 @@ depends_on = None
 
 COLUMNS = {"entry_day": sa.String(10), "version": sa.Integer()}
 
+# The current UTC date. With this default and the one for version, the previous version of the app can
+# still save on this schema: it does not know the two columns and leaves them out.
+UTC_DAY = {
+    "postgresql": "to_char(timezone('utc', now()), 'YYYY-MM-DD')",
+    "sqlite": "(strftime('%Y-%m-%d', 'now'))",
+}
+
 
 def _create_index_if_missing(name, table, columns, **options):
     if name not in {i["name"] for i in sa.inspect(op.get_bind()).get_indexes(table)}:
@@ -53,10 +60,12 @@ def upgrade():
 
     nullable = {c["name"] for c in sa.inspect(conn).get_columns("journal_entries") if c["nullable"]}
     if nullable & COLUMNS.keys():
+        # The defaults come after the backfill, or old entries would get today's date.
+        defaults = {"entry_day": sa.text(UTC_DAY[conn.dialect.name]), "version": sa.text("1")}
         # A plain ALTER on PostgreSQL; SQLite has to rebuild the table.
         with op.batch_alter_table("journal_entries") as batch:
             for name, column_type in COLUMNS.items():
-                batch.alter_column(name, existing_type=column_type, nullable=False)
+                batch.alter_column(name, existing_type=column_type, nullable=False, server_default=defaults[name])
 
     _create_index_if_missing("ix_journal_entries_entry_day", "journal_entries", ["entry_day"])
     _create_index_if_missing(
