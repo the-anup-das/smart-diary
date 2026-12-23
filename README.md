@@ -321,6 +321,37 @@ Notebook provides a built-in JSON archive system located in **Settings > Data & 
 - **Export:** Downloads a complete JSON file containing all your entries, AI feedback, and open loops.
 - **Import:** Allows you to restore your library from a JSON archive. This is useful for moving to a new server or recovering from a data loss. *Note: Importing will merge data with your current entries.*
 
+### Back Up Before You Upgrade
+The version that adds "Earlier versions" to History changes your database the first time it starts. Make a backup first.
+
+The database container is `diary-postgres` with `docker-compose.yml`, `diary-db` with `docker-compose.nas.yml` and `notebook-db` on OpenMediaVault. Use your name in the commands below, and your own user and database name if you changed them.
+
+```bash
+docker exec diary-postgres pg_dump -U diary_user -d diary_db -Fc -f notebook.dump
+docker cp diary-postgres:notebook.dump .
+```
+
+What changes:
+- **Each day has one entry.** If a day had several, the one saved last stays. If they were saved within a minute of each other, the longest stays. The others are not lost: in **History**, open the entry and look under **Earlier versions**.
+- **Old entries are given a day.** Until now the app counted days in UTC, so something you wrote at 2 in the morning could sit on the day before. To use your own days, set `DIARY_TIMEZONE`, for example `DIARY_TIMEZONE=Asia/Kolkata`, **before** you start the new version. It is only read during this upgrade. If two old entries then fall on the same day, they become one as described above.
+
+### Go Back to the Previous Version
+Go back with **both** the backend and the frontend image, then reload every open page. On OpenMediaVault, set `VERSION` in `notebook.env` to the release you had, for example `v0.1.6`. With `docker-compose.nas.yml`, replace `latest` in both image names.
+
+Your entries stay, and the earlier versions are there again when you upgrade. While you are on the previous version, write only the current day's entry. **Do not fill in past days or import an archive:** the previous version would file those entries under today, and saving today's entry can then fail.
+
+To undo the upgrade completely, restore the backup. This removes everything written since you made it.
+
+```bash
+docker stop diary-backend        # notebook-backend on OpenMediaVault
+docker cp notebook.dump diary-postgres:notebook.dump
+docker exec diary-postgres dropdb -U diary_user --force diary_db
+docker exec diary-postgres createdb -U diary_user diary_db
+docker exec diary-postgres pg_restore -U diary_user -d diary_db notebook.dump
+```
+
+Then start the previous version of both images. If you start the new version instead, it upgrades the restored database again.
+
 ---
 
 ## 📁 Project Structure
