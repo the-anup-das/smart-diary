@@ -82,6 +82,14 @@ def test_prices_in_the_environment_file_are_used(client, cloud_rows, monkeypatch
     assert cost(client) == (True, 2.0, FROM_ENVIRONMENT)
 
 
+def test_blank_prices_as_the_compose_files_pass_them_are_no_prices(client, cloud_rows, db_session, monkeypatch):
+    monkeypatch.setenv("CLOUD_PRICE_IN_PER_M", "")
+    monkeypatch.setenv("CLOUD_PRICE_OUT_PER_M", "")
+    assert cost(client) == (False, None, NOT_KNOWN)
+    save_prices(db_session, price_in_per_m=2.0, price_out_per_m=8.0)
+    assert cost(client) == (True, 6.0, FROM_PRICES)
+
+
 def test_the_note_names_settings_once_a_price_is_saved_there(client, cloud_rows, db_session, monkeypatch):
     monkeypatch.setenv("CLOUD_PRICE_IN_PER_M", "1")
     monkeypatch.setenv("CLOUD_PRICE_OUT_PER_M", "2")

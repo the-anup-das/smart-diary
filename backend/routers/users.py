@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status, Response
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
@@ -172,6 +172,7 @@ def patch_preferences(data: PreferencesPatch, user_id: str = Depends(verify_sess
 @router.delete("/api/users/me")
 def delete_me(
     response: Response,
+    later: BackgroundTasks,
     named: Optional[str] = Query(None, alias="user_id"),  # whose account the page shows; old pages do not say
     user_id: str = Depends(verify_session),
     db: Session = Depends(get_db),
@@ -188,7 +189,8 @@ def delete_me(
         db.flush()
         name_next_owner(db)  # the people who stay are not left without an owner
     db.commit()
-    memory_service.forget_person(user_id)
+    # After the answer: the memory store can take seconds, and until then the page cannot tell the other tabs.
+    later.add_task(memory_service.forget_person, user_id)
     response.delete_cookie("session")
     return {"success": True}
 

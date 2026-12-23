@@ -181,3 +181,31 @@ def test_the_store_is_the_one_in_the_environment(monkeypatch):
     assert (seen[0]["host"], seen[0]["port"]) == ("store", 7000) and seen[0]["timeout"] <= 10
     config, _ = memory_service.build_mem0_config({})
     assert (config["vector_store"]["config"]["host"], config["vector_store"]["config"]["port"]) == ("store", 7000)
+
+
+def test_the_answer_does_not_wait_for_the_store(db_session, client, monkeypatch):
+    """Until it comes, the page that deleted the account cannot tell the other tabs, which already find the session over."""
+    seen = []
+
+    class Answers:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            async def noted(message):
+                await send(message)
+                if message["type"] == "http.response.body":
+                    seen.append("answered")
+            await self.app(scope, receive, noted)
+
+    client.app.add_middleware(Answers)
+    monkeypatch.setattr(memory_service, "forget_person", lambda user_id: seen.append(f"forgot {user_id}"))
+    assert client.delete("/api/users/me").status_code == 200
+    assert seen == ["answered", f"forgot {ME}"]
+
+
+def test_an_account_that_is_not_deleted_keeps_its_memories(client, db_session, store):
+    before = left(store, ME), left(store, OTHER)
+    assert client.delete(f"/api/users/me?user_id={OTHER}").status_code == 401  # the page of someone who is no longer signed in
+    assert (left(store, ME), left(store, OTHER)) == before
+    assert db_session.query(models.User).count() == 2

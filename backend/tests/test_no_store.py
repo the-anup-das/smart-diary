@@ -1,5 +1,9 @@
 """No answer of the API may stay in a browser's HTTP cache, where the next person could read it."""
 import asyncio
+import os
+import re
+import subprocess
+import sys
 
 import pytest
 from fastapi import FastAPI, HTTPException, Response
@@ -77,3 +81,32 @@ def test_a_stream_is_passed_on_piece_by_piece():
 
     asyncio.run(NoStoreMiddleware(answer)({"type": "http", "path": "/api/chat"}, None, send))
     assert len(sent) == 3
+
+
+ASK_EVERY_ROUTE = """
+import re
+import main
+from fastapi.testclient import TestClient
+
+api = TestClient(main.app, raise_server_exceptions=False)
+asked = 0
+for route in main.app.routes:
+    if route.path.startswith("/api/"):
+        for method in route.methods:
+            answer = api.request(method, re.sub("{[^}]+}", "none", route.path))
+            asked += 1
+            if answer.headers.get("cache-control") != "no-store":
+                print("KEPT", method, route.path, answer.status_code)
+print("asked", asked)
+"""
+
+
+def test_no_route_of_the_app_is_left_out(tmp_path):
+    """The app as it starts, with every route it has. Nobody is signed in, so nothing is changed."""
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", ASK_EVERY_ROUTE], cwd=os.getcwd(), capture_output=True, text=True, timeout=120,
+        env={**os.environ, "DATABASE_URL": f"sqlite:///{tmp_path}/diary.db", "RATE_LIMIT_DISABLED": "true", "STT_BASE_URL": "", "QDRANT_HOST": ""},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "KEPT" not in result.stdout, result.stdout
+    assert int(re.search(r"asked (\d+)", result.stdout).group(1)) > 50
