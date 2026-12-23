@@ -14,10 +14,12 @@ mem0 fills in what it is not told from variables of its own, so every address an
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -27,12 +29,13 @@ from typing import Callable
 import server_settings
 from addresses import usable_address
 from http_clients import client_staying_at, directly_at_home
-from llm_router import NO_KEY, OPENAI_BASE_URL, ChoiceChanged, is_openai, probe_embedder, refusal, resolve_route, without_keys
+from llm_router import NO_KEY, OPENAI_BASE_URL, ChoiceChanged, is_openai, refusal, resolve_route, without_keys
 
 # mem0 reads this when it is imported, and sends usage statistics to its makers unless it is off.
 os.environ.setdefault("MEM0_TELEMETRY", "false")
 from mem0 import Memory  # noqa: E402
 from mem0.configs.base import mem0_dir  # noqa: E402
+from openai import OpenAI  # noqa: E402
 from qdrant_client import QdrantClient, models as qdrant  # noqa: E402
 
 _COLLECTION = "diary_memories"
@@ -42,6 +45,8 @@ _warned_external_embedder = False
 _forgotten: set[str] = set()  # people whose account was deleted since the start
 _people: dict[str, "_Person"] = {}
 _sizes: dict[tuple, int] = {}  # what embedders were found to return since the start, by embedder_in_use()
+_unanswered: dict[tuple, float] = {}  # when one was last asked for that in vain
+_ASK_AGAIN_S, _SIZE_WAIT_S = 60, 60  # a model at home can take a while to load
 WRONG_SIZE = "the vector size is not the one of the embedding model. The owner can correct it under Settings, Server, Memory indexing."
 _HISTORY_WAIT_S = 5.0
 
@@ -65,47 +70,75 @@ def _collection_name(embedding_model: str) -> str:
 
 def _collection_for(store: QdrantClient, embedder: tuple) -> str:
     """The collection of this embedder. Its name holds the size only where the plain name was taken by another size first, so
-    that the memories from before sizes were kept apart keep their name."""
-    plain, size = _collection_name(embedder[0]), _vector_size(embedder)
+    that the memories from before sizes were kept apart keep their name. No model's name leads to two underscores in a row.
+
+    It asks the embedder nothing. While the size is not known, it is one that holds something: the one of the size that is set, or
+    else the last one made.
+    """
+    plain, size = _collection_name(embedder[0]), _known_size(embedder)
     if size is None:
-        names = [collection.name for collection in store.get_collections().collections]
-        made = [name for name in names if re.fullmatch(rf"{re.escape(plain)}(_\d+)?", name)]
-        if len(made) < 2:  # there is nothing to choose between
-            return (made or [plain])[0]
-        size = _learn_size(embedder)
-        if size is None:
-            raise ConnectionError("the embedding model did not answer")
-    with_size = f"{plain}_{size}"
+        made = [name for name in _collections_of(store, embedder) if store.count(name).count]
+        return next((name for name in made if _size_of(store, name) == embedder[1]), made[-1] if made else plain)
+    with_size = f"{plain}__{size}"
     if store.collection_exists(with_size):
         return with_size
     return plain if not store.collection_exists(plain) or _size_of(store, plain) == size else with_size
+
+
+def _collections_of(store: QdrantClient, embedder: tuple) -> list[str]:
+    """What there is of this embedder in any size, the plain name first: the others were made after it."""
+    plain = re.escape(_collection_name(embedder[0]))
+    return sorted(collection.name for collection in store.get_collections().collections if re.fullmatch(rf"{plain}(__\d+)?", collection.name))
 
 
 def _size_of(store: QdrantClient, collection: str) -> int:
     return store.get_collection(collection).config.params.vectors.size
 
 
-def _vector_size(embedder: tuple) -> int | None:
-    """The size of an embedder's vectors: the one that is set, the usual model's, or the one it was found to have."""
-    model, dims, _ = embedder
-    return dims or (_DEFAULT_SIZE if model == _DEFAULT_EMBEDDING_MODEL else _sizes.get(embedder))
+def _known_size(embedder: tuple) -> int | None:
+    """The size of an embedder's vectors: the one it was found to have or, at OpenAI itself, the one that is set or its usual
+    model's. Any other server can call its model what it likes and return another size than it was asked for."""
+    model, dims, address = embedder
+    if embedder in _sizes or not is_openai(address):
+        return _sizes.get(embedder)
+    return dims or (_DEFAULT_SIZE if model == _DEFAULT_EMBEDDING_MODEL else None)
 
 
-def _learn_size(embedder: tuple) -> int | None:
-    """The same. If it is not known yet, the embedder is asked with one word. None if it cannot be asked or does not answer."""
-    size = _vector_size(embedder)
+def _learn_size(embedder: tuple, again: bool = False) -> int | None:
+    """The same. If it is not known yet, or was found out and is asked for again, the embedder is asked. None if it may not be asked
+    or does not answer, which is kept in mind for a while, so that not everybody waits for a server that is away."""
+    size = None if again and embedder in _sizes else _known_size(embedder)
     address, key = server_settings.current().embedder_endpoint()
     if size or embedder != embedder_in_use() or (address and not usable_address(address)) or (is_openai(address) and not key):
         return size
-    answer = probe_embedder(address, embedder[0], key or NO_KEY)
-    if answer["ok"]:
-        _sizes[embedder] = answer["dims"]
-    return _sizes.get(embedder)
+    if time.monotonic() - _unanswered.get(embedder, -math.inf) < _ASK_AGAIN_S:
+        return None
+    size = _ask_size(embedder, key or NO_KEY)
+    if size:
+        _sizes[embedder] = size
+    else:
+        _unanswered[embedder] = time.monotonic()
+    return size
+
+
+def _ask_size(embedder: tuple, key: str) -> int | None:
+    """Has one word embedded in the way mem0 does it, by a client that goes where the entries go."""
+    model, dims, address = embedder
+    http_client = client_staying_at(address, before_each=partial(_check_embedder, address), timeout=_SIZE_WAIT_S)
+    try:
+        with OpenAI(api_key=key, base_url=address, timeout=_SIZE_WAIT_S, max_retries=0, http_client=http_client) as client:
+            answer = client.embeddings.create(model=model, input="ok", encoding_format="float", **({"dimensions": dims} if dims else {}))
+        return len(answer.data[0].embedding) or None
+    except Exception as e:  # noqa: BLE001 - any server can be at the address
+        print(f"[MemoryService] The embedding model did not answer, so nothing is stored or found now: {_without_our_keys(e)[:300]}", flush=True)
+        return None
 
 
 def learn_size_again() -> None:
-    """Before a rebuild: the server at the same address may have another model now."""
-    _sizes.pop(embedder_in_use(), None)
+    """Before a rebuild: the server at the same address may have another model now, or be back. Until it answers, what was known
+    holds, because somebody else's rebuild can be under way."""
+    _unanswered.pop(embedder_in_use(), None)
+    _learn_size(embedder_in_use(), again=True)
 
 
 def is_off() -> bool:
@@ -126,7 +159,7 @@ def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
     settings = server_settings.current()
     embedder_address, embedder_key = settings.embedder_endpoint()
     embedding_model, dims = settings.embedding_model, settings.embedding_dims
-    size = _vector_size((embedding_model, dims, embedder_address or OPENAI_BASE_URL))
+    size = _known_size((embedding_model, dims, embedder_address or OPENAI_BASE_URL)) or dims
     embedder_config = {"model": embedding_model, "api_key": embedder_key or NO_KEY, "openai_base_url": embedder_address or OPENAI_BASE_URL}
     if dims:
         embedder_config["embedding_dims"] = dims
@@ -210,8 +243,9 @@ def _without_our_keys(error: Exception | str) -> str:
 
 
 def reset_clients() -> None:
-    """Forget the clients, so that the next use builds one from the settings in force."""
+    """Forget the clients, so that the next use builds one from the settings in force. A new key or address may get an answer."""
     _memory_clients.clear()
+    _unanswered.clear()
 
 
 def not_sent(preferences: dict | None = None, searching: bool = False) -> str | None:
@@ -412,7 +446,7 @@ def storing_problem(memory: OpenMemory | None, entry_text: str, preferences: dic
     if problem:
         return problem
     if not memory:
-        return "the embedding model did not answer." if _vector_size(embedder_in_use()) is None else "the memory store cannot be reached."
+        return "the embedding model did not answer." if _known_size(embedder_in_use()) is None else "the memory store cannot be reached."
     try:
         problem = "the embedding model did not answer."
         size = len(memory.mem0.embedding_model.embed(entry_text[:1000], "search"))  # one long entry must not stop the others
@@ -489,8 +523,10 @@ def delete_all_memories(user_id: str, embedder: tuple | None = None) -> bool:
     """Deletes what the memory of one embedder, by default the one in use, holds about someone. False if some may be left."""
     try:
         with _open_store() as store:
-            name = _collection_for(store, embedder or embedder_in_use())
-            for collection in (name, f"{name}_entities"):
+            embedder = embedder or embedder_in_use()
+            # With entries to store the size is known by now. Without any, nothing should be left in any of them.
+            names = [_collection_for(store, embedder)] if _known_size(embedder) else _collections_of(store, embedder)
+            for collection in [name + end for name in names for end in ("", "_entities")]:
                 if store.collection_exists(collection):
                     store.delete(collection, points_selector=qdrant.FilterSelector(filter=_about(user_id)))
         return True

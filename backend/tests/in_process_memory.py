@@ -11,7 +11,7 @@ import memory_service
 class Embedder:
     def __init__(self, dims=3):
         self.config, self.client = SimpleNamespace(embedding_dims=dims), _REPLACED
-        self.dims, self.failing, self.seen = dims, (), []
+        self.dims, self.failing, self.seen, self.sized = dims, (), [], []
 
     def embed(self, text, memory_action=None):
         self.seen.append(text)
@@ -53,6 +53,7 @@ def install(monkeypatch, dims=3):
     monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: parts.store)
     monkeypatch.setattr(main.EmbedderFactory, "create", lambda provider, config, store: parts.embedder)
     monkeypatch.setattr(main.LlmFactory, "create", lambda provider, config: parts.model)
+    monkeypatch.setattr(memory_service, "_ask_size", lambda *asked: parts.embedder.sized.append(asked) or parts.embedder.dims or None)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
     memory_service.reset_clients()
     return parts

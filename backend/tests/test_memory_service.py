@@ -61,6 +61,7 @@ def built(monkeypatch):
 
     monkeypatch.setattr(memory_service.Memory, "from_config", from_config)
     monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: QdrantClient(":memory:"))
+    monkeypatch.setattr(memory_service, "_ask_size", lambda *asked: 3)
     return _built
 
 
@@ -276,24 +277,17 @@ def test_what_stands_in_the_way_of_a_rebuild(mem0, monkeypatch, capfd, failure, 
 
 # ── A memory for every vector size ──────────────────────────────────────────
 
-NOMIC, NOMIC_3, NOMIC_5 = "diary_memories_nomic", "diary_memories_nomic_3", "diary_memories_nomic_5"
+OWN = "http://embed:8081/v1"
+NOMIC, NOMIC_3, NOMIC_5 = "diary_memories_nomic", "diary_memories_nomic__3", "diary_memories_nomic__5"
 
 
 @pytest.fixture()
 def nomic(mem0, monkeypatch):
-    """An embedder of one's own whose size nobody has set. `asked` are the times it was asked for its size."""
+    """An embedder of one's own whose size nobody has set. `embedder.sized` are the times it was asked for its size."""
     monkeypatch.setenv("EMBEDDING_MODEL", "nomic")
-    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://embed:8081/v1")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", OWN)
     monkeypatch.delenv("EMBEDDING_DIMS")
-    monkeypatch.setattr(memory_service, "_sizes", {})
-    mem0.asked = []
     mem0.model.answer = None  # one fact for each entry
-
-    def probe_embedder(address, model, api_key, **options):
-        mem0.asked.append((address, model, api_key))
-        return {"ok": bool(mem0.embedder.dims), "dims": mem0.embedder.dims}
-
-    monkeypatch.setattr(memory_service, "probe_embedder", probe_embedder)
     return mem0
 
 
@@ -310,42 +304,82 @@ def set_size(monkeypatch, mem0, dims):
     mem0.embedder.dims = dims
 
 
+def restart():
+    memory_service._sizes.clear()
+    memory_service.reset_clients()
+
+
 def test_the_size_is_learned_before_the_first_entry_is_stored(nomic):
     assert remember() is True and remember("Lunch") is True
     memory_service.open_memory({}).mem0.entity_store  # mem0 makes the one for names when it needs it
     assert size(nomic.store, NOMIC) == size(nomic.store, f"{NOMIC}_entities") == 3 and collections(nomic.store) == {NOMIC}
-    assert nomic.asked == [("http://embed:8081/v1", "nomic", "sk-secret")]  # once, with what the environment file pairs with it
+    assert nomic.embedder.sized == [(("nomic", None, OWN), "sk-secret")]  # once, with what the environment file pairs with it
 
 
-def test_an_unusable_collection_from_before_is_left_alone(nomic):
+@pytest.mark.parametrize("model, plain", [("nomic", NOMIC), ("text-embedding-3-small", "diary_memories")])
+def test_an_unusable_collection_from_before_is_left_alone(nomic, monkeypatch, model, plain):
     """It was made with a guessed size, so nothing could be stored in it."""
-    fill(nomic.store, NOMIC, 1536)
+    monkeypatch.setenv("EMBEDDING_MODEL", model)
+    fill(nomic.store, plain, 1536)
     assert remember() is True
-    assert collections(nomic.store) == {NOMIC, NOMIC_3} and memory_service.count_memories("user-1") == 1
+    assert collections(nomic.store) == {plain, f"{plain}__3"} and memory_service.count_memories("user-1") == 1
 
 
-def test_without_an_answer_no_collection_is_made(nomic, capfd):
-    nomic.embedder.dims = 0
-    assert remember() is False and memory_service.search_memories("user-1", "sister") == ""
-    assert problem() == "the embedding model did not answer." and collections(nomic.store) == set()
-    nomic.embedder.dims = 3
-    assert remember() is True and size(nomic.store, NOMIC) == 3
-
-
-def test_the_size_that_is_set_and_the_usual_one_are_not_asked_for(nomic, monkeypatch, capfd):
-    monkeypatch.setenv("EMBEDDING_DIMS", "3")
-    assert remember() is True
+def test_openais_own_model_is_not_asked(mem0, monkeypatch, capfd):
+    """Its size is known, and so is one that is set for another model there."""
     monkeypatch.delenv("EMBEDDING_DIMS")
-    monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-3-small")
     memory_service.open_memory()
-    assert nomic.asked == [] and size(nomic.store, "diary_memories") == 1536
+    assert size(mem0.store, "diary_memories") == 1536
+    monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-3-large")
+    monkeypatch.setenv("EMBEDDING_DIMS", "256")
+    memory_service.open_memory()
+    assert size(mem0.store, "diary_memories_text_embedding_3_large") == 256 and mem0.embedder.sized == []
+
+
+def test_what_a_server_returns_counts_more_than_what_is_set(nomic, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_DIMS", "8")
+    assert problem() is None and remember() is True and size(nomic.store, NOMIC) == 3
+    restart()
+    assert memory_service.count_memories("user-1") == 1  # before it is asked again
 
 
 def test_an_embedder_that_may_not_be_asked_is_not(nomic, monkeypatch, capfd):
     monkeypatch.delenv("OPENAI_API_KEY")
     monkeypatch.setenv("EMBEDDING_BASE_URL", "https://api.openai.com/v1")
     assert memory_service.open_memory({"ai_mode": "local"}) is None and memory_service.count_memories("user-1") == 0
-    assert nomic.asked == [] and collections(nomic.store) == set()
+    assert nomic.embedder.sized == [] and collections(nomic.store) == set()
+
+
+def test_without_an_answer_no_collection_is_made_and_nobody_waits_twice(nomic, monkeypatch, capfd):
+    now = [1000.0]
+    monkeypatch.setattr(memory_service.time, "monotonic", lambda: now[0])
+    nomic.embedder.dims = 0
+    assert remember() is False and memory_service.search_memories("user-1", "sister") == ""
+    assert problem() == "the embedding model did not answer." and collections(nomic.store) == set()
+    assert len(nomic.embedder.sized) == 1
+    nomic.embedder.dims = 3
+    now[0] += 59
+    assert remember() is False
+    now[0] += 2
+    assert remember() is True and size(nomic.store, NOMIC) == 3 and len(nomic.embedder.sized) == 2
+
+
+@pytest.mark.parametrize("change", [memory_service.reset_clients, memory_service.learn_size_again])
+def test_after_a_change_of_settings_and_for_a_rebuild_it_is_asked_at_once(nomic, capfd, change):
+    nomic.embedder.dims = 0
+    assert remember() is False
+    nomic.embedder.dims = 3
+    change()
+    assert remember() is True
+
+
+def test_asking_again_keeps_what_was_known_until_there_is_an_answer(nomic, monkeypatch):
+    remember()
+    _, before = memory_service.build_mem0_config({})
+    during = []
+    monkeypatch.setattr(memory_service, "_ask_size", lambda *asked: during.append(memory_service.build_mem0_config({})[1]) or None)
+    memory_service.learn_size_again()
+    assert during == [before] and memory_service.build_mem0_config({})[1] == before and remember("Lunch") is True
 
 
 def test_another_size_starts_a_memory_of_its_own_and_going_back_finds_the_first(nomic, monkeypatch):
@@ -362,12 +396,30 @@ def test_an_existing_memory_of_the_right_size_keeps_its_name(nomic):
     assert remember() is True and collections(nomic.store) == {NOMIC} and memory_service.count_memories("user-1") == 2
 
 
-def test_after_a_restart_the_one_memory_there_is_is_counted_without_asking(nomic):
+def test_two_models_never_share_a_memory(nomic, monkeypatch):
+    """One has the size of the other in its name."""
+    fill(nomic.store, NOMIC, 1536)
+    assert remember("from nomic") is True
+    monkeypatch.setenv("EMBEDDING_MODEL", "nomic-3")
+    assert remember("from nomic-3") is True
+    assert facts(nomic.store, "user-1", NOMIC_3) == [("Fact: from nomic", "2026-12-20")]
+    assert facts(nomic.store, "user-1", "diary_memories_nomic_3") == [("Fact: from nomic-3", "2026-12-20")]
+
+
+def test_no_model_name_makes_the_separator():
+    names = ["nomic--768", "nomic__768", "a" * 39 + "-_768", "__768", "Größe 768", "x" * 38 + "--768"]
+    assert not any("__" in memory_service._collection_name(name) for name in names)
+
+
+def test_counting_asks_the_embedder_nothing(nomic, capfd):
+    """The page asks for the number again and again, and the embedder can be away."""
+    assert memory_service.count_memories("user-1") == 0
     fill(nomic.store, NOMIC, 3, "user-1")
-    assert memory_service.count_memories("user-1") == 1 and nomic.asked == []
-    fill(nomic.store, NOMIC_5, 5, "user-1", "user-1")
-    nomic.embedder.dims = 5
-    assert memory_service.count_memories("user-1") == 2 and len(nomic.asked) == 1  # now it matters which
+    assert memory_service.count_memories("user-1") == 1
+    fill(nomic.store, NOMIC_5, 5, "user-1", "user-1", count=2)
+    assert memory_service.count_memories("user-1") == 4 and nomic.embedder.sized == []  # the one made later
+    remember()
+    assert memory_service.count_memories("user-1") == 2  # now it is known which
 
 
 def test_a_deletion_covers_the_memory_in_use_and_an_account_all_of_them(nomic, monkeypatch):
@@ -382,9 +434,8 @@ def test_a_deletion_covers_the_memory_in_use_and_an_account_all_of_them(nomic, m
     assert facts(nomic.store, "user-1", NOMIC) == facts(nomic.store, "user-1", NOMIC_5) == []
 
 
-@pytest.mark.parametrize("dims", [None, "8"])
-def test_a_size_that_is_not_the_embedders_is_said(mem0, monkeypatch, dims):
-    monkeypatch.setenv("EMBEDDING_DIMS", dims or "")
+def test_a_size_that_openai_does_not_return_is_said(mem0, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_DIMS", "8")
     assert problem() == "the vector size is not the one of the embedding model. The owner can correct it under Settings, Server, Memory indexing."
 
 

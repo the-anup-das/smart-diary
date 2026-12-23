@@ -360,7 +360,7 @@ In Windows PowerShell, write `curl.exe` instead of `curl` in the commands below.
 ```bash
 curl http://localhost:6333/collections
 ```
-`diary_memories` belongs to `text-embedding-3-small`, the usual cloud model. The others have their model's name at the end, such as `diary_memories_qwen3_embedding_0_6b`. If the same model was used with another vector size later, that memory has the size after the name, such as `diary_memories_qwen3_embedding_0_6b_512`. A name that ends in `_entities` belongs to the name before it, and goes or stays with it.
+`diary_memories` belongs to `text-embedding-3-small`, the usual cloud model. The others have their model's name at the end, such as `diary_memories_qwen3_embedding_0_6b`. If the same model was used with another vector size later, that memory has the size after the name, such as `diary_memories_qwen3_embedding_0_6b__512`, with two underscores. A name that ends in `_entities` belongs to the name before it, and goes or stays with it.
 
 **Touch only names that begin with `diary_memories`.** Everything else belongs to other programs or to mem0, the memory library.
 
@@ -369,7 +369,7 @@ curl http://localhost:6333/collections
 curl -X DELETE http://localhost:6333/collections/diary_memories
 curl -X DELETE http://localhost:6333/collections/diary_memories_entities
 ```
-If there was no `_entities`, the second answer says `false`. To remove the memory of another model that is no longer in use, put its name into both lines instead. Where a model has several names in the list, the one in use is the one with the vector size that **Server** shows; if no name has that size at the end, it is the one without a size.
+If there was no `_entities`, the second answer says `false`. To remove the memory of another model that is no longer in use, put its name into both lines instead. Where a model has several names in the list, the size decides which one is in use: press **Test** under **Memory indexing** to see it. If no name has that size at the end, it is the one without a size.
 
 If you removed the wrong one, restart the backend, and everyone rebuilds. Your entries are not touched.
 

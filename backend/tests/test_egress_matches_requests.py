@@ -113,6 +113,7 @@ def sent(monkeypatch):
             self.embedding_model.embed(query)
 
     monkeypatch.setattr(memory_service.Memory, "from_config", Memory)
+    monkeypatch.setattr(memory_service, "_ask_size", lambda *asked: 1)
     store = QdrantClient(":memory:")
     monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: store)
 

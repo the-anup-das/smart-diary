@@ -320,6 +320,7 @@ def mem0(world, monkeypatch):
             return {}
 
     monkeypatch.setattr(memory_service.Memory, "from_config", Memory)
+    monkeypatch.setattr(memory_service, "_ask_size", lambda *asked: 1)
     store = QdrantClient(":memory:")
     monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: store)
     world.answers[EMBEDDER] = lambda request: httpx.Response(200, json={"object": "list", "model": "m", "data": [{"object": "embedding", "index": 0, "embedding": [0.1]}]})

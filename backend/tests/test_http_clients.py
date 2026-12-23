@@ -1,4 +1,6 @@
 """Diary text goes to the address that was set and, when that server sends it on, no further than its own name."""
+import json
+
 import httpx
 import openai
 import pytest
@@ -110,6 +112,7 @@ def test_mem0_keeps_its_address_key_and_time_limits(monkeypatch):
     monkeypatch.setenv("EMBEDDING_API_KEY", "sk-embed")
     monkeypatch.setattr(main.VectorStoreFactory, "create", lambda provider, config: None)
     monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: QdrantClient(":memory:"))
+    monkeypatch.setattr(memory_service, "_ask_size", lambda *asked: 3)
     memory_service.reset_clients()
     memory = memory_service.get_memory({"ai_mode": "local"})
     memory_service.reset_clients()
@@ -125,3 +128,27 @@ def test_a_recording_is_not_sent_on(serve, monkeypatch):
     with pytest.raises(openai.APIConnectionError):
         voice._client().audio.transcriptions.create(model="m", file=("a.wav", b"voice"))
     assert set(asked) == {"http://stt:8000/v1/audio/transcriptions"}
+
+
+def test_an_embedder_is_asked_for_its_size_with_one_word(serve, monkeypatch, capsys):
+    """Where the entries go as well, also when that server moves on to https, and nowhere else."""
+    bodies = []
+
+    def answer(request):
+        if request.url.host == "moves":
+            return httpx.Response(307, headers={"Location": ELSEWHERE})
+        if request.url.scheme == "http":
+            return httpx.Response(308, headers={"Location": f"https://{request.url.host}{request.url.path}"})
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"object": "list", "model": "m", "data": [{"object": "embedding", "index": 0, "embedding": [0.1] * 7}]})
+
+    asked = serve(answer)
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://embed/v1")
+    assert memory_service._ask_size(("m", 7, "http://embed/v1"), "sk-1") == 7
+    assert asked == ["http://embed/v1/embeddings", "https://embed/v1/embeddings"]
+    assert bodies == [{"model": "m", "input": "ok", "encoding_format": "float", "dimensions": 7}]
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://moves/v1")
+    assert memory_service._ask_size(("m", None, "http://moves/v1"), "sk-1") is None
+    assert asked[2:] == ["http://moves/v1/embeddings"]
+    out = capsys.readouterr().out
+    assert "The embedding model did not answer" in out and "sk-1" not in out

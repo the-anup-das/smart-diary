@@ -26,6 +26,8 @@ import server_settings  # noqa: E402
 def nothing_saved_in_server_settings():
     """The settings snapshot lives as long as the process, so every test starts from the environment only."""
     server_settings.reset()
+    memory_service._sizes.clear()
+    memory_service.reset_clients()
 
 
 @pytest.fixture(autouse=True)

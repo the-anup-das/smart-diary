@@ -440,16 +440,35 @@ def test_an_entry_stored_for_another_embedder_meanwhile_is_still_stored_for_this
 def test_another_model_behind_the_same_address_gets_a_memory_of_its_own(mem0, diary, monkeypatch):
     """Nobody has set the size, and the server was started with another model. A rebuild asks again what it returns."""
     monkeypatch.delenv("EMBEDDING_DIMS")
-    monkeypatch.setattr(memory_service, "_sizes", {})
-    monkeypatch.setattr(memory_service, "probe_embedder", lambda *args, **options: {"ok": True, "dims": mem0.embedder.dims})
-    save(diary, embedding_model="nomic")
+    save(diary, embedding_model="nomic", embedding_base_url="http://embed:8081/v1")
     diary.analyse("2026-12-01", "first")
     diary.rebuild()
     mem0.embedder.dims = 5
     diary.rebuild()
     assert memory_rebuild.status(ME)["state"] == "done" and memory_service.count_memories(ME) == 1
-    assert (size(mem0.store, "diary_memories_nomic"), size(mem0.store, "diary_memories_nomic_5")) == (3, 5)
-    assert facts(mem0.store, ME, "diary_memories_nomic") == facts(mem0.store, ME, "diary_memories_nomic_5") == [("Fact: first", "2026-12-01")]
+    assert (size(mem0.store, "diary_memories_nomic"), size(mem0.store, "diary_memories_nomic__5")) == (3, 5)
+    assert facts(mem0.store, ME, "diary_memories_nomic") == facts(mem0.store, ME, "diary_memories_nomic__5") == [("Fact: first", "2026-12-01")]
+
+
+@pytest.mark.parametrize("dims", [None, "1536"])
+@pytest.mark.parametrize("before", ["repaired", "guessed"])
+def test_a_server_of_ones_own_with_the_usual_models_name(mem0, diary, monkeypatch, before, dims):
+    """Only EMBEDDING_BASE_URL was set, so the compose files add OpenAI's model name. The size can also have been set wrongly.
+    An earlier version made a collection for 1536 numbers, which an earlier rebuild may have made again in the right size."""
+    monkeypatch.setenv("EMBEDDING_DIMS", dims or "")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://embed:8081/v1")
+    monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-3-small")
+    fill(mem0.store, "diary_memories", 3 if before == "repaired" else 1536, *([ME] if before == "repaired" else []))
+    diary.analyse("2026-12-01", "first")
+
+    assert memory_service.ingest_diary_entry(ME, "first", "2026-12-01") is True
+    name = "diary_memories" if before == "repaired" else "diary_memories__3"
+    assert memory_service.count_memories(ME) == (2 if before == "repaired" else 1) == len(facts(mem0.store, ME, name))
+    diary.rebuild()
+    assert memory_rebuild.status(ME)["state"] == "done" and facts(mem0.store, ME, name) == [("Fact: first", "2026-12-01")]
+
+    memory_service._sizes.clear()  # a restart
+    assert memory_service.count_memories(ME) == 1
 
 
 def test_a_delete_that_fails_halfway_is_said(mem0, diary, monkeypatch, capfd):
