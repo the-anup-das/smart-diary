@@ -1,6 +1,9 @@
 /** Named in next.config.ts. */
 export const OFFLINE_CACHE = "api-cache"
 
+/** Holds when the pages were last deleted. The service worker reads it, see next.config.ts. */
+export const CLEARED_CACHE = "api-cache-cleared"
+
 /** The writer's own words, kept so that the editor can suggest them at once. */
 export const VOCABULARY_KEY = "vocab_cache_v1"
 
@@ -14,6 +17,13 @@ export async function clearOfflineCache(): Promise<void> {
     localStorage.removeItem(VOCABULARY_KEY)
   } catch {
     // The browser refuses access to its storage.
+  }
+  try {
+    // First, so that the service worker keeps no answer to a request from before.
+    const cleared = await caches.open(CLEARED_CACHE)
+    await cleared.put(`/${CLEARED_CACHE}`, new Response(`${Date.now()} ${Math.random()}`))
+  } catch {
+    // As below.
   }
   try {
     // Missing where the page is not served securely; nothing is kept there either.

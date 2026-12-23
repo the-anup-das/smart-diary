@@ -4,8 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { clearOfflineCache, dropFreshCopies, OFFLINE_CACHE, VOCABULARY_KEY } from "./offlineCache"
 
 type UrlPattern = (args: { url: URL; request: { method: string } }) => boolean
+type Step = "handlerWillStart" | "cacheWillUpdate" | "cacheDidUpdate"
+type Plugin = Record<Step, (event: object) => Promise<unknown>>
+type Route = { urlPattern: UrlPattern; options: { plugins: Plugin[] } }
 
-const pwa = vi.hoisted(() => ({ options: undefined as { workboxOptions: { runtimeCaching: { urlPattern: UrlPattern }[] } } | undefined }))
+const pwa = vi.hoisted(() => ({ options: undefined as { workboxOptions: { runtimeCaching: Route[] } } | undefined }))
 
 vi.mock("@ducanh2912/next-pwa", () => ({
   default: (options: typeof pwa.options) => {
@@ -42,6 +45,53 @@ describe("the offline cache", () => {
 
   it("keeps History, so that it can be read offline", async () => {
     expect(await isCached("/api/entries/history?skip=0&limit=50")).toBe(true)
+  })
+})
+
+describe("an answer that comes after the cache was cleared", () => {
+  /** The browser's caches, with text for what a real one holds. */
+  function fakeCaches() {
+    const all = new Map<string, Map<string, Response>>()
+    const open = async (name: string) => {
+      const cache = all.get(name) ?? new Map<string, Response>()
+      all.set(name, cache)
+      return { put: async (key: string, value: Response) => void cache.set(key, value), delete: async (key: string) => cache.delete(key) }
+    }
+    return {
+      all, open,
+      delete: async (name: string) => all.delete(name),
+      match: async (key: string, { cacheName }: { cacheName: string }) => all.get(cacheName)?.get(key)?.clone(),
+    }
+  }
+
+  /** One request through the service worker's route for the API, with `during` in the middle of a step. */
+  async function request(caches: ReturnType<typeof fakeCaches>, during: { waiting?: () => Promise<void>; writing?: () => Promise<void> } = {}) {
+    await import("../../next.config")
+    const [plugin] = pwa.options!.workboxOptions.runtimeCaching[0].options.plugins
+    // Rebuilt from text, as the worker gets it.
+    const run = (step: Step, event: object) => new Function(`return (${plugin[step]})`)()({ state, cacheName: OFFLINE_CACHE, request: "/api/insights", ...event })
+    const state = {}
+    await run("handlerWillStart", {})
+    await during.waiting?.()
+    const response = await run("cacheWillUpdate", { response: new Response("private") })
+    if (response) {
+      await during.writing?.()
+      await (await caches.open(OFFLINE_CACHE)).put("/api/insights", response)
+      await run("cacheDidUpdate", {})
+    }
+    return caches.all.get(OFFLINE_CACHE)?.has("/api/insights") ?? false
+  }
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("is not kept, however far its request had come", async () => {
+    const caches = fakeCaches()
+    vi.stubGlobal("caches", caches)
+    expect(await request(caches)).toBe(true)
+    expect(await request(caches, { waiting: clearOfflineCache })).toBe(false)
+    expect(await request(caches)).toBe(true)
+    expect(await request(caches, { writing: clearOfflineCache })).toBe(false)
+    expect(await request(caches)).toBe(true)
   })
 })
 

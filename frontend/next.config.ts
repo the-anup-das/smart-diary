@@ -40,6 +40,25 @@ const withPWA = withPWAInit({
           networkTimeoutSeconds: 4,
           expiration: { maxEntries: 64, maxAgeSeconds: 24 * 60 * 60 },
           cacheableResponse: { statuses: [200] },
+          // An answer to a request from before the cache was last cleared belongs to someone who has signed out.
+          // CLEARED_CACHE in lib/offlineCache.ts. Each function is copied as text, so none can share a helper.
+          plugins: [
+            {
+              handlerWillStart: async ({ state }) => {
+                const mark = await caches.match("/api-cache-cleared", { cacheName: "api-cache-cleared" });
+                state!.cleared = await mark?.text();
+              },
+              cacheWillUpdate: async ({ response, state }) => {
+                const mark = await caches.match("/api-cache-cleared", { cacheName: "api-cache-cleared" });
+                return (await mark?.text()) === state!.cleared ? response : null;
+              },
+              // It can also be cleared between that look and the writing.
+              cacheDidUpdate: async ({ cacheName, request, state }) => {
+                const mark = await caches.match("/api-cache-cleared", { cacheName: "api-cache-cleared" });
+                if ((await mark?.text()) !== state!.cleared) await (await caches.open(cacheName)).delete(request);
+              },
+            },
+          ],
         },
       },
       {
@@ -57,6 +76,15 @@ const withPWA = withPWAInit({
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  async headers() {
+    // Nothing may stay in the browser's HTTP cache, where the Back button finds it after a sign-out. The pages
+    // hold no diary text themselves, but one from that cache would not pass the middleware.
+    const headers = [{ key: 'Cache-Control', value: 'no-store' }];
+    return [
+      { source: '/api/:path*', headers },
+      { source: '/((?!_next/|.*\\.).*)', headers },
+    ];
+  },
   async rewrites() {
     return [
       {
