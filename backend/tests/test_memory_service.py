@@ -114,6 +114,16 @@ def test_a_change_of_settings_is_another_client(save, change, secrets):
     assert after != before and "sk-" not in before + after
 
 
+def test_local_mode_says_once_how_to_keep_the_memory_local_too(built, monkeypatch, capsys):
+    monkeypatch.setattr(memory_service, "_warned_external_embedder", False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    built({"ai_mode": "local"})
+    built({"ai_mode": "local", "local_llm_fallback": False})
+    out = capsys.readouterr().out
+    assert out.count("docker compose --profile local-embed up -d") == 1
+    assert "http://embed-server:8081/v1 under Settings, Server" in out and "EMBEDDING_BASE_URL" in out
+
+
 def test_a_failure_does_not_log_the_key(save, monkeypatch, capsys):
     save({}, {"cloud_api_key": "sk-secret"})
 

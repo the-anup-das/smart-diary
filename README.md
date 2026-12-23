@@ -10,7 +10,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.135+-green.svg)](https://fastapi.tiangolo.com)
 [![Docker](https://img.shields.io/badge/Docker-Compose-blue.svg)](https://docker.com)
 
-[Who It Is For](#-who-this-is-for) · [Architecture](#%EF%B8%8F-system-architecture) · [Decision Swarm](#-decision-swarm-architecture) · [3-Minute Reset](#-3-minute-reset-overthinking-antidote) · [Tech Stack](#-tech-stack) · [Getting Started](#-getting-started)
+[Who It Is For](#-who-this-is-for) · [Architecture](#%EF%B8%8F-system-architecture) · [Decision Swarm](#-decision-swarm-architecture) · [3-Minute Reset](#-3-minute-reset-overthinking-antidote) · [Tech Stack](#-tech-stack) · [Getting Started](#-getting-started) · [Your Own Model](#-your-own-model-local-ai) · [What Leaves Your Network](#-what-leaves-your-network)
 
 </div>
 
@@ -29,7 +29,7 @@ Notebook is for people searching for any of these, and finding that the usual ap
 - **voice journaling** with a self-hosted Whisper speech-to-text server
 - **chat with your journal** (RAG over your own entries) and a multi-agent **decision-making assistant**
 - an **Obsidian-style writing experience** with markdown shortcuts, Tab word completion, typewriter scrolling and focus mode
-- **privacy-first AI**: bring your own key, or point it at a local LLM so nothing ever leaves your network
+- **privacy-first AI**: bring your own key, or run the models yourself so that [nothing leaves your network](#-what-leaves-your-network)
 
 ## 🎯 What Problem We Solve
 *Journaling is powerful, but extracting long-term insights is tedious.* 
@@ -131,7 +131,7 @@ We have moved away from rigid, single-shot frameworks. The **Decision Junction**
 - **Self-healing migrations:** Alembic-managed schema that automatically adopts and repairs older installs at startup.
 - **Security:** JWT sessions, password reset (SMTP or log-link), auth rate limiting, single-purpose reset tokens.
 - **AI Quality Benchmarking:** integrated **DeepEval** suite for AI faithfulness and relevancy.
-- **Cost Transparency:** token tracking and estimated cost dashboard; **Test Connection** button for custom/local providers.
+- **Cost Transparency:** token tracking, and a cost estimate once you enter your provider's prices; a **Test** button for every provider.
 - **PWA Excellence:** offline-first editing, update prompts on new versions, installable on mobile with a bottom tab bar.
 - **NAS Optimized:** built for Synology/QNAP/Home Servers with x86 and ARM64 support.
 
@@ -205,7 +205,7 @@ We take the reliability and cost of AI seriously:
 
 - **DeepEval Integration:** We use industrial-grade evaluations to ensure the AI's advice is faithful to your diary and relevant to your needs.
 - **Token Efficiency:** All prompts are compressed for token efficiency, and identical entries are cached to ensure zero-cost re-analysis.
-- **Transparency Dashboard:** Track your exact token usage and estimated analysis costs directly in the Settings menu.
+- **Transparency Dashboard:** Track your exact token usage in Settings, with an estimate of the cost once the prices are entered under **Server**.
 
 ---
 
@@ -229,8 +229,8 @@ We take the reliability and cost of AI seriously:
 ## 🚀 Getting Started
 
 ### Prerequisites
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- An OpenAI API key (or local Ollama instance)
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/), or Docker 20.10 or newer with Docker Compose
+- An OpenAI API key, a key for another provider, or a model you run yourself. You can also add it later in Settings.
 
 ### 1. Clone & Setup
 ```bash
@@ -248,7 +248,11 @@ DATABASE_URL="postgresql://diary_user:diary_password@localhost:5432/diary_db"
 OPENAI_API_KEY="sk-proj-..."
 MEM0_DIR="/app/mem0_db"
 QDRANT_URL="http://qdrant:6333"
+
+# A long random text of your own, for example from: openssl rand -hex 32
+JWT_SECRET=super-secret-diary-key-you-should-change
 ```
+Without a cloud provider, leave `OPENAI_API_KEY` empty. The example counts as a key: your text would be sent to OpenAI, and only then refused.
 
 ### 3. Start everything
 ```bash
@@ -256,34 +260,34 @@ docker compose up --build
 ```
 This starts **PostgreSQL**, **Qdrant (Vector DB)**, **FastAPI**, and **Next.js**.
 
----
-
-## 🦙 Using Local Open-Source Models (LM Studio / Ollama)
-
-You don't have to rely on OpenAI! Notebook is fully compatible with local, open-source language models. By using tools like **LM Studio** or **Ollama**, you can run powerful models directly from your laptop or NAS for free and with 100% privacy.
-
-To configure Notebook to use a local model via **LM Link** or LM Studio's Local Server:
-
-1. Follow this comprehensive guide to get started: [Stop Paying for ChatGPT: Run Powerful Language Models From Your Laptop](https://medium.anuptechtips.com/stop-paying-for-chatgpt-run-powerful-language-models-from-your-laptop-9811219e0a63)
-2. In your `.env` file, update the following variables:
-
-```env
-# Point this to your LM Link URL or Local Network IP
-OPENAI_BASE_URL="http://your-local-ip:1234/v1" # or https://your-link.lmstudio.pro/v1
-OPENAI_API_KEY="lm-studio" # Not strictly checked, but cannot be empty
-
-# Update these to match the EXACT names of the models loaded in your local server
-CHAT_MODEL="llama-3.2-3b-instruct"
-EMBEDDING_MODEL="nomic-embed-text-v1.5"
-```
+### 4. Create your account
+Open http://localhost:3000 and register. **The first account is the owner**: only the owner sees **Settings > Server**, where the AI providers and sign-up are set. See [The Owner and Sign-Up](#the-owner-and-sign-up).
 
 ---
 
 ## ⚡ Your Own Model (Local AI)
 
-Every AI feature can run on a model you host: the fine-tuned 3B model this repository distils, or any OpenAI-compatible server such as llama.cpp, LM Studio, Ollama or vLLM. Pick **Cloud** or **Local** in Settings, enter the server URL and model name, test the connection, and optionally keep the cloud model as a fallback for when the local one fails or returns unusable output. The choice is per person and applies to analysis, chat, weekly reviews, reset scripts and decisions; every analysis records which model produced it, and the cost dashboard prices cloud tokens only.
+Every AI feature can run on a model you host: one in LM Studio or Ollama, the fine-tuned 3B model this repository distils, or any other server that speaks the OpenAI API.
 
-### Run the bundled server
+- **The owner** sets the servers for everyone under **Settings > Server**: the cloud model, the local model, the model that indexes the long-term memory, prices, and who may sign up. **Test** checks a server before you save.
+- **Each person** chooses **Cloud** or **Local** under **Settings > AI Preferences**, and whether to **Fall back to the cloud model** when the local one fails. The choice applies to analysis, chat, weekly reviews, reset scripts and decisions. Until someone chooses, the owner's defaults apply.
+
+Every analysis records which model produced it. The cost estimate counts cloud tokens only.
+
+### LM Studio or Ollama
+1. Load a model and start the server. It must accept requests from the network, not only from its own machine:
+   - **LM Studio:** turn on **Serve on Local Network** in the server settings.
+   - **Ollama on Linux:** set `OLLAMA_HOST=0.0.0.0` for its service and restart it.
+
+   Other devices on your network can then use the model too.
+2. In **Settings > Server**, under **Local model**, choose **LM Studio** or **Ollama**. If it runs on another machine than Notebook, choose **Custom** and enter its address, for example `http://192.168.1.20:1234/v1`.
+3. Enter the model name exactly as the server lists it. Press **Test**, then **Save**.
+4. In **Settings > AI Preferences**, choose **Local** and save. To make it the choice for everyone who has not chosen, turn on **Use the local model by default** under **Server**.
+
+New to local models? This guide starts from zero: [Stop Paying for ChatGPT: Run Powerful Language Models From Your Laptop](https://medium.anuptechtips.com/stop-paying-for-chatgpt-run-powerful-language-models-from-your-laptop-9811219e0a63).
+
+### Run the Bundled Server
+Choose **Bundled server** under **Settings > Server > Local model** after starting it.
 
 ```bash
 # CPU (a NAS is fine); the GGUF comes from the distillation pipeline
@@ -292,11 +296,91 @@ docker compose --profile local-ai up -d
 docker compose --profile local-ai-gpu up -d
 ```
 
-Server-wide defaults live in `.env` (`USE_LOCAL_LLM`, `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL`, `LOCAL_LLM_FALLBACK`); people can still override them in Settings. Long-term memory embeddings stay on the cloud embedder unless `EMBEDDING_BASE_URL` points at a local one; the app says so once in its log.
+### Keep the Long-Term Memory Local
+Chat, decisions and the 3-Minute Reset look things up in a long-term memory. A second, small model indexes it. **Until you set one of your own, the cloud provider does this, also for people who chose Local.**
 
-### Distil the model yourself
+`docker-compose.nas.yml` and Portainer have no long-term memory, because Qdrant is not part of that setup. Skip this section there.
+
+1. Download the model (640 MB) into the folder of the local models:
+   ```bash
+   mkdir -p data_pipeline/output
+   curl -L -o data_pipeline/output/Qwen3-Embedding-0.6B-Q8_0.gguf https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf
+   ```
+   On OpenMediaVault the folder is `/AppData/notebook/models`.
+2. Start it:
+   ```bash
+   docker compose --profile local-embed up -d
+   ```
+   On OpenMediaVault, in the folder with `compose.yaml`: `docker compose --env-file notebook.env --profile local-embed up -d`
+3. In **Settings > Server**, under **Memory indexing**, choose **Use my own server** and enter:
+   - Address: `http://embed-server:8081/v1`
+   - Model name: `qwen3-embedding-0.6b`
+
+   Press **Test**. It fills in the vector size, 1024. Then **Save**.
+4. **Each person rebuilds their own memory**, because the new one starts empty: **Settings > Data & Security > Rebuild memory**. This reads every analysed entry again with the model that person has chosen, so it can take long, and with a cloud model it costs tokens. If Notebook restarts meanwhile, start it again.
+
+To start the model together with everything else from now on, add `COMPOSE_PROFILES=local-embed` to the environment file. With the bundled server too, it is `COMPOSE_PROFILES=local-ai,local-embed`.
+
+- **Long entries:** one of more than 8,192 tokens, very roughly 6,000 English words, is not put into the memory. The diary keeps it as always.
+- **Little memory on the server?** Set a lower `EMBED_CTX`, for example `EMBED_CTX=2048`. The limit above falls with it.
+- **Another model:** put its file into the same folder, set `EMBED_GGUF` to the file name and `EMBED_POOLING` to what its page asks for (`last`, `mean` or `cls`), and give it another model name under **Server**.
+
+### Settings or Environment File
+The environment file (`.env`, or `notebook.env` on OpenMediaVault) holds the starting values, and `.env.example` lists them. **A value saved under Server wins.** **Use the environment file** under a value goes back to the one in the file. After a change in the file, run your `docker compose ... up -d` command again.
+
+**Keys** entered under **Server** are stored encrypted with `JWT_SECRET`, and no page shows them again.
+- Set a `JWT_SECRET` of your own before you save a key. The one in the example is public.
+- If you change it later, everyone signs in again, and you enter the keys again.
+- A database backup contains the encrypted keys. Whoever has the backup and your `JWT_SECRET` can read them, so do not keep the two together.
+
+### The Owner and Sign-Up
+The first account is the owner. If a Notebook with several accounts is upgraded, the owner is the person who has been writing in it the longest. To choose someone else, set their address in the environment file and start again:
+
+```env
+OWNER_EMAIL=you@example.com
+```
+
+- It takes effect at the next start. On a new Notebook, that address has to register first.
+- **Check whose account has this address before you set it.** Addresses are not verified, and whoever has it can change every server setting. With `docker-compose.yml`, this lists the accounts:
+  ```bash
+  docker exec diary-postgres psql -U diary_user -d diary_db -c "select email from users"
+  ```
+- Change the line whenever the owner changes their address in Settings.
+- Two addresses that differ only in capitals count as the same.
+
+**To close sign-up,** turn off **Allow new people to sign up** under **Settings > Server > Accounts**, or set `ALLOW_REGISTRATION=false`. Accounts that exist keep working, and the first account can always be created.
+
+### Distil the Model Yourself
 
 [`data_pipeline/`](./data_pipeline) generates synthetic journal entries with a multi-agent pipeline (writer, reviewer, editor, a teacher analyzer on the production prompt, a validator, and an independent judge whose critique repairs and steers later samples), builds deduplicated and stratified splits, fine-tunes a 3B model with Unsloth QLoRA, and scores everything, teacher candidates included, on a 40-entry golden set with pass/fail gates. See [`data_pipeline/README.md`](./data_pipeline/README.md).
+
+---
+
+## 🔒 What Leaves Your Network
+
+**Settings > AI Preferences** has a list with this name. It shows where your own text goes with the choice you have saved, for example `Reflections, chat, reviews and decisions → api.openai.com`. If everything stays at home, it says `Nothing. Every AI feature runs on your own network.`
+
+| In the list | When it is there | How to keep it at home |
+|---|---|---|
+| Reflections, chat, reviews and decisions | You use **Cloud**, or **Local** with the fallback. The fallback sends something only when your own model fails. | Choose **Local** and turn off **Fall back to the cloud model** |
+| Building long-term memory | You use **Cloud** | Choose **Local** |
+| Indexing long-term memory | Until the owner sets a server for it, also with **Local** | [Keep the Long-Term Memory Local](#keep-the-long-term-memory-local) |
+| Voice recordings | `STT_BASE_URL` points to a server elsewhere | The speech server that comes with Notebook runs at home |
+| Usage statistics of the memory library (mem0) | Only with `MEM0_TELEMETRY=true` | It is off by default |
+| Traces of your decisions (LangSmith) | Only with `LANGSMITH_TRACING_V2=true` or a similar line | It is off by default |
+| Password reset emails | `SMTP_HOST` is set to a server elsewhere | Without it, the reset link is in the backend's log |
+| Storing long-term memory, Storing your diary and account | Your Qdrant or PostgreSQL runs elsewhere | Both come with Notebook and run at home |
+
+Your own network means private addresses such as `192.168.1.20`, names without a dot, names that end in `.local`, `.lan`, `.internal` or `.home.arpa`, and Tailscale addresses (`100.64.0.0` to `100.127.255.255`). Any other name counts as outside, also if it leads to your home.
+
+**Pause AI Analysis** stops the analysis after **Save & Reflect**. Chat, decisions, the weekly review and the daily prompts still use the model you have chosen, the last two as soon as their page is opened.
+
+Not in the list:
+- **Pictures from websites:** an image pasted with an outside address is loaded from that website each time the entry is shown. The website sees that someone opened it, not your text.
+
+What the long-term memory keeps:
+- **Deleted entries:** facts learned from an entry you delete stay in the memory until you use **Settings > Data & Security > Rebuild memory**.
+- **Deleted accounts:** deleting an account removes all of its memories. If Qdrant cannot be reached at that moment, the backend's log says how to remove them.
 
 ---
 
@@ -322,7 +406,7 @@ Notebook provides a built-in JSON archive system located in **Settings > Data & 
 - **Import:** Allows you to restore your library from a JSON archive. This is useful for moving to a new server or recovering from a data loss. *Note: Importing will merge data with your current entries.*
 
 ### Back Up Before You Upgrade
-The version that adds "Earlier versions" to History changes your database the first time it starts. Make a backup first.
+This version changes your database the first time it starts: it adds "Earlier versions" to History, an owner, and the settings under **Server**. Make a backup first.
 
 The commands below are for `docker-compose.yml`. With another file, replace the two container names:
 
@@ -341,9 +425,11 @@ docker cp notebook.dump diary-postgres:check.dump
 docker exec diary-postgres sh -c "cmp notebook.dump check.dump && pg_restore -f /dev/null check.dump && echo The backup is good."
 ```
 
-**Go on only if the last line says `The backup is good.`** The backup is the file `notebook.dump` in the folder you are in. Copy it somewhere safe. It holds your whole diary, and anyone who has it can read it.
+**Go on only if the last line says `The backup is good.`** The backup is the file `notebook.dump` in the folder you are in. Copy it somewhere safe. It holds your whole diary, and anyone who has it can read it. API keys saved in Settings are in it too, encrypted with `JWT_SECRET`.
 
 ### Upgrade
+This version needs Docker 20.10 or newer. `docker version` shows which one you have.
+
 **Set your time zone first.** Until now the app counted days in UTC, so something you wrote at 2 in the morning could sit on the day before. The upgrade gives every old entry its day once, and this cannot be changed later. To use your own days, add a line such as `DIARY_TIMEZONE=Asia/Kolkata`:
 - in `.env`, next to the compose file, with `docker-compose.yml` or `docker-compose.nas.yml`
 - in `notebook.env` on OpenMediaVault
@@ -351,20 +437,52 @@ docker exec diary-postgres sh -c "cmp notebook.dump check.dump && pg_restore -f 
 
 Without it, days stay in UTC. If the name is misspelled, the app does not start and says so in its log, and nothing has changed. Correct the name and start the app the same way again.
 
+**If several people use your Notebook,** also add a line with the owner's address, such as `OWNER_EMAIL=you@example.com`. Otherwise the person who has been writing in it the longest becomes the owner. See [The Owner and Sign-Up](#the-owner-and-sign-up).
+
 **If you use `docker-compose.yml`,** keep this order. The app runs from the downloaded folder, so `git pull` alone can already start the upgrade.
 
 1. Make the backup described above.
 2. Stop the backend: `docker compose stop backend`
-3. Add `DIARY_TIMEZONE` to `.env`.
+3. Add `DIARY_TIMEZONE`, and `OWNER_EMAIL` if you need it, to `.env`.
 4. Get the new version: `git pull`
 5. Start it: `docker compose up --build -d`
 
-**With the other setups,** make the backup, set the time zone, then update both images as you usually do.
+If your `.env` has a `JWT_SECRET` of your own, everyone signs in again once: until now this setup did not use it.
+
+**With the other setups,** make the backup, add the same lines, then update both images as you usually do. With `docker-compose.nas.yml` or OpenMediaVault, get the new compose file too: the old one does not pass on the new settings.
 
 Afterwards **each day has one entry**. If a day had several, the one saved last stays. If they were saved within a minute of each other, the longest stays. The others are not lost: in **History**, open the entry and look under **Earlier versions**.
 
+**The local model is now one for the whole server.** Until now, each person could enter an address of their own.
+- If the owner used one, it becomes the address for everyone.
+- Everyone else who had one now uses the server's. Until the owner sets an address and a model under **Settings > Server**, their AI features show an error when that server does not answer, and their requests do not go to the cloud model instead. Only indexing the memory still uses the cloud provider, as before, until that [has its own server](#keep-the-long-term-memory-local).
+- Look at the log with `docker logs diary-backend`, or `notebook-backend` on OpenMediaVault. If it says that the owner's own local AI address is not used, enter that address under **Server**.
+
+**The cost estimate is hidden** until the owner enters prices under **Server**.
+
+**An old file with diary text:** the memory library kept recent entries as plain text in `~/.mem0/history.db`. In a container, Notebook empties this file at the first start. If you run the backend without Docker, the log names the file. Delete it, unless another program of yours uses mem0.
+
 ### Go Back to the Previous Version
 Go back to `v0.1.6`, with **both** the backend and the frontend. Some other releases do not exist for both.
+
+> [!WARNING]
+> `v0.1.6` knows neither **Local** nor the settings under **Server**. **It sends everyone's text to the cloud provider in the environment file,** also for people who chose Local. Some pages do this as soon as they are opened, and neither an empty key nor **Pause AI Analysis** stops it.
+
+If your text must not go there, point `v0.1.6` to your own server before you start it:
+- **`docker-compose.yml`:** save this as `docker-compose.override.yml` in the same folder, with your server's address and model name. Use an IP address. Delete the file when you return to the new version.
+  ```yaml
+  services:
+    backend:
+      environment:
+        - OPENAI_BASE_URL=http://192.168.1.20:1234/v1
+        - CHAT_MODEL=name-of-your-model
+        - MEM0_TELEMETRY=false
+  ```
+- **The other setups:** set `OPENAI_BASE_URL` and `CHAT_MODEL` in the environment file.
+
+On `v0.1.6`, anyone who can open the app can sign up. With `docker-compose.yml`, the memory library also sends usage statistics to its makers, unless you add the file above with its `MEM0_TELEMETRY` line.
+
+Then go back:
 
 - **`docker-compose.yml`:** run these three commands. To return to the new version later, use `git checkout main` in place of the second one.
   ```bash
@@ -378,10 +496,10 @@ Go back to `v0.1.6`, with **both** the backend and the frontend. Some other rele
 
 Then reload every open page of the app.
 
-Your entries stay, and the earlier versions are there again when you upgrade. While you are on `v0.1.6`, write only the current day's entry. **Do not fill in past days or import an archive:** that version would file those entries under today, and saving today's entry can then fail.
+You may have to sign in again. Your entries stay. The earlier versions, the owner and everything saved under **Server** are there again when you upgrade. While you are on `v0.1.6`, write only the current day's entry. **Do not fill in past days or import an archive:** that version would file those entries under today, and saving today's entry can then fail.
 
 ### Restore a Backup
-You only need this if the diary itself is wrong. It puts back the diary as it was when you made the backup. What you wrote since then is not in it, but it is kept too: nothing below deletes your current diary.
+You only need this if the diary itself is wrong. It puts back the diary as it was when you made the backup. What you wrote or changed under **Server** since then is not in it, but it is kept too: nothing below deletes your current diary.
 
 Run this in the folder that holds `notebook.dump`:
 
@@ -432,6 +550,7 @@ docker exec diary-postgres dropdb -U diary_user diary_db_old
 - `backend/routers/focus.py`: the Focus Reset overview, plans, urges and check-ins, plus the Mind Fitness summary, builders and guide.
 - `backend/skills/decision_agent.py`: the LangGraph Swarm engine.
 - `backend/memory_service.py`: Mem0 and Qdrant integration.
+- `backend/server_settings.py`, `backend/ownership.py` and `backend/egress.py`: the owner's settings, who the owner is, and the list of what leaves the network.
 - `backend/alembic/versions/`: schema migrations, applied automatically at startup.
 - `backend/tests/`: offline API tests (`cd backend && python -m pytest tests -q`).
 - `frontend/src/components/diary/`: the editor, feedback view, templates, voice recorder and the Tab word-completion extension.

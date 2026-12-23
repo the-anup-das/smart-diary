@@ -21,15 +21,28 @@ services:
     image: ghcr.io/the-anup-das/smart-diary-backend:latest
     container_name: diary-backend
     restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # this machine, for example Ollama or LM Studio on it; Linux does not know the name by itself
     environment:
       - DATABASE_URL=postgresql://${DB_USER:-diary_user}:${DB_PASSWORD:-diary_password}@db:5432/${DB_NAME:-diary_db}
       - JWT_SECRET=${JWT_SECRET}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      - CHAT_MODEL=${CHAT_MODEL:-gpt-4o-mini}
+      # A model of your own, on this machine or another. Used until the owner saves other values in Settings.
+      - USE_LOCAL_LLM=${USE_LOCAL_LLM:-false}
+      - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-}
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-}
+      - LOCAL_LLM_API_KEY=${LOCAL_LLM_API_KEY:-}
+      - LOCAL_LLM_FALLBACK=${LOCAL_LLM_FALLBACK:-true}
+      - LOCAL_LLM_TIMEOUT=${LOCAL_LLM_TIMEOUT:-180}
       # Usage statistics of the memory library (mem0) go to its makers only when this is true.
       - MEM0_TELEMETRY=${MEM0_TELEMETRY:-false}
       - ALLOW_STALE_SCHEMA=${ALLOW_STALE_SCHEMA:-false}
       - DIARY_TIMEZONE=${DIARY_TIMEZONE:-}
+      # The address of the account that may change the server settings (empty: the first account), and whether others can sign up.
+      - OWNER_EMAIL=${OWNER_EMAIL:-}
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
     depends_on:
       db:
         condition: service_healthy

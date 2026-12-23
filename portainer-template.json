@@ -26,6 +26,42 @@
           "default": "https://api.openai.com/v1"
         },
         {
+          "name": "CHAT_MODEL",
+          "label": "Cloud model",
+          "description": "The model at the address above.",
+          "default": "gpt-4o-mini"
+        },
+        {
+          "name": "USE_LOCAL_LLM",
+          "label": "Use your own model by default",
+          "description": "true or false. Each person can still choose Cloud or Local in Settings.",
+          "default": "false"
+        },
+        {
+          "name": "LOCAL_LLM_BASE_URL",
+          "label": "Address of your own model",
+          "description": "Optional, e.g. http://host.docker.internal:11434/v1 for Ollama on this machine. The owner can also set it in Settings, under Server.",
+          "default": ""
+        },
+        {
+          "name": "LOCAL_LLM_MODEL",
+          "label": "Name of your own model",
+          "description": "Optional. As its server lists it.",
+          "default": ""
+        },
+        {
+          "name": "LOCAL_LLM_API_KEY",
+          "label": "Key for your own model",
+          "description": "Optional. Most local servers need none.",
+          "default": ""
+        },
+        {
+          "name": "LOCAL_LLM_FALLBACK",
+          "label": "Fall back to the cloud model",
+          "description": "true or false. When your own model fails, true sends the request to the cloud model.",
+          "default": "true"
+        },
+        {
           "name": "JWT_SECRET",
           "label": "JWT Secret",
           "description": "Unique random string for security.",
@@ -41,6 +77,18 @@
           "label": "Diary time zone",
           "description": "Your time zone, e.g. Asia/Kolkata. Only used when a diary from v0.1.6 or older is upgraded. Empty means UTC.",
           "default": ""
+        },
+        {
+          "name": "OWNER_EMAIL",
+          "label": "Owner's email address",
+          "description": "The account that may change the server settings. Empty means the first account.",
+          "default": ""
+        },
+        {
+          "name": "ALLOW_REGISTRATION",
+          "label": "Allow new people to sign up",
+          "description": "true or false. The first account can always be created.",
+          "default": "true"
         }
       ]
     }

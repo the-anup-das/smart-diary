@@ -27,6 +27,8 @@ services:
     volumes:
       - ./backend:/app
       - /app/.venv # Prevent Windows Host .venv from over-writing the Linux container!
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # this machine, for example Ollama or LM Studio on it; Linux does not know the name by itself
     environment:
       # Natively maps Docker PostgreSQL DNS directly to SQLAlchemy
       - DATABASE_URL=postgresql://diary_user:diary_password@db:5432/diary_db
@@ -36,16 +38,22 @@ services:
       - CHAT_MODEL=${CHAT_MODEL:-gpt-4o-mini}
       - ALLOW_STALE_SCHEMA=${ALLOW_STALE_SCHEMA:-false}
       - DIARY_TIMEZONE=${DIARY_TIMEZONE:-}
+      # The address of the account that may change the server settings (empty: the first account), and whether others can sign up.
+      - OWNER_EMAIL=${OWNER_EMAIL:-}
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
       # Local AI: used until the owner saves other values in Settings. Each person chooses Cloud or Local
       # and the cloud fallback. The llm-server profiles below match these defaults.
       - USE_LOCAL_LLM=${USE_LOCAL_LLM:-false}
       - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://llm-server:8080/v1}
       - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-smart-diary-slm}
+      - LOCAL_LLM_API_KEY=${LOCAL_LLM_API_KEY:-}
       - LOCAL_LLM_FALLBACK=${LOCAL_LLM_FALLBACK:-true}
       - LOCAL_LLM_TIMEOUT=${LOCAL_LLM_TIMEOUT:-180}
-      # Embeddings for long-term memory stay on OpenAI unless EMBEDDING_BASE_URL points elsewhere.
+      # Embeddings for long-term memory come from the cloud provider unless EMBEDDING_BASE_URL points elsewhere.
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
       - EMBEDDING_BASE_URL=${EMBEDDING_BASE_URL:-}
+      - EMBEDDING_DIMS=${EMBEDDING_DIMS:-}
+      - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
       # Usage statistics of the memory library (mem0) go to its makers only when this is true.
       - MEM0_TELEMETRY=${MEM0_TELEMETRY:-false}
       # STT: remove or leave blank to disable voice feature entirely
@@ -157,6 +165,32 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+
+  # Local embedding model for the long-term memory, CPU. Without it, memories are indexed by the cloud provider.
+  #   docker compose --profile local-embed up -d
+  # Put the GGUF into data_pipeline/output, or set EMBED_GGUF to its path relative to that folder.
+  # --pooling goes with the model: last for Qwen3-Embedding, mean or cls for others. The whole entry must fit into
+  # EMBED_CTX tokens, and into one batch for most models; longer entries are not stored.
+  embed-server:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: diary-embed
+    profiles: ["local-embed"]
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./data_pipeline/output:/models:ro
+    command: >
+      -m /models/${EMBED_GGUF:-Qwen3-Embedding-0.6B-Q8_0.gguf}
+      --host 0.0.0.0 --port 8081
+      --embeddings --pooling ${EMBED_POOLING:-last}
+      -c ${EMBED_CTX:-8192} -b ${EMBED_CTX:-8192} -ub ${EMBED_CTX:-8192} -np 1
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 5
 
   qdrant:
     image: qdrant/qdrant:latest

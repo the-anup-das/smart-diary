@@ -18,6 +18,8 @@ services:
     image: ghcr.io/${GITHUB_USER}/smart-diary-backend:${VERSION:-latest}
     container_name: notebook-backend
     restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # this machine, for example Ollama or LM Studio on it; Linux does not know the name by itself
     ports:
       - "8000:8000"
     env_file:
@@ -41,6 +43,9 @@ services:
       - LOCAL_LLM_FALLBACK=${LOCAL_LLM_FALLBACK:-true}
       - LOCAL_LLM_TIMEOUT=${LOCAL_LLM_TIMEOUT:-240}
       - JWT_SECRET=${JWT_SECRET}
+      # The address of the account that may change the server settings (empty: the first account), and whether others can sign up.
+      - OWNER_EMAIL=${OWNER_EMAIL:-}
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
       # STT: remove or leave blank to disable the voice feature entirely
       - STT_BASE_URL=${STT_BASE_URL:-http://stt-server:8000/v1}
       - STT_API_KEY=${STT_API_KEY:-not-needed}
@@ -76,6 +81,30 @@ services:
       interval: 30s
       timeout: 5s
       start_period: 180s
+      retries: 5
+
+  # Local embedding model for the long-term memory, CPU. Without it, memories are indexed by the cloud provider.
+  #   docker compose --profile local-embed up -d
+  # Put the GGUF into /AppData/notebook/models. With another file than the default, set EMBED_GGUF to its name.
+  # --pooling goes with the model: last for Qwen3-Embedding, mean or cls for others. The whole entry must fit into
+  # EMBED_CTX tokens, and into one batch for most models; longer entries are not stored.
+  embed-server:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: notebook-embed
+    profiles: ["local-embed"]
+    restart: unless-stopped
+    volumes:
+      - /AppData/notebook/models:/models:ro
+    command: >
+      -m /models/${EMBED_GGUF:-Qwen3-Embedding-0.6B-Q8_0.gguf}
+      --host 0.0.0.0 --port 8081
+      --embeddings --pooling ${EMBED_POOLING:-last}
+      -c ${EMBED_CTX:-8192} -b ${EMBED_CTX:-8192} -ub ${EMBED_CTX:-8192} -np 1
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
       retries: 5
 
   db:

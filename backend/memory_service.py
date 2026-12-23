@@ -85,7 +85,8 @@ def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
     if route.provider == "local" and not settings.embedding_base_url and not _warned_external_embedder:
         _warned_external_embedder = True
         print("[MemoryService] Local AI mode, but memories are still embedded by the cloud provider. "
-              "Set EMBEDDING_BASE_URL (for example the embed-server compose profile) to keep embeddings local.", flush=True)
+              "To keep them local, start the embedder that comes with Notebook (docker compose --profile local-embed up -d) and enter "
+              "http://embed-server:8081/v1 under Settings, Server, or set it as EMBEDDING_BASE_URL in the environment file.", flush=True)
 
     host, port = _store_address()
     config = {
