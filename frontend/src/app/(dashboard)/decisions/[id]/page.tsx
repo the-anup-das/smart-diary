@@ -5,6 +5,7 @@ import { ArrowLeft, Sparkles, AlertCircle, Bot, Zap, Clock, TrendingUp, CheckCir
 import { ReflectingIndicator } from "@/components/ui/ReflectingIndicator"
 import useSWR from "swr"
 import { fetcher } from "@/lib/fetcher"
+import { analyseDecision } from "@/lib/decisionAnalysis"
 import { usePersonFetch } from "@/lib/usePersonFetch"
 
 interface Decision {
@@ -24,6 +25,7 @@ export default function DecisionCanvasPage() {
   const [decision, setDecision] = React.useState<Decision | null>(null)
   const [simulating, setSimulating] = React.useState(false)
   const [agentResult, setAgentResult] = React.useState<any>(null)
+  const [analysisError, setAnalysisError] = React.useState("")
   const [selectedPath, setSelectedPath] = React.useState<string | null>(null)
   const [selectingPath, setSelectingPath] = React.useState(false)
 
@@ -39,40 +41,15 @@ export default function DecisionCanvasPage() {
 
   const handleSimulate = async () => {
     setSimulating(true)
-    try {
-      // Fetch the last 3 diary entries for real context
-      let context = "The user has not written any diary entries yet."
-      const ctxRes = await fetch('/api/entries/history')
-      if (ctxRes.ok) {
-        const ctxData = await ctxRes.json()
-        const recentEntries = ctxData.entries?.slice(0, 3) || []
-        if (recentEntries.length > 0) {
-          context = recentEntries.map((e: any, i: number) =>
-            `Entry ${i + 1} (${e.date}): ${e.preview}`
-          ).join("\n\n")
-        }
-      }
-
-      const res = await personFetch(`/api/decisions/${params.id}/simulate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ context })
-      })
-      if (res.ok) {
-        const json = await res.json()
-        try {
-          const parsedContent = typeof json.analysis_result === 'string' ? JSON.parse(json.analysis_result) : json.analysis_result
-          setAgentResult({ framework: json.framework_used, data: parsedContent })
-          mutate() // Trigger revalidation to pull updated state
-        } catch (e) {
-          setAgentResult({ framework: json.framework_used, raw: json.analysis_result })
-        }
-      }
-    } catch (e) {
-      console.error(e)
-    } finally {
-      setSimulating(false)
+    setAnalysisError("")
+    const result = await analyseDecision(String(params.id), decision?.analysis_result, personFetch)
+    if ("error" in result) {
+      setAnalysisError(result.error)
+    } else {
+      setAgentResult(result)
+      if (result.data) mutate() // Trigger revalidation to pull updated state
     }
+    setSimulating(false)
   }
 
   const handleChoosePath = async (pathName: string) => {
@@ -169,6 +146,7 @@ export default function DecisionCanvasPage() {
                 </>
               )}
             </button>
+            {analysisError && <p className="mt-3 text-sm text-danger break-words" role="alert">{analysisError}</p>}
           </div>
 
           {/* Chosen Path Summary Card */}

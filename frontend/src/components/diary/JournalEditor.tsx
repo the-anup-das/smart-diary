@@ -32,6 +32,8 @@ import { WordCompletion } from './extensions/WordCompletion'
 import { loadVocabulary, type CompletionIndex } from '@/lib/wordCompletion'
 import { WritingGoalChip } from './WritingGoalChip'
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { ANALYSIS_FAILED } from "@/lib/decisionAnalysis"
+import { detailOf } from "@/lib/serverSettings"
 import { usePerson, usePersonFetch } from "@/lib/usePersonFetch"
 
 // Inside a list, Tab must ALWAYS stay in the editor: indent when possible,
@@ -365,9 +367,9 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       if (!res.ok) {
         try {
           const errData = JSON.parse(rawText);
-          setAiError(errData.error || errData.detail || `Server Failed (Status: ${res.status})`);
+          setAiError(errData.error || detailOf(errData) || ANALYSIS_FAILED);
         } catch {
-          setAiError(`Server Error (Status: ${res.status})`);
+          setAiError(ANALYSIS_FAILED);
         }
         return;
       }
@@ -376,10 +378,10 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
       if (data.success) {
         setFeedbackData(data.feedback);
       } else {
-        setAiError(data.error || "Failed to parse AI response.");
+        setAiError(data.error || ANALYSIS_FAILED);
       }
-    } catch (err: any) {
-      setAiError(err.message || "Network layer failed to connect to AI engine.");
+    } catch {
+      setAiError(ANALYSIS_FAILED);
     } finally {
       setIsProcessing(false);
       setProcessStage("");

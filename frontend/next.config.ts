@@ -76,6 +76,9 @@ const withPWA = withPWAInit({
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  // How long a request through the rewrite below may take. The default of 30 seconds ends the answers of a model
+  // that runs on somebody's own machine. lib/chatAnswer.ts waits a little longer than this.
+  experimental: { proxyTimeout: 15 * 60_000 },
   async headers() {
     // Nothing may stay in the browser's HTTP cache, where the Back button finds it after a sign-out. The pages
     // hold no diary text themselves, but one from that cache would not pass the middleware.

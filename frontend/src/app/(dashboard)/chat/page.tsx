@@ -2,16 +2,10 @@
 import * as React from "react"
 import Link from "next/link"
 import { MessageCircle, Send, Sparkles, CalendarDays, Plus, History, Trash2, ThumbsUp, ThumbsDown } from "lucide-react"
+import { askJournal, type Source } from "@/lib/chatAnswer"
 import { localDay } from "@/lib/day"
 import { renderMarkdown } from "@/lib/markdown"
 import { usePersonFetch } from "@/lib/usePersonFetch"
-
-interface Source {
-  id: string
-  date: string
-  displayDate: string
-  snippet: string
-}
 
 interface Message {
   role: "user" | "assistant"
@@ -120,61 +114,34 @@ export default function ChatPage() {
     if (!question || loading) return
     setError("")
     setInput("")
-    setMessages(prev => [...prev, { role: "user", content: question }])
+    const asked: Message = { role: "user", content: question }
+    setMessages(prev => [...prev, asked])
     setLoading(true)
-    try {
-      const res = await personFetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, conversation_id: conversationId, date: localDay() }),
-      })
-      if (!res.ok || !res.body) {
-        if (res.status === 429) {
-          setError("You're chatting faster than the journal can think — give it a minute.")
-        } else {
-          const data = await res.json().catch(() => null)
-          setError(data?.detail || "The journal couldn't answer that. Please try again.")
-        }
-        return
-      }
-
-      // Wire format: one JSON meta line, then raw text deltas
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ""
-      let meta: { conversation_id: string; sources: Source[] } | null = null
-      let assistantIndex = -1
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-
-        if (!meta) {
-          const newline = buffer.indexOf("\n")
-          if (newline === -1) continue
-          meta = JSON.parse(buffer.slice(0, newline))
-          buffer = buffer.slice(newline + 1)
-          setConversationId(meta!.conversation_id)
-          setMessages(prev => {
-            assistantIndex = prev.length
-            return [...prev, { role: "assistant", content: buffer, sources: meta!.sources }]
-          })
-          continue
-        }
-
-        const text = buffer
-        setMessages(prev =>
-          prev.map((m, i) => (i === assistantIndex ? { ...m, content: text } : m))
-        )
-      }
-      refreshConversations()
-    } catch {
-      setError("Could not reach the server. Check that the backend is running.")
-    } finally {
-      setLoading(false)
-      inputRef.current?.focus()
+    let answer: Message | null = null
+    let sources: Source[] = []
+    const show = (next: Message) => {
+      const before = answer
+      answer = next
+      setMessages(prev => (before ? prev.map(m => (m === before ? next : m)) : [...prev, next]))
     }
+    const { error } = await askJournal({ question, conversation_id: conversationId, date: localDay() }, personFetch, {
+      onStart: (start) => {
+        setConversationId(start.conversation_id)
+        sources = start.sources
+      },
+      onText: (content) => show({ role: "assistant", content, sources }),
+    })
+    if (error) {
+      setError(error)
+      // The question goes back to where it was typed, unless the next one is there already.
+      const isFree = !inputRef.current?.value.trim()
+      if (isFree) setInput(question)
+      setMessages(prev => prev.filter(m => m !== answer && !(isFree && m === asked)))
+    } else {
+      refreshConversations()
+    }
+    setLoading(false)
+    inputRef.current?.focus()
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -375,7 +342,8 @@ export default function ChatPage() {
           </button>
         </div>
         <p className="text-[11px] text-gray-400 text-center mt-2">
-          Answers come only from your own entries and stay on your server.
+          What you ask goes to the AI model you have chosen.{" "}
+          <Link href="/settings?tab=ai" className="underline hover:text-primary">Settings, AI Preferences</Link> shows where.
         </p>
       </div>
     </div>

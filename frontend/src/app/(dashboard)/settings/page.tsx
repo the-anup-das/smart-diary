@@ -1,5 +1,6 @@
 "use client"
 import * as React from "react"
+import { useSearchParams } from "next/navigation"
 import { ProfileSettings } from "@/components/settings/ProfileSettings"
 import { AppearanceSettings } from "@/components/settings/AppearanceSettings"
 import { AIPrefSettings } from "@/components/settings/AIPrefSettings"
@@ -11,7 +12,12 @@ import { loadServerSettings } from "@/lib/serverSettings"
 import { User, Palette, Brain, Shield, Coins, Target, Server } from "lucide-react"
 
 export default function SettingsPage() {
-  const [activeTab, setActiveTab] = React.useState("profile");
+  // The page is built before it is known which tab its address names.
+  return <React.Suspense><Settings /></React.Suspense>
+}
+
+function Settings() {
+  const [chosenTab, setActiveTab] = React.useState(useSearchParams().get("tab") ?? "profile");
   const [isOwner, setIsOwner] = React.useState(false);
 
   React.useEffect(() => {
@@ -26,6 +32,7 @@ export default function SettingsPage() {
     { id: "data", label: "Data & Security", icon: Shield },
     ...(isOwner ? [{ id: "server", label: "Server", icon: Server }] : []),
   ];
+  const activeTab = tabs.some(tab => tab.id === chosenTab) ? chosenTab : "profile";
 
   return (
     <div className="max-w-4xl mx-auto h-full fade-in flex flex-col pt-4">

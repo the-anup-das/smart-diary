@@ -1,6 +1,8 @@
 import type { Person } from "./currentUser"
-import { PERSON_HEADER } from "./personHeader"
 import { savers } from "./savers"
+
+/** The server refuses a request that names somebody else than the person who is signed in. */
+const PERSON_HEADER = "X-Diary-User"
 
 /**
  * `fetch` for the pages of one person. Every request that can change something names them, as the person those pages

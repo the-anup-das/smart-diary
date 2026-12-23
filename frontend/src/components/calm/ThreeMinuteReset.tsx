@@ -464,6 +464,9 @@ function CheckOut({
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+/** One practice on the server. `waiting` is what to add once it has an id. */
+type SessionRecord = { id: string | null; waiting: Record<string, unknown> | null }
+
 export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendToEntry, ruminationCoaching }: ThreeMinuteResetProps) {
   const personFetch = usePersonFetch()
   const [mounted, setMounted] = React.useState(false)
@@ -479,8 +482,7 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
   const [soundOn, toggleSound] = useSoundPreference()
   const startedAtRef = React.useRef<number>(0)
   const stepsDoneRef = React.useRef(0)
-  const sessionIdRef = React.useRef<string | null>(null)
-  const pendingRef = React.useRef<Record<string, unknown>>({})
+  const recordRef = React.useRef<SessionRecord>({ id: null, waiting: null })
   const audioRef = React.useRef<AudioContext | null>(null)
   const dialogRef = React.useRef<HTMLDivElement>(null)
   const reducedMotion = usePrefersReducedMotion()
@@ -492,12 +494,12 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
   // Progress is patched as we go so a closed tab still leaves a record. Until the session exists
   // (the planner may take a few seconds) updates are merged and flushed once it arrives.
   const sendProgress = React.useCallback((body: Record<string, unknown>) => {
-    const id = sessionIdRef.current
-    if (!id) {
-      pendingRef.current = { ...pendingRef.current, ...body }
+    const record = recordRef.current
+    if (!record.id) {
+      record.waiting = { ...record.waiting, ...body }
       return
     }
-    personFetch(`/api/calm/sessions/${id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => {})
+    personFetch(`/api/calm/sessions/${record.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => {})
   }, [personFetch])
 
   // Create the session when the overlay opens; the check-in screen gives the planner a few seconds.
@@ -513,22 +515,21 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
     setAppended(false)
     setFinishing(false)
     stepsDoneRef.current = 0
-    pendingRef.current = {}
-    sessionIdRef.current = null
+    const record: SessionRecord = { id: null, waiting: null }
+    recordRef.current = record
     startedAtRef.current = Date.now()
     setPlanPending(true)
 
     personFetch("/api/calm/sessions", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ source, date: localDay() }) })
       .then(res => (res.ok ? res.json() : Promise.reject(new Error(`Server error ${res.status}`))))
       .then(data => {
-        if (cancelled || !data?.session) return
-        setSession(data.session)
-        sessionIdRef.current = data.session.id
-        if (Object.keys(pendingRef.current).length > 0) {
-          const body = pendingRef.current
-          pendingRef.current = {}
-          personFetch(`/api/calm/sessions/${data.session.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) }).catch(() => {})
+        if (!data?.session) return
+        // A slow model can take longer than the practice, which is recorded all the same.
+        record.id = data.session.id
+        if (record.waiting) {
+          personFetch(`/api/calm/sessions/${record.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(record.waiting) }).catch(() => {})
         }
+        if (!cancelled) setSession(data.session)
       })
       .catch(() => { if (!cancelled) setUnrecorded(true) })
       .finally(() => { if (!cancelled) setPlanPending(false) })
@@ -627,8 +628,9 @@ export function ThreeMinuteReset({ open, source, onClose, onCompleted, onAppendT
     }
     if (mindAfter !== null) body.mind_after = mindAfter
     if (note.trim()) body.note = note.trim()
-    const id = sessionIdRef.current
-    if (id) {
+    const { id } = recordRef.current
+    if (!id) sendProgress(body)
+    else {
       try {
         await personFetch(`/api/calm/sessions/${id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) })
       } catch { /* keep going; the practice itself is what matters */ }
