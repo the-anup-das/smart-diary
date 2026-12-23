@@ -2,9 +2,13 @@ import type { KeyValueStore } from "./drafts"
 import { clearOfflineCache } from "./offlineCache"
 
 export const USER_KEY = "diary_user"
+/** Set while it is known that nobody is signed in. After a deleted account it also holds whose it was. */
+export const SIGNED_OUT_KEY = "diary_signed_out"
+const DELETED = "deleted "
 
 // For browsers that refuse to store anything.
 let remembered: string | null = null
+let signedOut = false
 // Counts sign-ins in this window, to recognise answers from before the latest one.
 let signIns = 0
 
@@ -17,6 +21,53 @@ export function rememberedUser(store?: KeyValueStore): string | null {
   }
 }
 
+/** Nobody is signed in. Without a remembered person it can also be that nobody has been asked yet. */
+export function isSignedOut(store?: KeyValueStore): boolean {
+  return rememberedUser(store) === null && (signedOut || readSignedOut(store) !== null)
+}
+
+/** The person whose account was deleted on this device, until somebody signs in. */
+export function deletedUser(store?: KeyValueStore): string | null {
+  const mark = readSignedOut(store)
+  return mark?.startsWith(DELETED) ? mark.slice(DELETED.length) : null
+}
+
+function readSignedOut(store?: KeyValueStore): string | null {
+  try {
+    return (store ?? localStorage).getItem(SIGNED_OUT_KEY)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The session is over. Forgets the person and what was kept for them, except their drafts, which wait for them.
+ * Other tabs see it. `deleted`: whose account no longer exists.
+ */
+export async function forgetUser(store?: KeyValueStore, deleted?: string): Promise<void> {
+  signIns++
+  remembered = null
+  signedOut = true
+  try {
+    // Another tab can find the session over before the one that deleted the account says why.
+    if (deleted || deletedUser(store) === null) (store ?? localStorage).setItem(SIGNED_OUT_KEY, deleted ? DELETED + deleted : "yes")
+  } catch {
+    // Remembered until the page is closed.
+  }
+  try {
+    ;(store ?? localStorage).removeItem(USER_KEY)
+  } catch {
+    // The browser refuses access to its storage.
+  }
+  await clearOfflineCache()
+}
+
+/** Another tab signed the person out, which this window must not remember better. */
+export function forgetHere(): void {
+  signIns++
+  remembered = null
+}
+
 /** Called with the id a sign-in returns, or null when it is not known: then nobody's drafts are shown. */
 export function rememberUser(id: string | null, store?: KeyValueStore): Promise<void> {
   signIns++
@@ -27,8 +78,10 @@ export function rememberUser(id: string | null, store?: KeyValueStore): Promise<
 async function remember(id: string | null, store?: KeyValueStore): Promise<void> {
   const isSomeoneElse = id !== null && id !== rememberedUser(store)
   remembered = id
+  signedOut = false
   try {
     const target = store ?? localStorage
+    target.removeItem(SIGNED_OUT_KEY)
     if (target.getItem(USER_KEY) !== id) {
       // Removed first: when the new id cannot be stored, the old one must not stay.
       target.removeItem(USER_KEY)
@@ -40,7 +93,10 @@ async function remember(id: string | null, store?: KeyValueStore): Promise<void>
   if (isSomeoneElse) await clearOfflineCache()
 }
 
-/** Asks the server who is signed in. Without an answer, it is the person remembered on this device. */
+/**
+ * Asks the server who is signed in. Without an answer, it is the person remembered on this device. When the
+ * server says that nobody is, they are forgotten.
+ */
 export async function identifyUser(fetchImpl: typeof fetch = fetch, store?: KeyValueStore): Promise<string | null> {
   const before = rememberedUser(store)
   const signInsBefore = signIns
@@ -48,8 +104,9 @@ export async function identifyUser(fetchImpl: typeof fetch = fetch, store?: KeyV
     const res = await fetchImpl("/api/users/me", { cache: "no-store", signal: AbortSignal.timeout?.(10_000) })
     const body = res.ok ? await res.json() : null
     // Someone who signed in meanwhile is newer than this answer.
-    if (typeof body?.id === "string" && signIns === signInsBefore && rememberedUser(store) === before) {
-      if (body.id !== before) await remember(body.id, store)
+    if (signIns === signInsBefore && rememberedUser(store) === before) {
+      if (res.status === 401) await forgetUser(store)
+      else if (typeof body?.id === "string" && body.id !== before) await remember(body.id, store)
     }
   } catch {
     // The server cannot be reached.

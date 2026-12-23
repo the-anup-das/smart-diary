@@ -1,6 +1,6 @@
 import { draftsOf, type KeyValueStore } from "./drafts"
 
-/** Removes a person's unsaved drafts from this browser, just before the page is left for good. */
+/** Removes a person's unsaved drafts from this browser, just before a page of theirs is left for good. */
 export function eraseDrafts(
   userId: string,
   env: { store?: KeyValueStore; page?: EventTarget; document?: EventTarget } = {},

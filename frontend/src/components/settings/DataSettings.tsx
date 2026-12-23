@@ -4,10 +4,10 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { Download, AlertTriangle, Upload } from "lucide-react"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
-import { eraseDrafts } from "@/lib/accountDrafts"
+import { forgetUser } from "@/lib/currentUser"
 import { importMessage } from "@/lib/importMessage"
-import { clearOfflineCache } from "@/lib/offlineCache"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { savers } from "@/lib/savers"
 import { MemorySettings } from "./MemorySettings"
 
 export function DataSettings() {
@@ -114,9 +114,8 @@ export function DataSettings() {
       const me = await fetch("/api/users/me", { cache: "no-store" }).then(r => (r.ok ? r.json() : null)).catch(() => null)
       const res = await fetch("/api/users/me", { method: "DELETE" })
       if(res.ok) {
-         if (me?.id) eraseDrafts(me.id)
-         await clearOfflineCache()
-         window.location.href = "/login"
+         await forgetUser(undefined, me?.id)
+         savers.signedOut()
       } else {
          alert("Failed to delete account")
          setDeleting(false)

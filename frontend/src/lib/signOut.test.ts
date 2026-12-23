@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { rememberedUser, rememberUser } from "./currentUser"
+import { isSignedOut, rememberedUser, rememberUser } from "./currentUser"
 import { signOut } from "./signOut"
 
 const memoryStore = () => {
@@ -30,6 +30,7 @@ describe("signOut", () => {
     return signOut({
       everywhere,
       store,
+      leave: () => void steps.push(`left, known: ${rememberedUser(store)}`),
       sendUnsaved: async () => (steps.push("sent"), unsaved),
       confirm: () => (steps.push("asked"), agrees),
       fetchImpl: (async (url: string, init: RequestInit) => {
@@ -40,10 +41,10 @@ describe("signOut", () => {
     })
   }
 
-  it("sends what is unsaved, ends the session and then forgets the person", async () => {
+  it("sends what is unsaved, ends the session, forgets the person and then leaves", async () => {
     expect(await press()).toBe("signed_out")
-    expect(steps).toEqual(["sent", "POST /api/auth/logout, known: A", "cleared api-cache"])
-    expect(rememberedUser(store)).toBeNull()
+    expect(steps).toEqual(["sent", "POST /api/auth/logout, known: A", "cleared api-cache", "left, known: null"])
+    expect(isSignedOut(store)).toBe(true)
   })
 
   it("ends every session when asked to", async () => {
@@ -65,6 +66,6 @@ describe("signOut", () => {
   ] as const)("changes nothing on this device when the server answers %s", async (status, outcome) => {
     expect(await press({ everywhere: true, status })).toBe(outcome)
     expect(rememberedUser(store)).toBe("A")
-    expect(steps).not.toContain("cleared api-cache")
+    expect(steps.at(-1)).toMatch(/^POST/)
   })
 })

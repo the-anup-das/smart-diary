@@ -1,11 +1,9 @@
 "use client"
 import * as React from "react"
-import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/Button"
 import { Input } from "@/components/ui/Input"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
-import { savers } from "@/lib/savers"
 import { signOut } from "@/lib/signOut"
 
 const SIGN_OUT_ERRORS = {
@@ -17,7 +15,6 @@ const SIGN_OUT_ERRORS = {
 function SignOut() {
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState("")
-  const router = useRouter()
 
   const handleSignOut = async (everywhere: boolean) => {
     setBusy(true)
@@ -28,12 +25,7 @@ function SignOut() {
         "You have unsaved text on this device. It stays here and will be saved when you sign in again. Sign out?"
       ),
     })
-    if (result === "signed_out") {
-      // Loading a new page would lose text that the browser refused to store.
-      if (savers.hasUnstored()) router.push("/login")
-      else window.location.assign("/login")
-      return
-    }
+    if (result === "signed_out") return // the page is being left
     if (result !== "cancelled") setError(SIGN_OUT_ERRORS[result])
     setBusy(false)
   }

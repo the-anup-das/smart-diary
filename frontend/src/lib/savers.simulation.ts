@@ -69,6 +69,9 @@ type Tab = {
   device: Device
   alive: boolean
   page: OpenPage | null
+  covered: boolean
+  /** The app has left the diary in this tab. */
+  left: boolean
   savers: ReturnType<typeof createSavers>
   /** What the login page does. */
   signIn: (user: string) => void
@@ -267,8 +270,9 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
       removeItem: (key: string) => void (tab.alive && device.storage.delete(key)),
     }
     const askWhoIsSignedIn = (async () => {
-      const id = await request(tab, () => device.signedIn, null, 10_000)
-      return { ok: id !== null, json: async () => ({ id }) }
+      const nobody = setup.signOut ? "" : null
+      const id = await request(tab, () => device.signedIn ?? nobody, null, 10_000)
+      return { ok: !!id, status: id === nobody && setup.signOut ? 401 : undefined, json: async () => ({ id }) }
     }) as unknown as typeof fetch
     /** `limit` is the one the app sets with an AbortSignal, which knows only real time. */
     const fetchWithin = (limit: number) => (async (url: string, init?: RequestInit) => {
@@ -281,12 +285,15 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
       device,
       alive: true,
       page: null,
+      covered: false,
+      left: false,
       signIn: (user) => rememberUser(user, store),
       signOut: () => signOut({
         everywhere: false,
         confirm: () => true,
         store,
         sendUnsaved: () => tab.savers.sendAll(3000),
+        leave: () => tab.savers.signedOut(),
         fetchImpl: (async () => {
           if (!(await request(tab, () => true, false, 20_000))) throw new TypeError("fetch failed")
           device.signedIn = null // the answer removes the cookie
@@ -304,7 +311,16 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
     }
     const own = (listeners.current = new Map())
     tab.savers.start()
-    if (setup.signOut) tab.savers.watch(() => log(`  ${tab.name} leaves the page of someone else`))
+    if (setup.signOut) {
+      tab.savers.watch({
+        cover: () => void (tab.covered = true),
+        uncover: () => void (tab.covered = false),
+        leave: () => {
+          log(`  ${tab.name} leaves for the sign-in page`)
+          tab.left = true
+        },
+      })
+    }
     return tab
   }
 
@@ -350,7 +366,7 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
   function write(tab: Tab, place: "end" | "paragraph" | "middle") {
     const shown = tab.page
     const saver = shown?.view.saver()
-    if (!shown?.ready || !saver) return
+    if (!shown?.ready || !saver || tab.covered || tab.left) return
     const word = `w${written.length + 1}x`
     written.push({ word, user: shown.owner, day: shown.day })
     if (shown.text === EMPTY_PAGE) shown.text = `<p>${word}</p>`
@@ -386,11 +402,16 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
     const done = tab.signOut()
     await clock.advance(25_000)
     if ((await done) !== "signed_out") return
-    for (const other of tabs.filter((t) => t.device === tab.device)) {
-      if (other !== tab) other.fire("storage", { key: USER_KEY, newValue: null })
-      hide(other, "pagehide")
-      other.alive = false
-      tabs[tabs.indexOf(other)] = openTab(other.device)
+    for (const other of tabs) if (other.device === tab.device && other !== tab) other.fire("storage", { key: USER_KEY, newValue: null })
+    replaceLeft()
+  }
+
+  /** The tabs that left the diary show the sign-in page now. */
+  function replaceLeft() {
+    for (const tab of tabs.filter((t) => t.left)) {
+      hide(tab, "pagehide")
+      tab.alive = false
+      tabs[tabs.indexOf(tab)] = openTab(tab.device)
     }
   }
 
@@ -421,6 +442,7 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
   async function step() {
     if (setup.olderServer === "sometimes" && random() < 0.15) await changeServer(!server.old)
     if (setup.olderPage && server.old && random() < 0.25) writeOnOlderPage()
+    replaceLeft()
     const tab = pick(tabs)
     const { device } = tab
     // Without a session the diary does not open.
