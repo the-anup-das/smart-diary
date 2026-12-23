@@ -109,11 +109,13 @@ def test_stale_prompt_version_is_reanalysed(client, db_session, monkeypatch):
     assert client.post("/api/analyze").json()["cached"] is False and len(router.calls) == 2
 
 
-def test_local_outage_without_fallback_is_a_503(client, db_session, monkeypatch):
+def test_local_outage_without_fallback_is_a_503(client, db_session, monkeypatch, capsys):
     _entry(db_session)
     _use(monkeypatch, FakeRouter(LOCAL, fail=True))
     res = client.post("/api/analyze")
-    assert res.status_code == 503 and "not available" in res.json()["detail"]
+    assert res.status_code == 503
+    assert res.json()["detail"] == "The AI model is not available right now. Your entry is saved; try again in a moment."
+    assert "connection refused" in capsys.readouterr().out   # the reason is for the log
     assert db_session.query(models.FeedbackReport).count() == 0
 
 
