@@ -1,9 +1,11 @@
 import type { KeyValueStore } from "./drafts"
 
-const USER_KEY = "diary_user"
+export const USER_KEY = "diary_user"
 
 // For browsers that refuse to store anything.
 let remembered: string | null = null
+// Counts sign-ins in this window, to recognise answers from before the latest one.
+let signIns = 0
 
 /** Whose diary this device shows, as last confirmed by the server. */
 export function rememberedUser(store?: KeyValueStore): string | null {
@@ -14,10 +16,17 @@ export function rememberedUser(store?: KeyValueStore): string | null {
   }
 }
 
+/** Called with the id a sign-in returns, or null when it is not known: then nobody's drafts are shown. */
+export function rememberUser(id: string | null, store?: KeyValueStore) {
+  signIns++
+  remember(id, store)
+}
+
 function remember(id: string | null, store?: KeyValueStore) {
   remembered = id
   try {
     const target = store ?? localStorage
+    if (target.getItem(USER_KEY) === id) return
     // Removed first: when the new id cannot be stored, the old one must not stay.
     target.removeItem(USER_KEY)
     if (id !== null) target.setItem(USER_KEY, id)
@@ -26,15 +35,17 @@ function remember(id: string | null, store?: KeyValueStore) {
   }
 }
 
-/** Called when someone signs in: until the server confirms who it is, nobody's drafts are shown. */
-export const forgetUser = (store?: KeyValueStore) => remember(null, store)
-
 /** Asks the server who is signed in. Without an answer, it is the person remembered on this device. */
 export async function identifyUser(fetchImpl: typeof fetch = fetch, store?: KeyValueStore): Promise<string | null> {
+  const before = rememberedUser(store)
+  const signInsBefore = signIns
   try {
     const res = await fetchImpl("/api/users/me", { cache: "no-store", signal: AbortSignal.timeout?.(10_000) })
     const body = res.ok ? await res.json() : null
-    if (typeof body?.id === "string") remember(body.id, store)
+    // Someone who signed in meanwhile is newer than this answer.
+    if (typeof body?.id === "string" && signIns === signInsBefore && rememberedUser(store) === before) {
+      remember(body.id, store)
+    }
   } catch {
     // The server cannot be reached.
   }

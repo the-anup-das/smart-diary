@@ -188,6 +188,13 @@ describe("drafts and their owner", () => {
     expect([...store.map.keys()]).toEqual(["offline_drafts:A"])
   })
 
+  it("forgets what they were written on, which may be someone else's entry", () => {
+    const store = mapStore()
+    putDraft("2026-12-20", { ...draft("<p>b</p>"), base: "<p>b's day</p>", pending: ["<p>b?</p>"] }, store)
+    adoptUnownedDrafts("A", store)
+    expect(readDrafts(of("A", store))["2026-12-20"]).toEqual({ content: "<p>b</p>", baseVersion: null, savedAt: 1000 })
+  })
+
   it("combines them with a draft the person already has for the day", () => {
     const store = mapStore({ offline_drafts: JSON.stringify({ "2026-12-20": "<p>old</p>" }) })
     putDraft("2026-12-20", draft("<p>own</p>"), of("A", store))

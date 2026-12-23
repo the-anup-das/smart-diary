@@ -89,7 +89,10 @@ export function draftsOf(owner: () => string | null, store?: KeyValueStore): Key
   }
 }
 
-/** Gives the drafts stored before drafts had an owner to this person. They are taken once. */
+/**
+ * Gives the drafts without an owner to this person. They are taken once. What they were written on
+ * may be someone else's entry, so only the text is taken, and it is added to the person's own day.
+ */
 export function adoptUnownedDrafts(userId: string, store?: KeyValueStore): void {
   try {
     const target = store ?? localStorage
@@ -99,7 +102,9 @@ export function adoptUnownedDrafts(userId: string, store?: KeyValueStore): void 
     const drafts = readDrafts(mine)
     for (const [day, draft] of Object.entries(unowned)) {
       const own = drafts[day]
-      drafts[day] = own ? { ...own, content: resolveConflict(own.content, draft.content).content } : draft
+      drafts[day] = own
+        ? { ...own, content: resolveConflict(own.content, draft.content).content }
+        : { content: draft.content, baseVersion: null, savedAt: draft.savedAt }
     }
     if (!writeDrafts(mine, drafts)) return
     target.removeItem(DRAFTS_KEY)

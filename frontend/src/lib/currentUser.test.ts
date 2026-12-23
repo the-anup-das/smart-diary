@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { forgetUser, identifyUser, rememberedUser } from "./currentUser"
+import { identifyUser, rememberedUser, rememberUser } from "./currentUser"
 
 function memoryStore({ full = false } = {}) {
   const map = new Map<string, string>()
@@ -19,7 +19,7 @@ const down = (async () => {
   throw new TypeError("fetch failed")
 }) as unknown as typeof fetch
 
-afterEach(() => forgetUser(memoryStore()))
+afterEach(() => rememberUser(null, memoryStore()))
 
 describe("identifyUser", () => {
   it("remembers who is signed in for when the server cannot be reached", async () => {
@@ -32,11 +32,29 @@ describe("identifyUser", () => {
     expect(rememberedUser(store)).toBe("B")
   })
 
-  it("knows nobody from a sign-in until the server says who it is", async () => {
+  it("takes the person a sign-in names before the server is asked again", async () => {
     const store = memoryStore()
     await identifyUser(answer(200, { id: "A" }), store)
-    forgetUser(store)
+    rememberUser("B", store)
+    expect(await identifyUser(down, store)).toBe("B")
+    rememberUser(null, store)
     expect(await identifyUser(down, store)).toBeNull()
+  })
+
+  it("ignores an answer from before someone else signed in", async () => {
+    const store = memoryStore()
+    rememberUser("A", store)
+    const slow = (async () => {
+      rememberUser("B", store)
+      return new Response(JSON.stringify({ id: "A" }))
+    }) as unknown as typeof fetch
+    expect(await identifyUser(slow, store)).toBe("B")
+    const slower = (async () => {
+      rememberUser("A", store)
+      rememberUser("B", store)
+      return new Response(JSON.stringify({ id: "A" }))
+    }) as unknown as typeof fetch
+    expect(await identifyUser(slower, store)).toBe("B")
   })
 
   it("still tells people apart when nothing can be stored", async () => {
