@@ -367,6 +367,17 @@ def update(db: Session, *, set_: dict, unset: list[str], secrets: dict[str, str 
         return current()
 
 
+def forget_keys(db: Session) -> None:
+    """Remove every saved key and commit, with whatever else the caller has changed. For when nobody is left who may use them."""
+    global _saved
+    with _changing:
+        db.query(models.ServerSecret).delete()
+        db.flush()
+        saved = _read(db)
+        db.commit()
+        _saved = saved
+
+
 def _check_typed_for(addresses: dict[str, str | None], in_force: dict) -> None:
     for name, address in addresses.items():
         setting = _ADDRESS_OF[name]

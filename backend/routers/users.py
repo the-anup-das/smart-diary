@@ -4,8 +4,10 @@ from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
 from day_entries import entry_for_day, next_version, replace_content
 import forgetting
+import llm_router
 import memory_service
 import models
+import server_settings
 import days
 from ownership import (
     OWNER, address_in_use, is_owner_email, lock_owner_choice, name_next_owner, role_of, same_address,
@@ -190,7 +192,12 @@ def delete_me(
     db.flush()
     if was_owner:
         name_next_owner(db)  # the people who stay are not left without an owner
-    db.commit()
+    if db.query(models.User.id).first():
+        db.commit()
+    else:  # whoever signs up next is a stranger and becomes the owner
+        server_settings.forget_keys(db)
+        llm_router.reset_caches()
+        memory_service.reset_clients()
     # After the answer: the memory store can take seconds, and until then the page cannot tell the other tabs.
     later.add_task(forgetting.forget, user_id, sessionmaker(bind=db.get_bind()))
     response.delete_cookie("session")

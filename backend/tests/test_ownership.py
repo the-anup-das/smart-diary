@@ -9,9 +9,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import llm_router
 import models
 import ownership
 import rate_limit
+import server_settings
 from database import get_db
 from ownership import ensure_owner, name_next_owner, require_owner, role_of
 from routers import auth, users
@@ -21,6 +23,7 @@ from routers.auth import verify_session
 @pytest.fixture(autouse=True)
 def no_owner_email(monkeypatch):
     monkeypatch.delenv("OWNER_EMAIL", raising=False)
+    llm_router.reset_caches()
 
 
 @pytest.fixture()
@@ -450,3 +453,44 @@ def test_no_request_can_set_a_role(auth_client, db_session):
     ):
         assert answer.status_code == 200, answer.text
         assert role_of(db_session, user_id) == "member"
+
+
+# ── The last account goes ───────────────────────────────────────────────────
+
+@pytest.fixture()
+def saved_keys(db_session, monkeypatch):
+    for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "LOCAL_LLM_API_KEY", "EMBEDDING_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    server_settings.update(db_session, set_={"cloud_model": "chosen"}, unset=[], user_id="user-a",
+                           secrets={"cloud_api_key": "sk-cloud", "local_api_key": "sk-local"})
+    llm_router._client_for(llm_router.cloud_route())  # a client keeps the key it was made with
+    return lambda: (server_settings.current().cloud_api_key, server_settings.current().local_api_key,
+                    db_session.query(models.ServerSecret).count(), len(llm_router._clients))
+
+
+def test_the_last_account_takes_the_saved_keys_with_it(auth_client, db_session, saved_keys):
+    """Whoever signs up next becomes the owner, and could spend them."""
+    add_user(db_session, "a", role="owner")
+    assert signed_in(auth_client, "user-a").delete("/api/users/me").status_code == 200
+    assert saved_keys() == (None, None, 0, 0)
+    assert server_settings.current().cloud_model == "chosen"
+    auth_client.app.dependency_overrides.pop(verify_session)
+    assert auth_client.post("/api/auth/register", json={"email": "new@x.io", "password": "secret1", "name": "N"}).status_code == 201
+    assert llm_router.cloud_available() is False
+
+
+def test_the_keys_stay_while_somebody_does(auth_client, db_session, saved_keys):
+    for letter, role in (("a", "owner"), ("b", "member")):
+        add_user(db_session, letter, role=role)
+    assert signed_in(auth_client, "user-a").delete("/api/users/me").status_code == 200
+    assert saved_keys() == ("sk-cloud", "sk-local", 2, 1)
+
+
+def test_keys_stay_in_force_if_the_last_account_cannot_be_deleted(auth_client, db_session, saved_keys, monkeypatch):
+    add_user(db_session, "a", role="owner")
+    with monkeypatch.context() as failing:
+        failing.setattr(db_session, "commit", lambda: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            signed_in(auth_client, "user-a").delete("/api/users/me")
+    db_session.rollback()
+    assert saved_keys() == ("sk-cloud", "sk-local", 2, 1)
