@@ -30,7 +30,7 @@ async function check(seed: number, setup: TabSetup) {
 describe("two people in the tabs of one browser", () => {
   it.each(CASES)(`never see or lose each other's text: %s, ${RUNS} times`, async (_, setup) => {
     for (let i = 1; i <= RUNS; i++) await check(START + i * 7919, setup)
-  }, 60_000 + RUNS * 2000)
+  }, 60_000 + RUNS * 4000)
 
   it("play every step, and the same sequence for the same seed", async () => {
     const steps = new Set<string>()

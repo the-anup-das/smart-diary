@@ -161,8 +161,8 @@ export async function simulateTabs(seed: number, setup: TabSetup): Promise<TabOu
         other.unheard++
         current.run(other, () => later(() => {
           other.unheard--
-          if (key === "diary_user") tell(other, value)
-          else if (key === "diary_signed_out" && value !== null) tell(other, null)
+          // It may have signed somebody in itself since this was written, and it reads what is there now.
+          if (key === "diary_user" || (key === "diary_signed_out" && value !== null)) tell(other, browser.storage.get("diary_user") ?? null)
           fire(other, "storage", { key, newValue: value })
         }, 1, false))
       }
