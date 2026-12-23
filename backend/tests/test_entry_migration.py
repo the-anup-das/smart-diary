@@ -3,7 +3,7 @@ import logging.config
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import sqlalchemy as sa
@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 import database
 import models
 import run_migrations
-from entry_migration import backfill_entry_days, dedupe_live_entries
+from entry_migration import backfill_entry_days, dedupe_live_entries, diary_timezone
 from run_migrations import ensure_schema_or_exit, schema_problems
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -143,6 +143,34 @@ def test_backfill_does_not_touch_updated_at(legacy_conn):
     before = rows(legacy_conn, "select updated_at from journal_entries")
     backfill_entry_days(legacy_conn)
     assert rows(legacy_conn, "select updated_at from journal_entries") == before
+
+
+@pytest.mark.parametrize("zone, written_at, day", [
+    ("America/New_York", datetime(2026, 12, 21, 1, 30), "2026-12-20"),  # 20:30 in winter
+    ("America/New_York", datetime(2026, 7, 21, 0, 30), "2026-07-20"),   # 20:30 in summer
+    ("Asia/Kolkata", datetime(2026, 12, 19, 20, 30), "2026-12-20"),     # 02:00
+    ("Pacific/Kiritimati", datetime(2026, 12, 20, 12, 0, 0), "2026-12-20"),     # written for a past day
+    ("Pacific/Kiritimati", datetime(2026, 12, 20, 12, 0, 0, 1), "2026-12-21"),  # just a time close to noon
+    ("", datetime(2026, 12, 21, 1, 30), "2026-12-21"),
+])
+def test_backfill_uses_the_diary_time_zone(legacy_conn, monkeypatch, zone, written_at, day):
+    monkeypatch.setenv("DIARY_TIMEZONE", zone)
+    add_entry(legacy_conn, "a", "one", date=written_at)
+    assert backfill_entry_days(legacy_conn, diary_timezone()) == 1
+    assert rows(legacy_conn, "select entry_day from journal_entries") == [(day,)]
+
+
+def test_the_diary_time_zone_is_utc_when_unset(monkeypatch, capsys):
+    monkeypatch.delenv("DIARY_TIMEZONE", raising=False)
+    assert diary_timezone() is timezone.utc
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("name", ["Asia/Kolkatta", "Mars", "America", "../etc/passwd", "/etc/localtime", "bad\0name"])
+def test_an_unknown_time_zone_is_reported_and_utc_is_used(monkeypatch, capsys, name):
+    monkeypatch.setattr(os, "getenv", lambda key, default=None: name)  # os.environ cannot hold every bad name
+    assert diary_timezone() is timezone.utc
+    assert "DIARY_TIMEZONE" in capsys.readouterr().out
 
 
 # ── Merging days that hold several entries ──────────────────────────────────
@@ -310,6 +338,18 @@ def test_migrating_an_old_database(old_database):
             ("new text", DAY, 1),
         ]
         assert rows(c, "select entry_id, content, reason from entry_revisions") == [("new", "old text", "merge")]
+    assert schema_problems(old_database) == []
+
+
+@pytest.mark.parametrize("zone, day", [("Asia/Kolkata", "2026-12-20"), ("Nowhere/Nowhere", "2026-12-19")])
+def test_the_migration_reads_the_diary_time_zone(old_database, monkeypatch, zone, day):
+    monkeypatch.setenv("DIARY_TIMEZONE", zone)
+    with old_database.begin() as c:
+        c.execute(text("delete from journal_entries"))
+        add_entry(c, "night", "written at 02:00 in Kolkata", date=datetime(2026, 12, 19, 20, 30))
+    run_migrations.run_migrations()
+    with old_database.connect() as c:
+        assert rows(c, "select entry_day from journal_entries") == [(day,)]
     assert schema_problems(old_database) == []
 
 

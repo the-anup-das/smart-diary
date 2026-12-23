@@ -201,6 +201,19 @@ def test_the_previous_version_can_still_save(old_database, migrate, server_zone)
     assert version == 1
 
 
+def test_old_entries_get_the_day_of_the_diary_time_zone(new_database, migrate, monkeypatch):
+    monkeypatch.setenv("DIARY_TIMEZONE", "Asia/Kolkata")
+    engine = new_database()
+    load(engine, "schema_0009.sql")
+    with engine.begin() as c:
+        add_user(c, "user-1")
+        add_entry(c, "night", "02:00 on the 20th", date=datetime(2026, 12, 19, 20, 30))
+        add_entry(c, "past-day", "written later, for the 18th", date=datetime(2026, 12, 18, 12))
+    migrate(engine)
+    assert rows(engine, "select id, entry_day from journal_entries order by id") == [
+        ("night", "2026-12-20"), ("past-day", "2026-12-18")]
+
+
 def test_a_migrated_database_matches_a_fresh_one(old_database, new_database, migrate):
     migrate(old_database)
     fresh = new_database()

@@ -11,7 +11,7 @@ Create Date: 2026-12-23 12:00:00.000000
 from alembic import op
 import sqlalchemy as sa
 
-from entry_migration import backfill_entry_days, dedupe_live_entries
+from entry_migration import backfill_entry_days, dedupe_live_entries, diary_timezone
 
 # revision identifiers, used by Alembic.
 revision = '0010'
@@ -55,7 +55,7 @@ def upgrade():
         )
     _create_index_if_missing("ix_entry_revisions_entry_id", "entry_revisions", ["entry_id"])
 
-    dated = backfill_entry_days(conn)
+    dated = backfill_entry_days(conn, diary_timezone())
     merged = dedupe_live_entries(conn)
 
     nullable = {c["name"] for c in sa.inspect(conn).get_columns("journal_entries") if c["nullable"]}

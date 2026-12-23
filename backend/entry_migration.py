@@ -4,8 +4,10 @@ The columns are listed here instead of taken from models.py: updating through a 
 which helps decide which entry keeps the day. Contents are copied inside the database and never sent as parameters,
 because errors can quote those.
 """
+import os
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import sqlalchemy as sa
 
@@ -26,8 +28,27 @@ revisions = sa.table(
 )
 
 
-def backfill_entry_days(conn: sa.Connection) -> int:
-    """Give every entry without a day the UTC date it was written for, and a version. Returns how many got a day."""
+def diary_timezone() -> tzinfo:
+    """The zone in which old entries were written: DIARY_TIMEZONE, or UTC, by which the app used to count days."""
+    name = (os.getenv("DIARY_TIMEZONE") or "").strip()
+    if not name:
+        return timezone.utc
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        print(f"[migrations] WARNING: DIARY_TIMEZONE={name!r} is not a known time zone. Using UTC.")
+        return timezone.utc
+
+
+def _day_of(stamp: datetime, zone: tzinfo) -> str:
+    # The app used to give an entry for a past day exactly noon of that day, whatever the zone.
+    if stamp.time() != time(12):
+        stamp = stamp.replace(tzinfo=timezone.utc).astimezone(zone)
+    return stamp.date().isoformat()
+
+
+def backfill_entry_days(conn: sa.Connection, zone: tzinfo = timezone.utc) -> int:
+    """Give every entry without a day the date it was written for, and a version. Returns how many got a day."""
     now = datetime.utcnow()
     undated = conn.execute(
         sa.select(entries.c.id, entries.c.date, entries.c.created_at).where(entries.c.entry_day.is_(None))
@@ -35,7 +56,7 @@ def backfill_entry_days(conn: sa.Connection) -> int:
     if undated:
         conn.execute(
             sa.update(entries).where(entries.c.id == sa.bindparam("row_id")).values(entry_day=sa.bindparam("day")),
-            [{"row_id": row.id, "day": (row.date or row.created_at or now).date().isoformat()} for row in undated],
+            [{"row_id": row.id, "day": _day_of(row.date or row.created_at or now, zone)} for row in undated],
         )
     conn.execute(sa.update(entries).where(entries.c.version.is_(None)).values(version=1))
     return len(undated)

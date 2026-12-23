@@ -27,6 +27,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
       - ALLOW_STALE_SCHEMA=${ALLOW_STALE_SCHEMA:-false}
+      - DIARY_TIMEZONE=${DIARY_TIMEZONE:-}
     depends_on:
       db:
         condition: service_healthy
