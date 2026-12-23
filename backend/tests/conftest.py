@@ -7,6 +7,7 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 os.chdir(BACKEND_DIR)  # database.py loads ../.env relative to the working directory
+os.environ.setdefault("MEM0_TELEMETRY", "false")  # a test may import mem0 before memory_service, which turns this off
 
 import pytest  # noqa: E402
 

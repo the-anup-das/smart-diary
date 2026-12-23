@@ -13,8 +13,11 @@ mem0 fills in what it is not told from variables of its own, so every address an
 
 import hashlib
 import json
+import logging
 import os
 import re
+import threading
+from contextlib import contextmanager
 
 import server_settings
 from llm_router import NO_KEY, OPENAI_BASE_URL, resolve_route, without_keys
@@ -26,6 +29,7 @@ from mem0 import Memory  # noqa: E402
 _DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 _memory_clients: dict[str, Memory] = {}
 _warned_external_embedder = False
+_ALL = 100_000  # mem0 lists 20 memories unless it is told how many
 
 _FACT_PROMPT = (
     "Extract important, durable facts about this person's life from their diary entry. "
@@ -95,7 +99,7 @@ def get_memory(preferences: dict | None = None) -> Memory | None:
     return client
 
 
-def _without_our_keys(error: Exception) -> str:
+def _without_our_keys(error: Exception | str) -> str:
     settings = server_settings.current()
     return without_keys(str(error), settings.cloud_api_key, settings.local_api_key, settings.embedding_api_key)
 
@@ -105,23 +109,82 @@ def reset_clients() -> None:
     _memory_clients.clear()
 
 
-def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferences: dict | None = None) -> None:
+class _LossFilter(logging.Filter):
+    """mem0 logs most failures and goes on, so its answer does not tell that something was lost. This notes those
+    messages for the thread that asks, which logs them itself, without our keys. All others pass unchanged."""
+    _LOSSES = ("LLM extraction failed", "Error parsing extraction response", "Failed to embed memory text", "Failed to insert memory")
+
+    def __init__(self):
+        super().__init__()
+        self._thread = threading.local()
+
+    @contextmanager
+    def noted(self):
+        self._thread.losses = losses = []
+        try:
+            yield losses
+        finally:
+            self._thread.losses = None
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        losses = getattr(self._thread, "losses", None)
+        if losses is None or not record.getMessage().startswith(self._LOSSES):
+            return True
+        losses.append(record.getMessage())
+        return False
+
+
+_loss_filter = _LossFilter()
+logging.getLogger("mem0.memory.main").addFilter(_loss_filter)
+
+
+def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferences: dict | None = None) -> bool:
     """
     Ingests a diary entry into the memory store.
     mem0 automatically extracts key life facts and deduplicates.
     Called after every successful diary analysis.
+    Returns whether all of it was stored. An entry without any lasting facts counts as stored.
     """
     memory = get_memory(preferences)
     if not memory:
-        return
+        return False
     
     try:
         messages = [{"role": "user", "content": entry_text}]
-        result = memory.add(messages, user_id=user_id, metadata={"date": entry_date})
+        with _loss_filter.noted() as losses:
+            result = memory.add(messages, user_id=user_id, metadata={"date": entry_date})
+        if losses:
+            print(f"[MemoryService] Failed to ingest entry: {_without_our_keys('; '.join(losses))}", flush=True)
+            return False
         added = len(result.get("results", []))
         print(f"[MemoryService] Ingested entry for {user_id}: {added} memories extracted.", flush=True)
+        return True
     except Exception as e:
         print(f"[MemoryService] Failed to ingest entry: {_without_our_keys(e)}", flush=True)
+        return False
+
+
+def storing_problem(user_id: str, entry_text: str, preferences: dict | None = None) -> str | None:
+    """Why this entry could not be stored now, for the person to read, or None. It stores nothing.
+
+    It tries what mem0 needs for an entry: the embedder, a search with its vector (which the store refuses if the
+    size is wrong) and a short answer from the model as a JSON object.
+    """
+    memory = get_memory(preferences)
+    if not memory:
+        return "the memory store cannot be reached."
+    problem = "the embedding model did not answer."
+    try:
+        vector = memory.embedding_model.embed(entry_text[:1000], "search")  # one long entry must not stop the others
+        problem = "the memory store does not accept what the embedding model returns."
+        memory.vector_store.search(query=entry_text[:1000], vectors=vector, filters={"user_id": user_id})
+        problem = "the model did not answer."
+        memory.llm.generate_response(
+            messages=[{"role": "user", "content": 'Reply with this JSON object: {"ok": true}'}], response_format={"type": "json_object"})
+    except Exception as e:  # noqa: BLE001
+        print(f"[MemoryService] Cannot store entries: {_without_our_keys(e)}", flush=True)
+        return problem
+    return None
 
 
 def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict | None = None) -> str:
@@ -160,19 +223,23 @@ def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict 
         return ""
 
 
+def _list_memories(memory: Memory, user_id: str) -> list:
+    try:
+        result = memory.get_all(user_id=user_id, limit=_ALL)
+    except (ValueError, TypeError) as api_change:
+        if "filters" not in str(api_change):
+            raise
+        result = memory.get_all(filters={"user_id": user_id}, top_k=_ALL)
+    return result.get("results", [])
+
+
 def get_all_memories(user_id: str, preferences: dict | None = None) -> list:
     """Returns all stored memories for a user (for display in settings)."""
     memory = get_memory(preferences)
     if not memory:
         return []
     try:
-        try:
-            result = memory.get_all(user_id=user_id)
-        except (ValueError, TypeError) as api_change:
-            if "filters" not in str(api_change):
-                raise
-            result = memory.get_all(filters={"user_id": user_id})
-        return result.get("results", [])
+        return _list_memories(memory, user_id)
     except Exception as e:
         print(f"[MemoryService] get_all failed: {_without_our_keys(e)}", flush=True)
         return []
@@ -184,7 +251,12 @@ def delete_all_memories(user_id: str, preferences: dict | None = None) -> bool:
     if not memory:
         return False
     try:
-        memory.delete_all(user_id=user_id)
+        left = len(_list_memories(memory, user_id))
+        while left:
+            memory.delete_all(user_id=user_id)  # 100 at most
+            before, left = left, len(_list_memories(memory, user_id))
+            if left >= before:
+                raise RuntimeError(f"{left} memories are still there")
         return True
     except Exception as e:
         print(f"[MemoryService] delete_all failed: {_without_our_keys(e)}", flush=True)

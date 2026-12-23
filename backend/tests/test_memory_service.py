@@ -2,10 +2,12 @@
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from mem0.configs.embeddings.base import BaseEmbedderConfig
 from mem0.embeddings.openai import OpenAIEmbedding
+from mem0.memory import main
 from mem0.utils.factory import LlmFactory
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -125,3 +127,162 @@ def test_usage_statistics_are_off_unless_the_operator_turns_them_on(chosen, expe
     result = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, timeout=120,
                             env=env | ({"MEM0_TELEMETRY": chosen} if chosen else {}))
     assert result.stdout.strip() == expected, result.stderr
+
+
+# ── mem0 itself, with its model, embedder and store replaced ────────────────
+
+class Store:
+    """As much of mem0's Qdrant store as is used here, with its limit of 100 a call."""
+
+    def __init__(self):
+        self.rows, self.broken, self.searches = {}, False, 0
+
+    def insert(self, vectors, ids, payloads):
+        if self.broken:
+            raise RuntimeError("wrong vector size")
+        self.rows.update({id_: SimpleNamespace(id=id_, payload=payload, score=0.1) for id_, payload in zip(ids, payloads)})
+
+    def list(self, filters=None, top_k=100):
+        return [[row for row in self.rows.values() if row.payload["user_id"] == filters["user_id"]][:top_k]]
+
+    def search(self, query, vectors, top_k=5, filters=None):
+        if self.broken:
+            raise RuntimeError("wrong vector size")
+        self.searches += 1
+        return []
+
+    def search_batch(self, queries, vectors_list, top_k=1, filters=None):
+        return [[] for _ in queries]
+
+    def get(self, vector_id):
+        return self.rows.get(vector_id)
+
+    def delete(self, vector_id):
+        del self.rows[vector_id]
+
+
+class Embedder:
+    config = SimpleNamespace(embedding_dims=3)
+
+    def __init__(self):
+        self.failing, self.seen = (), []
+
+    def embed(self, text, memory_action=None):
+        self.seen.append(text)
+        if any(word in text for word in self.failing):
+            raise RuntimeError("no embedder, key sk-secret")
+        return [0.1, 0.2, 0.3]
+
+    def embed_batch(self, texts, memory_action="add"):
+        return [self.embed(text) for text in texts]
+
+
+class Model:
+    def __init__(self):
+        self.answer = '{"memory": [{"text": "Has a sister"}, {"text": "Fears heights"}]}'
+
+    def generate_response(self, messages, **kwargs):
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.fixture()
+def mem0(monkeypatch, tmp_path):
+    """A real mem0 client. Its history is kept in the test's own folder, and nothing is contacted."""
+    parts = SimpleNamespace(store=Store(), embedder=Embedder(), model=Model())
+    entities = Store()
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setattr(main.VectorStoreFactory, "create", lambda provider, config: parts.store)
+    monkeypatch.setattr(main.EmbedderFactory, "create", lambda provider, config, store: parts.embedder)
+    monkeypatch.setattr(main.LlmFactory, "create", lambda provider, config: parts.model)
+    monkeypatch.setattr(main.Memory, "entity_store", entities)
+    from_config = main.Memory.from_config
+    monkeypatch.setattr(memory_service.Memory, "from_config", lambda config: from_config(config | {"history_db_path": str(tmp_path / "history.db")}))
+    yield parts
+    for client in memory_service._memory_clients.values():
+        client.db.close()
+    memory_service.reset_clients()
+
+
+def ingest():
+    return memory_service.ingest_diary_entry("user-1", "Dinner with my sister", "2026-12-20")
+
+
+def test_an_entry_that_was_stored(mem0):
+    assert ingest() is True
+    assert [(row.payload["data"], row.payload["date"]) for row in mem0.store.rows.values()] == [("Has a sister", "2026-12-20"), ("Fears heights", "2026-12-20")]
+
+
+def test_an_entry_without_lasting_facts_is_no_failure(mem0):
+    mem0.model.answer = '{"memory": []}'
+    assert ingest() is True and mem0.store.rows == {}
+
+
+@pytest.mark.parametrize("failure", ["store missing", "embedder", "model", "unreadable answer", "one fact not embedded", "insert"])
+def test_an_entry_that_was_not_stored_is_reported(mem0, monkeypatch, capfd, failure):
+    """mem0 raises for some of these. For the others it writes to its log and returns as if all were well."""
+    if failure == "store missing":
+        monkeypatch.setattr(memory_service, "get_memory", lambda preferences: None)
+    elif failure == "embedder":
+        mem0.embedder.failing = ("Dinner",)
+    elif failure == "model":
+        mem0.model.answer = RuntimeError("401 for key sk-secret")
+    elif failure == "unreadable answer":
+        mem0.model.answer = "I cannot help with that"
+    elif failure == "one fact not embedded":
+        mem0.embedder.failing = ("heights",)
+    elif failure == "insert":
+        monkeypatch.setattr(mem0.store, "insert", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("wrong vector size")))
+    assert ingest() is False
+    out, err = capfd.readouterr()
+    assert "sk-secret" not in out + err
+    assert failure == "store missing" or "Failed to ingest entry" in out
+    monkeypatch.undo()
+
+
+def test_a_failure_is_not_counted_against_the_next_entry(mem0, capfd):
+    answer, mem0.model.answer = mem0.model.answer, RuntimeError("down")
+    assert ingest() is False
+    mem0.model.answer = answer
+    assert ingest() is True
+
+
+def test_all_memories_are_listed_and_deleted_however_many_there_are(mem0):
+    def add(user_id, count):
+        for number in range(count):
+            mem0.store.rows[f"{user_id}-{number}"] = SimpleNamespace(id=f"{user_id}-{number}", payload={"user_id": user_id, "data": "fact"})
+
+    add("user-1", 250)
+    add("user-2", 3)
+    assert len(memory_service.get_all_memories("user-1")) == 250
+    assert memory_service.delete_all_memories("user-1") is True
+    assert memory_service.get_all_memories("user-1") == [] and len(memory_service.get_all_memories("user-2")) == 3
+
+
+def test_memories_that_stay_are_not_reported_as_deleted(mem0, monkeypatch, capfd):
+    mem0.store.rows["a"] = SimpleNamespace(id="a", payload={"user_id": "user-1", "data": "fact"})
+    monkeypatch.setattr(mem0.store, "delete", lambda vector_id: None)
+    assert memory_service.delete_all_memories("user-1") is False
+
+
+def test_before_a_rebuild_every_part_is_tried(mem0):
+    assert memory_service.storing_problem("user-1", "Dinner " * 1000) is None
+    assert mem0.store.rows == {} and mem0.store.searches == 1
+    assert len(mem0.embedder.seen) == 1 and mem0.embedder.seen[0].startswith("Dinner") and len(mem0.embedder.seen[0]) <= 1000
+
+
+@pytest.mark.parametrize("failure, problem", [
+    ("missing", "the memory store cannot be reached."), ("embedder", "the embedding model did not answer."),
+    ("store", "the memory store does not accept what the embedding model returns."), ("model", "the model did not answer."),
+])
+def test_what_stands_in_the_way_of_a_rebuild(mem0, monkeypatch, capfd, failure, problem):
+    if failure == "missing":
+        monkeypatch.setattr(memory_service, "get_memory", lambda preferences: None)
+    mem0.embedder.failing = ("Dinner",) if failure == "embedder" else ()
+    mem0.store.broken = failure == "store"
+    if failure == "model":
+        mem0.model.answer = RuntimeError("401 for key sk-secret")
+    assert memory_service.storing_problem("user-1", "Dinner with my sister") == problem
+    out, err = capfd.readouterr()
+    assert "sk-secret" not in out + err
