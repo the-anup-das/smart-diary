@@ -523,6 +523,17 @@ describe("openingText", () => {
     expect(openingText(draft("<p>two</p>", 3), server)).toEqual({ content: "<p>two</p>", restored: true })
   })
 
+  it("combines a draft with a text that has its version but is not what it was written on", async () => {
+    // A server from before entries had versions replaces the text and leaves the version as it was.
+    const evening = { text: "<p>Monday.</p><p>A whole evening.</p>", version: 3 }
+    const store = memoryStore()
+    putDraft(DAY, { ...draft("<p>Monday. One line.</p>", 3), base: "<p>Monday.</p>" }, store)
+    const { page, requests } = setup({ store, ...evening })
+    const both = "<p>Monday.</p><p>A whole evening.</p><hr><p>One line.</p>"
+    expect(page.text).toBe(both)
+    expect(requests[0].sent).toEqual({ content: both, day: DAY, baseVersion: 3 })
+  })
+
   it("combines a draft written on another version, or on an unknown one", () => {
     for (const base of [2, null]) {
       expect(openingText(draft("<p>three</p>", base), server))

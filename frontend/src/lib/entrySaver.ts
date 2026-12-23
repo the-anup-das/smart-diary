@@ -55,8 +55,9 @@ export function openingText(
   if (!draft || draft.content === server.content) return { content: server.content, restored: false }
   if (isAhead(draft, server)) return { content: draft.content, restored: true }
   // The server holds the text the draft was written on, or one sent on the way to it, so the draft is simply newer.
+  // The version alone says so only when that text is not known: a server from before versions does not raise it.
   const isNewer =
-    (draft.baseVersion !== null && draft.baseVersion === server.version) ||
+    (draft.base === undefined && draft.baseVersion !== null && draft.baseVersion === server.version) ||
     draft.base === server.content ||
     draft.pending?.includes(server.content)
   if (isNewer) return { content: draft.content, restored: true }
