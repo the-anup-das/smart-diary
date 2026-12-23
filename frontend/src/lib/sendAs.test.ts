@@ -58,4 +58,10 @@ describe("the pages behind the sign-in", () => {
     expect(files.length).toBeGreaterThan(50)
     expect(plain).toEqual([])
   })
+
+  it("reach the backend through the rewrite, which passes on whose page asks", () => {
+    // A route handler runs instead of the rewrite and has to pass on every header itself, as the one for chat does.
+    const handlers = readdirSync(join(source, "app/api"), { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith("route.ts"))
+    expect(handlers.map((file) => file.replaceAll("\\", "/"))).toEqual(["chat/route.ts"])
+  })
 })
