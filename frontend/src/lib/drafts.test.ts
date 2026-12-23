@@ -1,0 +1,122 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { putDraft, readDrafts, removeDraft } from "./drafts"
+
+function mapStore(initial: Record<string, string> = {}) {
+  const map = new Map(Object.entries(initial))
+  return {
+    map,
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => void map.set(key, value),
+    removeItem: (key: string) => void map.delete(key),
+  }
+}
+
+/** A store that reads but refuses every write, like a full quota. */
+function fullStore(initial: Record<string, string> = {}) {
+  return {
+    ...mapStore(initial),
+    setItem: () => {
+      throw new Error("QuotaExceededError")
+    },
+  }
+}
+
+const draft = (content: string) => ({ content, baseVersion: 2, savedAt: 1000 })
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe("drafts", () => {
+  it("round-trips a draft per day", () => {
+    const store = mapStore()
+    expect(putDraft("2026-12-22", draft("<p>a</p>"), store)).toBe(true)
+    expect(putDraft("2026-12-23", draft("<p>b</p>"), store)).toBe(true)
+    expect(readDrafts(store)).toEqual({ "2026-12-22": draft("<p>a</p>"), "2026-12-23": draft("<p>b</p>") })
+  })
+
+  it("migrates the legacy single draft and the string-valued queue", () => {
+    // 00:30 local on the 24th is still the 23rd in UTC.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 24, 0, 30))
+    const store = mapStore({
+      offline_draft: "<p>single</p>",
+      offline_drafts: JSON.stringify({ "2026-12-20": "<p>queued</p>" }),
+    })
+    const expected = {
+      "2026-12-20": { content: "<p>queued</p>", baseVersion: null, savedAt: Date.now() },
+      "2026-12-24": { content: "<p>single</p>", baseVersion: null, savedAt: Date.now() },
+    }
+    expect(readDrafts(store)).toEqual(expected)
+    expect(store.map.has("offline_draft")).toBe(false)
+    expect(JSON.parse(store.map.get("offline_drafts")!)).toEqual(expected)
+  })
+
+  it("keeps both texts when today is already queued, queued text first", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 24, 9, 0))
+    const store = mapStore({
+      offline_draft: "<p>single</p>",
+      offline_drafts: JSON.stringify({ "2026-12-24": draft("<p>queued</p>") }),
+    })
+    expect(readDrafts(store)["2026-12-24"]).toEqual({
+      content: "<p>queued</p><hr><p>single</p>",
+      baseVersion: 2,
+      savedAt: 1000,
+    })
+    // Reading again must not append the legacy text a second time.
+    expect(readDrafts(store)["2026-12-24"].content).toBe("<p>queued</p><hr><p>single</p>")
+  })
+
+  it("keeps the legacy draft where it is when the migration cannot be stored", () => {
+    const store = fullStore({ offline_draft: "<p>single</p>" })
+    expect(Object.values(readDrafts(store)).map((d) => d.content)).toEqual(["<p>single</p>"])
+    expect(store.map.get("offline_draft")).toBe("<p>single</p>")
+  })
+
+  it("returns an empty queue when the stored value is not valid JSON", () => {
+    expect(readDrafts(mapStore({ offline_drafts: "{oops" }))).toEqual({})
+    expect(readDrafts(mapStore({ offline_drafts: "null" }))).toEqual({})
+    expect(readDrafts(mapStore({ offline_drafts: '["a"]' }))).toEqual({})
+  })
+
+  it("still reads the legacy draft when the queue is not valid JSON", () => {
+    const store = mapStore({ offline_drafts: "{oops", offline_draft: "<p>single</p>" })
+    expect(Object.values(readDrafts(store)).map((d) => d.content)).toEqual(["<p>single</p>"])
+  })
+
+  it("removing the last draft clears the stored key", () => {
+    const store = mapStore()
+    putDraft("2026-12-22", draft("<p>a</p>"), store)
+    putDraft("2026-12-23", draft("<p>b</p>"), store)
+    removeDraft("2026-12-22", store)
+    expect(Object.keys(readDrafts(store))).toEqual(["2026-12-23"])
+    removeDraft("2026-12-23", store)
+    expect(store.map.has("offline_drafts")).toBe(false)
+  })
+
+  it("reports a refused write instead of throwing", () => {
+    const store = fullStore({
+      offline_drafts: JSON.stringify({ "2026-12-22": draft("<p>a</p>"), "2026-12-23": draft("<p>b</p>") }),
+    })
+    expect(putDraft("2026-12-24", draft("<p>c</p>"), store)).toBe(false)
+    expect(() => removeDraft("2026-12-22", store)).not.toThrow()
+  })
+
+  it("returns an empty queue without a browser", () => {
+    expect(readDrafts()).toEqual({})
+    expect(putDraft("2026-12-24", draft("<p>a</p>"))).toBe(false)
+    expect(() => removeDraft("2026-12-24")).not.toThrow()
+  })
+
+  it("does not throw when the browser blocks access to storage", () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("SecurityError")
+      },
+    })
+    expect(readDrafts()).toEqual({})
+    expect(putDraft("2026-12-24", draft("<p>a</p>"))).toBe(false)
+  })
+})
