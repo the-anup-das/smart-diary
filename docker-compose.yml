@@ -11,6 +11,11 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   backend:
     build:
@@ -46,9 +51,12 @@ services:
       - STT_API_KEY=not-needed
       - STT_MODEL=${STT_MODEL:-Systran/faster-whisper-base.en}
     depends_on:
-      - db
-      - qdrant
-      - stt-server
+      db:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      stt-server:
+        condition: service_started
 
   # Local model, CPU: llama.cpp's OpenAI-compatible server on the fine-tuned GGUF.
   #   docker compose --profile local-ai up -d
