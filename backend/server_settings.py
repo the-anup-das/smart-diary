@@ -1,0 +1,338 @@
+"""Settings that hold for the whole server: AI providers, their keys, prices and sign-up.
+
+Each value comes from the environment file unless the owner saved another one in Settings. Saved values are
+kept in memory and read again after every change, so this works for one backend process. Keys are stored
+encrypted with JWT_SECRET, and a key is used only for the host it was entered for, whether it was saved or
+stands in the environment file: choosing another provider must not send it the old provider's key.
+"""
+import base64
+import hashlib
+import os
+import re
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime
+from urllib.parse import SplitResult, urlsplit
+
+from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy.orm import Session
+
+import models
+
+PUBLIC_KEYS = ("cloud_base_url", "cloud_model", "local_base_url", "local_model", "local_default",
+               "local_fallback", "embedding_base_url", "embedding_model", "embedding_dims",
+               "allow_registration", "price_in_per_m", "price_out_per_m")
+SECRET_NAMES = ("cloud_api_key", "local_api_key", "embedding_api_key")
+
+_ADDRESSES = ("cloud_base_url", "local_base_url", "embedding_base_url")
+_MODELS = ("cloud_model", "local_model", "embedding_model")
+_SWITCHES = ("local_default", "local_fallback", "allow_registration")
+_PRICES = ("price_in_per_m", "price_out_per_m")
+
+_DEFAULTS = {
+    "cloud_base_url": None,  # OpenAI
+    "cloud_model": "gpt-4o-mini",
+    "local_base_url": "http://llm-server:8080/v1",
+    "local_model": "smart-diary-slm",
+    "local_default": False,
+    "local_fallback": True,
+    "embedding_base_url": None,  # the cloud provider
+    "embedding_model": "text-embedding-3-small",
+    "embedding_dims": None,
+    "allow_registration": True,
+    "price_in_per_m": None,
+    "price_out_per_m": None,
+}
+_VARIABLES = {
+    "cloud_base_url": "OPENAI_BASE_URL",
+    "cloud_model": "CHAT_MODEL",
+    "local_base_url": "LOCAL_LLM_BASE_URL",
+    "local_model": "LOCAL_LLM_MODEL",
+    "local_default": "USE_LOCAL_LLM",
+    "local_fallback": "LOCAL_LLM_FALLBACK",
+    "embedding_base_url": "EMBEDDING_BASE_URL",
+    "embedding_model": "EMBEDDING_MODEL",
+    "embedding_dims": "EMBEDDING_DIMS",
+    "allow_registration": "ALLOW_REGISTRATION",
+    "price_in_per_m": "CLOUD_PRICE_IN_PER_M",
+    "price_out_per_m": "CLOUD_PRICE_OUT_PER_M",
+}
+_SECRET_VARIABLES = {
+    "cloud_api_key": "OPENAI_API_KEY",
+    "local_api_key": "LOCAL_LLM_API_KEY",
+    "embedding_api_key": "EMBEDDING_API_KEY",
+}
+
+
+@dataclass(frozen=True)
+class ServerSettings:
+    """The values in force. The keys are left out of its repr, so that it can be printed."""
+    cloud_base_url: str | None
+    cloud_model: str
+    cloud_api_key: str | None = field(repr=False)
+    cloud_timeout_s: float
+    local_base_url: str
+    local_model: str
+    local_api_key: str | None = field(repr=False)
+    local_default: bool
+    local_fallback: bool
+    local_timeout_s: float
+    embedding_base_url: str | None
+    embedding_model: str
+    embedding_dims: int | None
+    embedding_api_key: str | None = field(repr=False)
+    allow_registration: bool
+    price_in_per_m: float | None
+    price_out_per_m: float | None
+
+    def embedder_endpoint(self) -> tuple[str | None, str | None]:
+        """The embedder's address (None is OpenAI) and key. Without an address of its own it is the cloud provider."""
+        return self.embedding_base_url or self.cloud_base_url, self.embedding_api_key
+
+
+@dataclass(frozen=True)
+class _SavedSecret:
+    host: str
+    value: str | None = field(repr=False)  # None when it cannot be decrypted
+
+
+@dataclass(frozen=True)
+class _Saved:
+    settings: dict
+    secrets: dict[str, _SavedSecret]
+
+
+_saved = _Saved({}, {})
+_changing = threading.RLock()  # a slow reload must not put back what a later change replaced
+
+
+def jwt_secret() -> str:
+    return os.getenv("JWT_SECRET", "super-secret-diary-key-you-should-change")
+
+
+# ── Reading ─────────────────────────────────────────────────────────────────
+
+def current() -> ServerSettings:
+    """The environment, read now, overlaid by what is saved."""
+    environment, saved = _environment(), _saved
+    in_force = _DEFAULTS | environment | saved.settings
+    keys = {name: _own_key(name, in_force, environment, saved) for name in SECRET_NAMES}
+    if not keys["embedding_api_key"]:
+        if _host_for("embedding_api_key", in_force) == _host_for("cloud_api_key", in_force):
+            keys["embedding_api_key"] = keys["cloud_api_key"]
+        elif "embedding_base_url" not in saved.settings:  # the environment file pairs its embedder with its cloud key
+            keys["embedding_api_key"] = _variable("OPENAI_API_KEY") or None
+    return ServerSettings(
+        **in_force, **keys,
+        cloud_timeout_s=_number("OPENAI_TIMEOUT", float) or 90.0,
+        local_timeout_s=_number("LOCAL_LLM_TIMEOUT", float) or 180.0,
+    )
+
+
+def public_view() -> dict:
+    """What an endpoint may return: no keys, only whether a saved one can be used for the address in force."""
+    environment, saved = _environment(), _saved
+    in_force = _DEFAULTS | environment | saved.settings
+    readable = {name: secret for name, secret in saved.secrets.items() if secret.value is not None}
+    usable = {name for name, secret in readable.items() if secret.host == _host_for(name, in_force)}
+    return {
+        "settings": {key: _without_login(in_force[key]) if key in _ADDRESSES else in_force[key] for key in PUBLIC_KEYS},
+        "secrets": {name: name in usable for name in SECRET_NAMES},
+        "unreadable": [name for name in SECRET_NAMES if name in saved.secrets and name not in readable],
+        "other_host": [name for name in SECRET_NAMES if name in readable and name not in usable],
+        "sources": {
+            key: "saved" if key in saved.settings else "environment" if key in environment else "default"
+            for key in PUBLIC_KEYS
+        },
+    }
+
+
+def load(db: Session) -> ServerSettings:
+    """Read what is saved into memory."""
+    global _saved
+    with _changing:
+        _saved = _read(db)
+        return current()
+
+
+def reset() -> None:
+    """Forget what was loaded, for tests: back to the environment only."""
+    global _saved
+    _saved = _Saved({}, {})
+
+
+def _read(db: Session) -> _Saved:
+    return _Saved(_read_settings(db), {
+        name: _SavedSecret(host, _decrypt(ciphertext))
+        for name, ciphertext, host in db.query(models.ServerSecret.name, models.ServerSecret.ciphertext, models.ServerSecret.host)
+        if name in SECRET_NAMES
+    })
+
+
+def _read_settings(db: Session) -> dict:
+    return {key: value for key, value in db.query(models.ServerSetting.key, models.ServerSetting.value) if key in PUBLIC_KEYS}
+
+
+# ── The environment file ────────────────────────────────────────────────────
+
+def _variable(name: str) -> str:
+    return (os.getenv(name) or "").strip()
+
+
+def _number(name: str, kind: type):
+    value = _variable(name)
+    try:
+        return kind(value) if value else None
+    except ValueError:
+        raise ValueError(f"{name} in the environment file is not a number.") from None
+
+
+def _environment() -> dict:
+    """The settings that the environment file gives a value. A blank variable gives none."""
+    found = {}
+    for key, name in _VARIABLES.items():
+        value = _variable(name)
+        if not value:
+            continue
+        if key in _ADDRESSES:
+            found[key] = value.rstrip("/")
+        elif key in _SWITCHES:
+            found[key] = value.lower() in ("1", "true", "yes", "on")
+        elif key == "embedding_dims":
+            found[key] = _number(name, int)
+        elif key in _PRICES:
+            found[key] = _number(name, float)
+        else:
+            found[key] = value
+    if os.getenv("LOCAL_LLM_FALLBACK") is not None:
+        found.setdefault("local_fallback", False)  # left blank, it has always kept text off the cloud
+    return found
+
+
+# ── Which host a key belongs to ─────────────────────────────────────────────
+
+def _split(address: str) -> SplitResult | None:
+    """The parts of an address, or None if it names no host or has a port that is not a number."""
+    try:
+        parts = urlsplit(address)
+        parts.port  # raises ValueError if it cannot be used
+    except ValueError:
+        return None
+    return parts if parts.hostname else None
+
+
+def address_host(address: str | None) -> str:
+    """The host an address reaches, in lower case and always with its port. No address is OpenAI."""
+    parts = _split(address or "https://api.openai.com/v1")
+    if parts is None:
+        return address.lower()  # an unusable address from the environment file is at least the same as itself
+    return f"{parts.hostname}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
+
+
+def _host_for(name: str, settings: dict) -> str:
+    """The host this key is sent to with these settings."""
+    if name == "local_api_key":
+        return address_host(settings["local_base_url"])
+    if name == "embedding_api_key" and settings["embedding_base_url"]:
+        return address_host(settings["embedding_base_url"])
+    return address_host(settings["cloud_base_url"])
+
+
+def _own_key(name: str, in_force: dict, environment: dict, saved: _Saved) -> str | None:
+    """The saved key or else the environment's, each only if the host in force is the one it was entered for."""
+    host = _host_for(name, in_force)
+    secret = saved.secrets.get(name)
+    if secret and secret.value and secret.host == host:
+        return secret.value
+    if _host_for(name, _DEFAULTS | environment) == host:
+        return _variable(_SECRET_VARIABLES[name]) or None
+    return None
+
+
+def _without_login(address: str | None) -> str | None:
+    """An address from the environment file can hold a password."""
+    return re.sub(r"(?<=//)[^/]*@", "", address) if address else address
+
+
+# ── Changing ────────────────────────────────────────────────────────────────
+
+def update(db: Session, *, set_: dict, unset: list[str], secrets: dict[str, str | None], user_id: str) -> ServerSettings:
+    """Save, remove, commit and reload. Raises ValueError, with nothing changed, if any value cannot be used."""
+    for key in [*set_, *unset]:
+        if key not in PUBLIC_KEYS:
+            raise ValueError(f"Unknown setting: {key}")
+    for name in secrets:
+        if name not in SECRET_NAMES:
+            raise ValueError(f"Unknown secret: {name}")
+    set_ = {key: _checked(key, value) for key, value in set_.items()}
+    secrets = {name: None if value is None else _checked_secret(name, value) for name, value in secrets.items()}
+
+    now = datetime.utcnow()
+    with _changing:
+        for key, value in set_.items():
+            db.merge(models.ServerSetting(key=key, value=value, updated_at=now, updated_by=user_id))
+        db.flush()
+        db.query(models.ServerSetting).filter(models.ServerSetting.key.in_(unset)).delete()
+
+        in_force = _DEFAULTS | _environment() | _read_settings(db)
+        removed = [name for name, value in secrets.items() if value is None]
+        db.query(models.ServerSecret).filter(models.ServerSecret.name.in_(removed)).delete()
+        for name, value in secrets.items():
+            if value is not None:
+                db.merge(models.ServerSecret(name=name, ciphertext=_encrypt(value), host=_host_for(name, in_force), updated_at=now))
+        db.commit()
+        return load(db)
+
+
+def _checked(key: str, value):
+    if key in _ADDRESSES:
+        return _checked_address(key, value)
+    if key in _MODELS:
+        name = value.strip() if isinstance(value, str) else ""
+        if not 1 <= len(name) <= 200:
+            raise ValueError(f"{key} must be a model name of 1 to 200 characters.")
+        return name
+    if key in _SWITCHES:
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be true or false.")
+        return value
+    if key in _PRICES:
+        if type(value) not in (int, float) or not 0 <= value <= 10000:
+            raise ValueError(f"{key} must be a number from 0 to 10000.")
+        return value
+    if type(value) is not int or not 1 <= value <= 8192:  # embedding_dims
+        raise ValueError(f"{key} must be a whole number from 1 to 8192.")
+    return value
+
+
+def _checked_address(key: str, value) -> str:
+    address = value.strip().rstrip("/") if isinstance(value, str) else ""
+    parts = _split(address)
+    if parts is None or parts.scheme not in ("http", "https") or not address.isprintable() or re.search(r"[\s\\]", address):
+        raise ValueError(f"{key} must be an address that starts with http:// or https://.")
+    if "@" in parts.netloc or "?" in address or "#" in address:  # everyone who is signed in can see an address
+        raise ValueError(f"{key} must not contain a password or a key. Enter the key in its own field.")
+    return address
+
+
+def _checked_secret(name: str, value) -> str:
+    secret = value.strip() if isinstance(value, str) else ""
+    # A line break inside a key would make the HTTP library quote the key in its error.
+    if not 1 <= len(secret) <= 500 or not secret.isascii() or not secret.isprintable():
+        raise ValueError(f"{name} must be a key of 1 to 500 characters on one line.")
+    return secret
+
+
+def _fernet() -> Fernet:
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(jwt_secret().encode()).digest()))
+
+
+def _encrypt(value: str) -> str:
+    return _fernet().encrypt(value.encode()).decode()
+
+
+def _decrypt(ciphertext: str) -> str | None:
+    try:
+        return _fernet().decrypt(ciphertext.encode()).decode()
+    except InvalidToken:  # JWT_SECRET has changed since
+        return None

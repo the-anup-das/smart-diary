@@ -1,0 +1,372 @@
+"""Server settings: the environment file, overlaid by what the owner saved, and which host each key may reach."""
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import models
+import server_settings
+
+OPENAI = "https://api.openai.com/v1"
+ROUTER = "https://openrouter.ai/api/v1"
+EMBEDDER = "http://embed-server:8081/v1"
+
+
+@pytest.fixture(autouse=True)
+def empty_environment(monkeypatch):
+    for name in ("OPENAI_BASE_URL", "CHAT_MODEL", "OPENAI_API_KEY", "OPENAI_TIMEOUT", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL",
+                 "LOCAL_LLM_API_KEY", "USE_LOCAL_LLM", "LOCAL_LLM_FALLBACK", "LOCAL_LLM_TIMEOUT", "EMBEDDING_BASE_URL",
+                 "EMBEDDING_MODEL", "EMBEDDING_DIMS", "EMBEDDING_API_KEY", "ALLOW_REGISTRATION", "CLOUD_PRICE_IN_PER_M",
+                 "CLOUD_PRICE_OUT_PER_M", "JWT_SECRET"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture()
+def db_session():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    models.Base.metadata.create_all(bind=engine)
+    session = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+    yield session
+    session.close()
+    engine.dispose()
+
+
+@pytest.fixture()
+def save(db_session):
+    def save(unset=(), secrets=None, **settings):
+        return server_settings.update(db_session, set_=settings, unset=list(unset), secrets=secrets or {}, user_id="user-1")
+    return save
+
+
+# ── The environment file ────────────────────────────────────────────────────
+
+def test_defaults_without_an_environment():
+    assert server_settings.current() == server_settings.ServerSettings(
+        cloud_base_url=None, cloud_model="gpt-4o-mini", cloud_api_key=None, cloud_timeout_s=90.0,
+        local_base_url="http://llm-server:8080/v1", local_model="smart-diary-slm", local_api_key=None,
+        local_default=False, local_fallback=True, local_timeout_s=180.0,
+        embedding_base_url=None, embedding_model="text-embedding-3-small", embedding_dims=None, embedding_api_key=None,
+        allow_registration=True, price_in_per_m=None, price_out_per_m=None,
+    )
+    assert set(server_settings.public_view()["sources"].values()) == {"default"}
+
+
+def test_every_value_can_come_from_the_environment(monkeypatch):
+    for name, value in {
+        "OPENAI_BASE_URL": f"{ROUTER}/", "CHAT_MODEL": "chat", "OPENAI_API_KEY": "sk-cloud", "OPENAI_TIMEOUT": "30",
+        "LOCAL_LLM_BASE_URL": "http://nas:8080/v1/", "LOCAL_LLM_MODEL": "slm", "LOCAL_LLM_API_KEY": "sk-local",
+        "USE_LOCAL_LLM": "true", "LOCAL_LLM_FALLBACK": "false", "LOCAL_LLM_TIMEOUT": "240",
+        "EMBEDDING_BASE_URL": f"{EMBEDDER}/", "EMBEDDING_MODEL": "nomic", "EMBEDDING_DIMS": "768", "EMBEDDING_API_KEY": "sk-embed",
+        "ALLOW_REGISTRATION": "false", "CLOUD_PRICE_IN_PER_M": "0.15", "CLOUD_PRICE_OUT_PER_M": "0.6",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert server_settings.current() == server_settings.ServerSettings(
+        cloud_base_url=ROUTER, cloud_model="chat", cloud_api_key="sk-cloud", cloud_timeout_s=30.0,
+        local_base_url="http://nas:8080/v1", local_model="slm", local_api_key="sk-local",
+        local_default=True, local_fallback=False, local_timeout_s=240.0,
+        embedding_base_url=EMBEDDER, embedding_model="nomic", embedding_dims=768, embedding_api_key="sk-embed",
+        allow_registration=False, price_in_per_m=0.15, price_out_per_m=0.6,
+    )
+    assert set(server_settings.public_view()["sources"].values()) == {"environment"}
+
+
+def test_a_blank_variable_is_not_a_value(monkeypatch):
+    for name in ("OPENAI_BASE_URL", "OPENAI_API_KEY", "EMBEDDING_DIMS", "ALLOW_REGISTRATION", "OPENAI_TIMEOUT"):
+        monkeypatch.setenv(name, " ")
+    s = server_settings.current()
+    assert (s.cloud_base_url, s.cloud_api_key, s.embedding_dims, s.allow_registration, s.cloud_timeout_s) == (None, None, None, True, 90.0)
+
+
+def test_a_blank_fallback_still_means_no_fallback(monkeypatch):
+    """As before: otherwise an upgrade would start to send failed requests to the cloud."""
+    monkeypatch.setenv("LOCAL_LLM_FALLBACK", "")
+    assert server_settings.current().local_fallback is False
+    assert server_settings.public_view()["sources"]["local_fallback"] == "environment"
+
+
+def test_a_number_that_is_not_one_is_named(monkeypatch):
+    monkeypatch.setenv("EMBEDDING_DIMS", "many")
+    with pytest.raises(ValueError, match="EMBEDDING_DIMS"):
+        server_settings.current()
+
+
+# ── Saved values ────────────────────────────────────────────────────────────
+
+def test_saved_value_wins_and_unset_falls_back(save, monkeypatch):
+    monkeypatch.setenv("CHAT_MODEL", "env-model")
+    assert server_settings.current().cloud_model == "env-model"
+    assert save(cloud_model="saved-model").cloud_model == "saved-model"
+    assert server_settings.current().cloud_model == "saved-model"
+    assert server_settings.public_view()["sources"]["cloud_model"] == "saved"
+    save(unset=["cloud_model"])
+    assert server_settings.current().cloud_model == "env-model"
+    assert server_settings.public_view()["sources"]["cloud_model"] == "environment"
+
+
+def test_a_saved_no_wins_over_the_environment(save, monkeypatch):
+    monkeypatch.setenv("USE_LOCAL_LLM", "true")
+    save(local_default=False, price_in_per_m=0)
+    assert server_settings.current().local_default is False
+    assert server_settings.current().price_in_per_m == 0
+
+
+def test_saved_values_survive_a_reload(save, db_session):
+    save(cloud_base_url=f" {ROUTER}/ ", cloud_model=" m ", embedding_dims=768, price_in_per_m=0.5, allow_registration=False)
+    saved = server_settings.current()
+    server_settings.reset()
+    assert server_settings.current().cloud_model == "gpt-4o-mini"
+    assert server_settings.load(db_session) == server_settings.current() == saved
+    assert (saved.cloud_base_url, saved.cloud_model, saved.embedding_dims, saved.price_in_per_m, saved.allow_registration) == (
+        ROUTER, "m", 768, 0.5, False)
+    assert {row.updated_by for row in db_session.query(models.ServerSetting)} == {"user-1"}
+
+
+@pytest.mark.parametrize("bad", [
+    {"cloud_base_url": "ftp://x"}, {"cloud_base_url": "not a url"}, {"cloud_base_url": "http://"}, {"cloud_base_url": None},
+    {"local_base_url": "http://box:port/v1"}, {"local_base_url": "http://two words/v1"}, {"local_base_url": "http://[::1/v1"},
+    {"embedding_base_url": ""}, {"embedding_base_url": "https://name:password@host/v1"}, {"embedding_base_url": "https://host/v1?key=abc"},
+    {"embedding_dims": 0}, {"embedding_dims": 8193}, {"embedding_dims": True}, {"embedding_dims": 7.5}, {"embedding_dims": "768"},
+    {"price_in_per_m": -1}, {"price_out_per_m": 10001}, {"price_in_per_m": float("nan")}, {"price_in_per_m": True}, {"price_in_per_m": "1"},
+    {"local_default": "yes"}, {"allow_registration": 1}, {"nonsense": 1}, {"cloud_api_key": "sk"},
+    {"cloud_model": ""}, {"cloud_model": "  "}, {"local_model": "m" * 201}, {"embedding_model": 5},
+])
+def test_update_rejects_bad_values(save, db_session, bad):
+    [key] = bad
+    with pytest.raises(ValueError, match=key):
+        save(**{"price_out_per_m": 1, **bad})
+    assert db_session.query(models.ServerSetting).count() == 0  # the good value beside it is not saved either
+    assert server_settings.public_view()["sources"]["price_out_per_m"] == "default"
+
+
+def test_the_limits_themselves_are_allowed(save):
+    s = save(embedding_dims=8192, price_in_per_m=0, price_out_per_m=10000, cloud_model="m" * 200)
+    assert (s.embedding_dims, s.price_in_per_m, s.price_out_per_m, len(s.cloud_model)) == (8192, 0, 10000, 200)
+
+
+def test_unknown_names_are_refused(save):
+    with pytest.raises(ValueError, match="^Unknown setting: nonsense$"):
+        save(nonsense=1)
+    with pytest.raises(ValueError, match="^Unknown setting: nonsense$"):
+        save(unset=["nonsense"])
+    with pytest.raises(ValueError, match="^Unknown secret: nonsense$"):
+        save(secrets={"nonsense": "x"})
+
+
+def test_a_reload_that_started_earlier_does_not_undo_a_later_change(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'settings.db').as_posix()}")
+    models.Base.metadata.create_all(bind=engine)
+    session = sessionmaker(bind=engine, autoflush=False)
+    first_has_read, second_is_done = threading.Event(), threading.Event()
+    read = server_settings._read
+
+    def slow_first_read(db):
+        found = read(db)
+        if not first_has_read.is_set():
+            first_has_read.set()
+            second_is_done.wait(0.5)
+        return found
+
+    def change(settings):
+        with session() as db:
+            server_settings.update(db, set_=settings, unset=[], secrets={}, user_id="user-1")
+
+    monkeypatch.setattr(server_settings, "_read", slow_first_read)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(change, {"cloud_model": "one"})
+        assert first_has_read.wait(5)
+        second = pool.submit(change, {"local_model": "two"})
+        second.add_done_callback(lambda _: second_is_done.set())
+        first.result(), second.result()
+    engine.dispose()
+    assert (server_settings.current().cloud_model, server_settings.current().local_model) == ("one", "two")
+
+
+# ── Secrets ─────────────────────────────────────────────────────────────────
+
+def test_secret_is_stored_encrypted_and_never_in_the_public_view(save, db_session):
+    save(secrets={"cloud_api_key": " sk-live-123 "})
+    assert server_settings.current().cloud_api_key == "sk-live-123"
+    stored = db_session.query(models.ServerSecret).one().ciphertext
+    assert "sk-live-123" not in stored
+    view = server_settings.public_view()
+    assert view["secrets"] == {"cloud_api_key": True, "local_api_key": False, "embedding_api_key": False}
+    assert "sk-live-123" not in json.dumps(view)
+
+
+def test_printing_the_settings_does_not_show_a_key(save):
+    settings = save(secrets={name: "sk-live-123" for name in server_settings.SECRET_NAMES})
+    assert settings.local_api_key == "sk-live-123"
+    assert "sk-live-123" not in repr(settings) + repr(server_settings._saved)
+
+
+def test_secret_survives_a_reload(save, db_session):
+    save(secrets={"cloud_api_key": "sk-live-123"})
+    server_settings.reset()
+    assert server_settings.current().cloud_api_key is None
+    server_settings.load(db_session)
+    assert server_settings.current().cloud_api_key == "sk-live-123"
+
+
+def test_changed_jwt_secret_makes_the_key_unreadable_not_fatal(save, db_session, monkeypatch):
+    save(secrets={"cloud_api_key": "sk-live-123"})
+    monkeypatch.setenv("JWT_SECRET", "a-different-secret")
+    server_settings.reset()
+    server_settings.load(db_session)
+    assert server_settings.current().cloud_api_key is None
+    view = server_settings.public_view()
+    assert view["unreadable"] == ["cloud_api_key"] and view["other_host"] == []
+    assert view["secrets"]["cloud_api_key"] is False
+    save(secrets={"cloud_api_key": "sk-again"})
+    assert server_settings.current().cloud_api_key == "sk-again"
+    assert server_settings.public_view()["unreadable"] == []
+
+
+def test_removing_a_secret(save, db_session, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    save(secrets={"cloud_api_key": "sk-live-123"})
+    assert server_settings.current().cloud_api_key == "sk-live-123"
+    save(secrets={"cloud_api_key": None})
+    assert server_settings.current().cloud_api_key == "sk-env"
+    assert db_session.query(models.ServerSecret).count() == 0
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "x" * 501, 5, "sk-one\nsk-two", "sk-…"])
+def test_a_bad_secret_is_refused_without_quoting_it(save, db_session, bad):
+    with pytest.raises(ValueError, match="cloud_api_key") as error:
+        save(cloud_model="m", secrets={"cloud_api_key": bad})
+    assert "sk-" not in str(error.value)
+    assert db_session.query(models.ServerSetting).count() == 0
+
+
+def test_the_public_view_says_only_whether_a_key_is_saved(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    view = server_settings.public_view()
+    assert view["secrets"]["cloud_api_key"] is False and "sk-env" not in json.dumps(view)
+
+
+def test_a_password_in_an_environment_address_is_not_shown(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://me:hunter2@proxy.example/v1")
+    assert server_settings.current().cloud_base_url == "https://me:hunter2@proxy.example/v1"
+    assert server_settings.public_view()["settings"]["cloud_base_url"] == "https://proxy.example/v1"
+
+
+# ── A key goes only to the host it was entered for ──────────────────────────
+
+ADDRESS_OF = {"cloud_api_key": "cloud_base_url", "local_api_key": "local_base_url", "embedding_api_key": "embedding_base_url"}
+
+
+@pytest.mark.parametrize("secret, address", ADDRESS_OF.items())
+def test_a_saved_key_stays_with_its_host(save, secret, address):
+    def key():
+        return getattr(server_settings.current(), secret)
+
+    save(**{address: "http://one.example/v1"}, secrets={secret: "sk-one"})
+    save(**{address: "http://ONE.example/other/path"})
+    assert key() == "sk-one"
+
+    for other in ("http://two.example/v1", "http://one.example:8080/v1", "https://one.example/v1", "http://one.example.evil.example/v1"):
+        save(**{address: other})
+        view = server_settings.public_view()
+        assert key() is None
+        assert (view["secrets"][secret], view["other_host"], view["unreadable"]) == (False, [secret], [])
+
+    save(**{address: "http://one.example:80/v1"})
+    assert key() == "sk-one"
+    assert server_settings.public_view()["secrets"][secret] is True and server_settings.public_view()["other_host"] == []
+
+
+def test_a_key_belongs_to_the_address_saved_with_it(save, db_session):
+    save(cloud_base_url="http://old.example/v1")
+    save(cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-or"})
+    assert server_settings.current().cloud_api_key == "sk-or"
+    assert db_session.query(models.ServerSecret).one().host == "openrouter.ai:443"
+    save(unset=["cloud_base_url"], secrets={"cloud_api_key": "sk-openai"})
+    assert server_settings.current().cloud_api_key == "sk-openai"
+    assert db_session.query(models.ServerSecret).one().host == "api.openai.com:443"
+
+
+@pytest.mark.parametrize("environment, secret, address", [
+    ({"OPENAI_API_KEY": "sk-env"}, "cloud_api_key", OPENAI),
+    ({"OPENAI_API_KEY": "sk-env", "OPENAI_BASE_URL": "http://box:1234/v1"}, "cloud_api_key", "http://box:1234/v2"),
+    ({"LOCAL_LLM_API_KEY": "sk-env"}, "local_api_key", "http://llm-server:8080/v1"),
+    ({"LOCAL_LLM_API_KEY": "sk-env", "LOCAL_LLM_BASE_URL": "http://nas:8080/v1"}, "local_api_key", "http://nas:8080/v2"),
+    ({"EMBEDDING_API_KEY": "sk-env", "EMBEDDING_BASE_URL": EMBEDDER}, "embedding_api_key", "http://embed-server:8081/v2"),
+])
+def test_an_environment_key_stays_with_the_environments_host(save, monkeypatch, environment, secret, address):
+    def key():
+        return getattr(server_settings.current(), secret)
+
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    assert key() == "sk-env"
+    save(**{ADDRESS_OF[secret]: ROUTER})
+    assert key() is None
+    save(**{ADDRESS_OF[secret]: address})  # the environment's own host, saved
+    assert key() == "sk-env"
+    save(unset=[ADDRESS_OF[secret]])
+    assert key() == "sk-env"
+
+
+def test_a_saved_key_for_another_host_gives_way_to_the_environments(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    save(cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-or"})
+    save(unset=["cloud_base_url"])
+    assert server_settings.current().cloud_api_key == "sk-env"
+    assert server_settings.public_view()["other_host"] == ["cloud_api_key"]
+
+
+# ── The embedder ────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("environment, address, key", [
+    ({}, None, None),
+    ({"OPENAI_API_KEY": "sk-cloud"}, None, "sk-cloud"),
+    ({"OPENAI_API_KEY": "sk-cloud", "OPENAI_BASE_URL": ROUTER}, ROUTER, "sk-cloud"),
+    ({"OPENAI_API_KEY": "sk-cloud", "EMBEDDING_BASE_URL": EMBEDDER}, EMBEDDER, "sk-cloud"),
+    ({"OPENAI_API_KEY": "sk-cloud", "EMBEDDING_BASE_URL": EMBEDDER, "EMBEDDING_API_KEY": "sk-embed"}, EMBEDDER, "sk-embed"),
+    ({"OPENAI_API_KEY": "sk-cloud", "OPENAI_BASE_URL": ROUTER, "EMBEDDING_API_KEY": "sk-embed"}, ROUTER, "sk-embed"),
+])
+def test_with_nothing_saved_the_embedder_is_as_before(monkeypatch, environment, address, key):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    assert server_settings.current().embedder_endpoint() == (address, key)
+    assert server_settings.current().embedding_api_key == key
+
+
+def test_without_its_own_address_the_embedder_is_the_cloud_provider(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "sk-env-embed")
+    save(cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-or"})
+    assert server_settings.current().embedding_base_url is None
+    assert server_settings.current().embedder_endpoint() == (ROUTER, "sk-or")
+    save(secrets={"cloud_api_key": None})
+    assert server_settings.current().embedder_endpoint() == (ROUTER, None)
+
+
+def test_a_saved_embedder_gets_the_cloud_key_only_on_the_same_host(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    save(embedding_base_url=EMBEDDER)
+    assert server_settings.current().embedder_endpoint() == (EMBEDDER, None)
+    save(embedding_base_url=OPENAI)
+    assert server_settings.current().embedder_endpoint() == (OPENAI, "sk-env")
+    save(cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-or"})
+    assert server_settings.current().embedder_endpoint() == (OPENAI, None)
+
+
+def test_the_environments_embedder_keeps_its_key_when_a_cloud_provider_is_saved(save, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", EMBEDDER)
+    save(cloud_base_url=ROUTER, secrets={"cloud_api_key": "sk-or"})
+    assert server_settings.current().embedder_endpoint() == (EMBEDDER, "sk-env")
+
+
+def test_a_key_for_the_embedders_own_server_does_not_follow_it_to_the_cloud(save):
+    save(embedding_base_url=EMBEDDER, secrets={"embedding_api_key": "sk-embed", "cloud_api_key": "sk-cloud"})
+    assert server_settings.current().embedder_endpoint() == (EMBEDDER, "sk-embed")
+    save(unset=["embedding_base_url"])
+    assert server_settings.current().embedder_endpoint() == (None, "sk-cloud")
+    view = server_settings.public_view()
+    assert view["secrets"]["embedding_api_key"] is False and view["other_host"] == ["embedding_api_key"]

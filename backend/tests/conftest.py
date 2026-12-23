@@ -7,3 +7,13 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 os.chdir(BACKEND_DIR)  # database.py loads ../.env relative to the working directory
+
+import pytest  # noqa: E402
+
+import server_settings  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def nothing_saved_in_server_settings():
+    """The settings snapshot lives as long as the process, so every test starts from the environment only."""
+    server_settings.reset()

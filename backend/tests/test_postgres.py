@@ -28,6 +28,7 @@ import entry_migration
 import models
 import rate_limit
 import run_migrations
+import server_settings
 from database import get_db
 from routers import auth, entries, users
 from routers.auth import verify_session
@@ -513,3 +514,23 @@ def test_the_owner_and_the_next_in_line_leaving_at_once(engine):
             finish.set()
         assert [next_in_line.result().status_code, owner.result().status_code] == [200, 200]
     assert rows(engine, "select id, role from users") == [("user-3", "owner")]
+
+
+# ── Server settings ─────────────────────────────────────────────────────────
+
+def test_server_settings_are_saved_changed_and_removed(engine):
+    def update(**changes):
+        with Session(engine, autoflush=False) as db:
+            server_settings.update(db, **{"set_": {}, "unset": [], "secrets": {}, "user_id": "user-1", **changes})
+
+    values = {"cloud_base_url": "https://openrouter.ai/api/v1", "local_default": True, "embedding_dims": 768, "price_in_per_m": 0.5}
+    update(set_=values, secrets={"cloud_api_key": "sk-one", "local_api_key": "sk-local"})
+    update(set_={"embedding_dims": 1024}, unset=["price_in_per_m"], secrets={"cloud_api_key": "sk-two", "local_api_key": None})
+
+    server_settings.reset()
+    with Session(engine) as db:
+        settings = server_settings.load(db)
+    assert (settings.cloud_base_url, settings.local_default, settings.embedding_dims) == ("https://openrouter.ai/api/v1", True, 1024)
+    assert (settings.cloud_api_key, settings.local_api_key) == ("sk-two", None)
+    assert rows(engine, "select key from server_settings order by key") == [("cloud_base_url",), ("embedding_dims",), ("local_default",)]
+    assert rows(engine, "select name, host from server_secrets") == [("cloud_api_key", "openrouter.ai:443")]

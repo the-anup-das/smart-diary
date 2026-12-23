@@ -9,11 +9,12 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 from database import get_db
 from rate_limit import rate_limit
+from server_settings import jwt_secret
 import models
 import os
 
 router = APIRouter()
-SECRET_KEY = os.getenv("JWT_SECRET", "super-secret-diary-key-you-should-change")
+SECRET_KEY = jwt_secret()
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 7
 RESET_TOKEN_EXPIRE_MINUTES = 30

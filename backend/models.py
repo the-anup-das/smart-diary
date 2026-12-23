@@ -42,6 +42,22 @@ class User(Base):
     
     entries = relationship("JournalEntry", back_populates="user", cascade="all, delete-orphan")
 
+class ServerSetting(Base):
+    """One value the owner saved for the whole server (see server_settings.py). It wins over the environment file."""
+    __tablename__ = "server_settings"
+    key = Column(String, primary_key=True)
+    value = Column(JSON, nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_by = Column(String, nullable=True)  # the id of the account that saved it, which may be gone
+
+class ServerSecret(Base):
+    """An API key, encrypted, with the only host it may be sent to."""
+    __tablename__ = "server_secrets"
+    name = Column(String, primary_key=True)
+    ciphertext = Column(Text, nullable=False)
+    host = Column(String, nullable=False)  # with its port, for example api.openai.com:443
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
 class JournalEntry(Base):
     __tablename__ = "journal_entries"
     id = Column(String, primary_key=True, default=generate_uuid)
