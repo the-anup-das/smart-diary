@@ -27,6 +27,23 @@ const wasLoadedByBack = () =>
   (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type === "back_forward"
 
 /**
+ * In place of the pages while nobody is known to be signed in and the server does not answer. Whoever reads it may be
+ * someone else, so it says nothing about the text. Usually the answer comes at once, and then nothing is shown.
+ */
+function KeptText() {
+  const [isLate, setIsLate] = React.useState(false)
+  React.useEffect(() => {
+    const timer = setTimeout(() => setIsLate(true), 1000)
+    return () => clearTimeout(timer)
+  }, [])
+  return (
+    <div role="status" className="flex h-screen w-full items-center justify-center p-6 text-center text-sm text-gray-600 dark:text-gray-400">
+      {isLate && "Some text is kept in this window. Connect to sign in again."}
+    </div>
+  )
+}
+
+/**
  * Around every page behind the sign-in: keeps saving unsaved diary text, and takes the page away when its person
  * signs out, their session ends or someone else signs in. While the window holds the only copy of some text it
  * is not loaded again. Someone else's diary or the sign-in form then takes the place of the page, without the
@@ -51,7 +68,7 @@ export function SignedIn({ children }: { children: React.ReactNode }) {
       uncover()
     }
   }, [])
-  if (what === "nothing") return null
+  if (what === "nothing") return <KeptText />
   if (what === "signIn") return <SignInForm onSignedIn={savers.check} />
   // Another key starts every page again, so that none keeps what it showed before.
   return <PersonContext key={turn} value={person}>{children}</PersonContext>
