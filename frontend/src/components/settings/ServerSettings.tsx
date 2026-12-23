@@ -45,8 +45,8 @@ const linkClass = "text-xs font-medium text-primary hover:underline cursor-point
 const noteClass = "text-xs text-gray-500"
 
 type Save = (change: Change) => Promise<{ view: ServerView | null; error: string | null; lost: boolean }>
-/** `blocked` while nothing may be sent, `reloads` counts how often the settings were loaded again. */
-type CardProps = { view: ServerView; save: Save; blocked: boolean; reloads: number; loadAgain: (() => void) | null }
+/** `blocked` while nothing may be sent. `reloads` counts how often the settings were loaded again, `lost` says that the last time was after a lost answer. */
+type CardProps = { view: ServerView; save: Save; blocked: boolean; reloads: { count: number; lost: boolean }; loadAgain: (() => void) | null }
 
 /** The owner's screen: which providers this server uses, what they cost, and who may join. */
 export function ServerSettings() {
@@ -54,9 +54,9 @@ export function ServerSettings() {
   const [loading, setLoading] = React.useState(true)
   // One save at a time, so that an older answer never replaces a newer one.
   const [saving, setSaving] = React.useState(false)
-  // After a save that may or may not have taken effect, until the settings were loaded again.
-  const [outdated, setOutdated] = React.useState(false)
-  const [reloads, setReloads] = React.useState(0)
+  // Why the settings must be loaded again before anything is sent, until that worked.
+  const [outdated, setOutdated] = React.useState<"lost" | "changed" | null>(null)
+  const [reloads, setReloads] = React.useState({ count: 0, lost: false })
 
   React.useEffect(() => {
     loadServerSettings().then((loaded) => {
@@ -65,32 +65,33 @@ export function ServerSettings() {
     })
   }, [])
 
-  const reload = async () => {
+  const reload = async (why: "lost" | "changed") => {
     const loaded = await loadServerSettings()
     if (loaded) {
       setView(loaded)
-      setReloads((n) => n + 1)
+      setReloads((now) => ({ count: now.count + 1, lost: why === "lost" }))
     }
-    setOutdated(!loaded)
+    setOutdated(loaded ? null : why)
   }
   const save: Save = async (change) => {
     setSaving(true)
     const answer = await saveServerSettings(change)
     if (answer.view) setView(answer.view)
-    if (answer.outcome === "lost" || answer.outcome === "changed") await reload()
+    if (answer.outcome === "lost" || answer.outcome === "changed") await reload(answer.outcome)
     setSaving(false)
     return { view: answer.view, error: answer.error, lost: answer.outcome === "lost" }
   }
   const loadAgain = async () => {
+    if (!outdated) return
     setSaving(true)
-    await reload()
+    await reload(outdated)
     setSaving(false)
   }
 
   if (loading) return <div className="text-gray-500 animate-pulse p-4">Loading server settings...</div>
   if (!view) return <div className="text-gray-500 p-4">The server settings could not be loaded.</div>
 
-  const card = { view, save, blocked: saving || outdated, reloads, loadAgain: outdated && !saving ? loadAgain : null }
+  const card = { view, save, blocked: saving || outdated !== null, reloads, loadAgain: outdated && !saving ? loadAgain : null }
   return (
     <div className="space-y-6">
       <CloudCard {...card} />
@@ -106,6 +107,8 @@ export function ServerSettings() {
 function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: readonly SettingKey[], secret?: SecretName) {
   const [edits, setEdits] = React.useState<Edits>({})
   const [key, setKeyEdit] = React.useState<KeyEdit>(NO_KEY_EDIT)
+  // The key that went with a save whose answer is not known.
+  const [sentKey, setSentKey] = React.useState<KeyEdit | null>(null)
   const [message, setMessage] = React.useState<{ ok: boolean; text: string; lost?: boolean } | null>(null)
   // What to say about a lost answer, once the settings were loaded again.
   const [afterLost, setAfterLost] = React.useState<string | null>(null)
@@ -118,8 +121,11 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
   if (seenReloads !== reloads) {
     setSeenReloads(reloads)
     setResult(null)
-    setAfterLost(lostAnswer(view, keys, edits, secret && { name: secret, edit: key }))
-    if (secret) setKeyEdit(keyAfterReload(view, secret, edits, key))
+    const sent = reloads.lost ? sentKey : null
+    setSentKey(null)
+    // Once per save: another card's reload knows nothing of this card's lost key.
+    if (afterLost === null) setAfterLost(lostAnswer(view, keys, edits, secret && { name: secret, edit: key, sent }))
+    if (secret) setKeyEdit(keyAfterReload(view, secret, edits, key, sent))
   }
   React.useLayoutEffect(() => {
     versionRef.current += 1
@@ -127,7 +133,8 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
 
   const touched = () => {
     versionRef.current += 1
-    setMessage(null)
+    // A lost answer stays in view until the settings were loaded again and its outcome is told.
+    setMessage((now) => (now?.lost && afterLost === null ? now : null))
     setResult(null)
   }
   const edit = (values: Edits) => {
@@ -148,7 +155,9 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
   const submit = async (describe: (after: ServerView) => { ok: boolean; text: string } = () => ({ ok: true, text: "Saved." })) => {
     setMessage(null)
     setAfterLost(null)
+    setSentKey(secret && change.secrets[secret] ? key : null)
     const { view: after, error, lost } = await save(change)
+    if (!lost) setSentKey(null)
     if (after) {
       setEdits((now) => withoutSent(now, edits))
       setKeyEdit((now) => (now === key ? NO_KEY_EDIT : now))

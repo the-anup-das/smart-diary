@@ -166,13 +166,21 @@ export const typeKey = (view: ServerView, name: SecretName, edits: Edits, edit: 
 export const keyToSend = (view: ServerView, name: SecretName, edits: Edits, edit: KeyEdit): KeyEdit =>
   edit.typed && (edit.host === null || edit.host !== keyHost(view, name, edits)) ? { ...edit, typed: "" } : edit
 
+/** Whether the server holds a key saved here, usable or not. One lent by the environment file or the cloud is not. */
+const hasSavedKey = (view: ServerView, name: SecretName) =>
+  (view.secrets[name] && view.sources[name] !== "environment" && view.sources[name] !== "cloud") ||
+  view.unreadable.includes(name) ||
+  view.other_host.includes(name)
+
 /**
- * The key edit after the settings were loaded again because a save may or may not have taken effect. A key for
- * another host than the one now shown is dropped for good. One that stays keeps its field open, even if it was saved.
+ * The key edit after the settings were loaded again because a save may or may not have taken effect. `sent` is the
+ * key that went with a lost save: it is dropped, since nobody knows whether it was stored. So is a key for another
+ * host than the one now shown. Any other stays in an open field. A removal is over once no saved key is left.
  */
-export function keyAfterReload(view: ServerView, name: SecretName, edits: Edits, edit: KeyEdit): KeyEdit {
+export function keyAfterReload(view: ServerView, name: SecretName, edits: Edits, edit: KeyEdit, sent: KeyEdit | null = null): KeyEdit {
+  if (edit.remove) return hasSavedKey(view, name) ? edit : NO_KEY_EDIT
   if (!edit.typed) return edit
-  return keyToSend(view, name, edits, edit).typed ? { ...edit, replacing: true } : NO_KEY_EDIT
+  return edit !== sent && keyToSend(view, name, edits, edit).typed ? { ...edit, replacing: true } : NO_KEY_EDIT
 }
 
 export type KeyField = {
@@ -220,9 +228,8 @@ export function keyField(view: ServerView, name: SecretName, edits: Edits, edit:
 /** The embedder's own key while the cloud provider is chosen: it can only be removed. Null when none is saved. */
 export function unusedEmbedderKey(view: ServerView, edit: KeyEdit): KeyField | null {
   const name = "embedding_api_key"
-  const saved = (view.secrets[name] && view.sources[name] !== "environment" && view.sources[name] !== "cloud") || view.unreadable.includes(name) || view.other_host.includes(name)
   if (edit.remove) return KEY_GOES
-  return saved ? { ...KEY_FIELD, message: "A key for your own server is saved.", input: false, canRemove: true } : null
+  return hasSavedKey(view, name) ? { ...KEY_FIELD, message: "A key for your own server is saved.", input: false, canRemove: true } : null
 }
 
 /** Whether a saved value goes back to the environment file, and not to the default, when it is unset. */
@@ -372,13 +379,20 @@ export async function loadServerSettings(fetchImpl: typeof fetch = fetch): Promi
 const LOST = "No answer from the server."
 
 /**
- * What a card says once the settings were loaded again after a lost answer. `key` is the key edit from before that:
- * whether a key that was dropped had been stored is not known.
+ * What a card says once the settings were loaded again after a lost answer. `edit` is the key edit from before that,
+ * `sent` the key that went with the lost save.
  */
-export function lostAnswer(view: ServerView, keys: readonly SettingKey[], edits: Edits, key?: { name: SecretName; edit: KeyEdit }): string {
-  const kept = key && { name: key.name, edit: keyAfterReload(view, key.name, edits, key.edit) }
-  if (key?.edit.typed && !kept?.edit.typed) return `${LOST} Enter the key again if it is missing.`
-  return hasChange(cardChange(view, keys, edits, kept)) ? `${LOST} Your changes are not saved yet.` : `${LOST} These are the settings it has now.`
+export function lostAnswer(
+  view: ServerView,
+  keys: readonly SettingKey[],
+  edits: Edits,
+  key?: { name: SecretName; edit: KeyEdit; sent: KeyEdit | null },
+): string {
+  const kept = key && keyAfterReload(view, key.name, edits, key.edit, key.sent)
+  const keyDropped = !!key?.sent || (!!key?.edit.typed && !kept?.typed)
+  const unsaved = hasChange(cardChange(view, keys, edits, key && kept && { name: key.name, edit: kept }))
+  if (!unsaved && !keyDropped) return `${LOST} These are the settings it has now.`
+  return LOST + (unsaved ? " Your changes are not saved yet." : "") + (keyDropped ? " Enter the key again if it is missing." : "")
 }
 
 /**

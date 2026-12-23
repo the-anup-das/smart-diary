@@ -255,14 +255,33 @@ describe("a typed key", () => {
     expect(cardChange(after, cloud, openrouter, { name: "cloud_api_key", edit: kept })).toEqual({ ...nothing, set: openrouter })
   })
 
-  it("stays after loading again when the address shown is still its own, in an open field", () => {
+  it("is dropped after loading again when it was part of the lost save, also for the address shown", () => {
     const key = typedAt(groq)
     const after = withSettings(groq as object, { secrets: { cloud_api_key: true, local_api_key: false, embedding_api_key: false } })
-    const kept = keyAfterReload(after, "cloud_api_key", groq, key)
-    expect(kept).toMatchObject({ typed: "sk-or", replacing: true })
+    expect(keyAfterReload(after, "cloud_api_key", groq, key, key)).toEqual(NO_KEY_EDIT)
+    // What the server has is then shown, whether it is this key or an older one.
+    expect(keyField(after, "cloud_api_key", groq, NO_KEY_EDIT)).toMatchObject({ message: "A key is saved.", input: false })
+  })
+
+  it("stays after loading again, in an open field, when it was typed after that save for the address shown", () => {
+    const sent = typedAt(groq)
+    const newer = typeKey(view(), "cloud_api_key", groq, sent, "sk-newer")
+    const after = withSettings(groq as object, { secrets: { cloud_api_key: true, local_api_key: false, embedding_api_key: false } })
+    const kept = keyAfterReload(after, "cloud_api_key", groq, newer, sent)
+    expect(kept).toMatchObject({ typed: "sk-newer", replacing: true })
     expect(keyField(after, "cloud_api_key", groq, kept)).toMatchObject({ input: true, canCancel: true })
+    expect(keyAfterReload(after, "cloud_api_key", openrouter, newer, sent)).toEqual(NO_KEY_EDIT)
+    // The same in a card that was not saved.
+    expect(keyAfterReload(after, "cloud_api_key", groq, sent)).toMatchObject({ typed: "sk-or" })
+  })
+
+  it("is no longer about to be removed once the server has none saved", () => {
     const remove = { ...NO_KEY_EDIT, remove: true }
-    expect(keyAfterReload(after, "cloud_api_key", {}, remove)).toBe(remove)
+    const has = { cloud_api_key: true, local_api_key: false, embedding_api_key: false }
+    const reloaded = (v: ServerView) => keyAfterReload(v, "cloud_api_key", {}, remove)
+    for (const v of [view({ secrets: has }), view({ secrets: has, sources: { cloud_api_key: "saved" } }), view({ unreadable: ["cloud_api_key"] }), view({ other_host: ["cloud_api_key"] })])
+      expect(reloaded(v)).toBe(remove)
+    for (const v of [view(), view({ secrets: has, sources: { cloud_api_key: "environment" } })]) expect(reloaded(v)).toEqual(NO_KEY_EDIT)
   })
 
   it("never reaches another host, whatever the order of clicks", () => {
@@ -627,29 +646,60 @@ describe("memory indexing", () => {
 
 describe("lostAnswer", () => {
   const cloud = ["cloud_base_url", "cloud_model"] as const
-  const groq = "https://api.groq.com/openai/v1"
-  const stored = withSettings({ cloud_base_url: groq, cloud_model: "m" }, { sources: { cloud_base_url: "saved", cloud_model: "saved" } })
-  const say = (after: ServerView, edits: Edits, edit = NO_KEY_EDIT) => lostAnswer(after, cloud, edits, { name: "cloud_api_key", edit })
+  const name = "cloud_api_key"
+  const groq: Edits = { cloud_base_url: "https://api.groq.com/openai/v1" }
+  const before = withSettings({ cloud_base_url: "https://openrouter.ai/api/v1" }, { sources: { cloud_base_url: "saved" } })
+  const has = { cloud_api_key: true, local_api_key: false, embedding_api_key: false }
+  const stored = withSettings(groq as object, { sources: { cloud_base_url: "saved", cloud_api_key: "saved" }, secrets: has })
+  const typed = (text: string, edits: Edits = groq) => typeKey(before, name, edits, NO_KEY_EDIT, text)
+  const say = (after: ServerView, edits: Edits, edit = NO_KEY_EDIT, sent: KeyEdit | null = null) => lostAnswer(after, cloud, edits, { name, edit, sent })
 
-  it("says that the page shows what the server has, once nothing is left to save", () => {
-    const text = "No answer from the server. These are the settings it has now."
-    expect(say(stored, { cloud_base_url: groq, cloud_model: "m" })).toBe(text)
-    expect(lostAnswer(view(), ["allow_registration"], { allow_registration: true })).toBe(text)
+  const HAS_NOW = "No answer from the server. These are the settings it has now."
+  const UNSAVED = "No answer from the server. Your changes are not saved yet."
+  const KEY = "No answer from the server. Enter the key again if it is missing."
+  const UNSAVED_AND_KEY = "No answer from the server. Your changes are not saved yet. Enter the key again if it is missing."
+
+  it("when a new provider and its key were stored: only the key is in doubt", () => {
+    const sent = typed("k")
+    expect(say(stored, groq, sent, sent)).toBe(KEY)
+    const kept = keyAfterReload(stored, name, groq, sent, sent)
+    expect(hasChange(cardChange(stored, cloud, groq, { name, edit: kept }))).toBe(false)
   })
 
-  it("says that changes are not saved while the card still shows some", () => {
-    const text = "No answer from the server. Your changes are not saved yet."
-    expect(say(view(), { cloud_model: "m" })).toBe(text)
-    expect(say(stored, { cloud_base_url: groq, cloud_model: "typed meanwhile" })).toBe(text)
-    expect(say(view(), {}, typeKey(view(), "cloud_api_key", {}, NO_KEY_EDIT, "k"))).toBe(text)
-    expect(lostAnswer(view(), ["allow_registration"], { allow_registration: false })).toBe(text)
+  it("when the same save was not stored: the provider is unsaved and the key is needed again", () => {
+    const sent = typed("k")
+    expect(say(before, groq, sent, sent)).toBe(UNSAVED_AND_KEY)
+    const kept = keyAfterReload(before, name, groq, sent, sent)
+    expect(cardChange(before, cloud, groq, { name, edit: kept })).toEqual({ ...nothing, set: groq })
   })
 
-  it("says to enter the key again when loading again dropped it", () => {
-    const text = "No answer from the server. Enter the key again if it is missing."
-    const key = typeKey(view(), "cloud_api_key", {}, NO_KEY_EDIT, "k")
-    expect(say(stored, {}, key)).toBe(text)
-    expect(say(stored, { cloud_model: "other" }, key)).toBe(text)
+  it("when nothing is left and no key was dropped", () => {
+    expect(say(stored, groq)).toBe(HAS_NOW)
+    expect(lostAnswer(view(), ["allow_registration"], { allow_registration: true })).toBe(HAS_NOW)
+  })
+
+  it("when a setting still differs and no key was dropped", () => {
+    expect(say(before, groq)).toBe(UNSAVED)
+    expect(say(before, { cloud_base_url: "" })).toBe(UNSAVED)
+    expect(say(stored, { ...groq, cloud_model: "typed meanwhile" })).toBe(UNSAVED)
+    expect(lostAnswer(view(), ["allow_registration"], { allow_registration: false })).toBe(UNSAVED)
+  })
+
+  it("when a key is about to be removed", () => {
+    const remove = { ...NO_KEY_EDIT, remove: true }
+    expect(say(stored, {}, remove)).toBe(UNSAVED)
+    expect(say({ ...stored, secrets: { ...has, cloud_api_key: false }, sources: { cloud_base_url: "saved", cloud_api_key: "none" } }, {}, remove)).toBe(HAS_NOW)
+  })
+
+  it("when a key was typed after the save", () => {
+    expect(say(stored, groq, typed("newer"))).toBe(UNSAVED)
+    expect(say(stored, groq, typed("newer"), typed("older"))).toBe(UNSAVED_AND_KEY)
+  })
+
+  it("when a key for another address was dropped", () => {
+    const other = typed("k", {})
+    expect(say(stored, groq, other)).toBe(KEY)
+    expect(say(before, groq, other)).toBe(UNSAVED_AND_KEY)
   })
 })
 
