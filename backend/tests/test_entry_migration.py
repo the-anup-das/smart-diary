@@ -1,0 +1,395 @@
+"""Tests for bringing an existing database to one live entry per writer per day, and for refusing a stale schema."""
+import logging.config
+import os
+import subprocess
+import sys
+from datetime import datetime
+
+import pytest
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.pool import StaticPool
+
+import database
+import models
+import run_migrations
+from entry_migration import backfill_entry_days, dedupe_live_entries
+from run_migrations import ensure_schema_or_exit, schema_problems
+
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DAY = "2026-12-20"
+MORNING = datetime(2026, 12, 20, 9)
+EVENING = datetime(2026, 12, 20, 21)
+UNIQUE_INDEX = "uq_journal_entries_user_day_live"
+
+
+# ── Building databases ──────────────────────────────────────────────────────
+
+def add_user(conn, user_id="user-1"):
+    conn.execute(sa.insert(models.User.__table__).values(id=user_id, email=f"{user_id}@example.com", password="x"))
+
+
+def add_entry(conn, id, content, **values):
+    """Insert only the named columns, so that no model default fills in what a test leaves out."""
+    row = {"id": id, "user_id": "user-1", "content": content, "date": MORNING, "created_at": MORNING,
+           "updated_at": MORNING, "is_deleted": False, **values}
+    types = models.JournalEntry.__table__.c
+    conn.execute(sa.table("journal_entries", *(sa.column(name, types[name].type) for name in row)).insert().values(row))
+
+
+def add_day_entry(conn, id, content, **values):
+    add_entry(conn, id, content, **{"entry_day": DAY, "version": 1, **values})
+
+
+def make_old_schema(conn):
+    """Take away what the models have gained since revision 0009."""
+    conn.execute(text(f"drop index {UNIQUE_INDEX}"))
+    conn.execute(text("drop index ix_journal_entries_entry_day"))
+    conn.execute(text("alter table journal_entries drop column entry_day"))
+    conn.execute(text("alter table journal_entries drop column version"))
+    conn.execute(text("drop table entry_revisions"))
+
+
+def rows(conn, sql):
+    return [tuple(row) for row in conn.execute(text(sql))]
+
+
+def revision_stamps(conn):
+    return conn.execute(sa.select(models.EntryRevision.created_at)).scalars().all()
+
+
+@pytest.fixture()
+def engine():
+    engine = sa.create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    models.Base.metadata.create_all(bind=engine)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture()
+def engine_without_index(engine):
+    with engine.begin() as c:
+        c.execute(text(f"drop index {UNIQUE_INDEX}"))
+    return engine
+
+
+@pytest.fixture()
+def empty_conn(engine_without_index):
+    with engine_without_index.connect() as c:
+        add_user(c)
+        add_user(c, "user-2")
+        yield c
+
+
+@pytest.fixture()
+def conn(empty_conn):
+    """One day with two live entries."""
+    add_day_entry(empty_conn, "old", "old text", updated_at=MORNING)
+    add_day_entry(empty_conn, "new", "new text", updated_at=EVENING)
+    return empty_conn
+
+
+@pytest.fixture()
+def legacy_conn(engine):
+    """The old table with the two new columns just added, still empty."""
+    with engine.connect() as c:
+        make_old_schema(c)
+        c.execute(text("alter table journal_entries add column entry_day varchar(10)"))
+        c.execute(text("alter table journal_entries add column version integer"))
+        add_user(c)
+        yield c
+
+
+# ── Filling in the day ──────────────────────────────────────────────────────
+
+def test_backfill_sets_day_from_utc_date(legacy_conn):
+    add_entry(legacy_conn, "a", "one", date=datetime(2026, 12, 19, 23, 59, 59))
+    add_entry(legacy_conn, "b", "two", date=datetime(2026, 12, 20, 0, 0, 0))
+    assert backfill_entry_days(legacy_conn) == 2
+    assert rows(legacy_conn, "select id, entry_day, version from journal_entries order by id") == [
+        ("a", "2026-12-19", 1), ("b", "2026-12-20", 1),
+    ]
+
+
+def test_backfill_without_a_date_uses_created_at_then_today(legacy_conn):
+    add_entry(legacy_conn, "a", "one", date=None, created_at=datetime(2025, 3, 4, 5))
+    add_entry(legacy_conn, "b", "two", date=None, created_at=None)
+    before = datetime.utcnow().date().isoformat()
+    assert backfill_entry_days(legacy_conn) == 2
+    after = datetime.utcnow().date().isoformat()
+    days = dict(rows(legacy_conn, "select id, entry_day from journal_entries"))
+    assert days["a"] == "2025-03-04"
+    assert days["b"] in (before, after)
+
+
+def test_backfill_covers_rows_that_are_not_live(legacy_conn):
+    add_entry(legacy_conn, "deleted", "one", is_deleted=True)
+    add_entry(legacy_conn, "unknown", "two", is_deleted=None)
+    assert backfill_entry_days(legacy_conn) == 2
+
+
+def test_backfill_keeps_what_is_already_there(legacy_conn):
+    add_entry(legacy_conn, "a", "one", entry_day="2026-01-01", version=7, updated_at=EVENING)
+    before = rows(legacy_conn, "select * from journal_entries")
+    assert backfill_entry_days(legacy_conn) == 0
+    assert rows(legacy_conn, "select * from journal_entries") == before
+
+
+def test_backfill_does_not_touch_updated_at(legacy_conn):
+    add_entry(legacy_conn, "a", "one", updated_at=EVENING)
+    before = rows(legacy_conn, "select updated_at from journal_entries")
+    backfill_entry_days(legacy_conn)
+    assert rows(legacy_conn, "select updated_at from journal_entries") == before
+
+
+# ── Merging days that hold several entries ──────────────────────────────────
+
+def test_dedupe_keeps_latest_and_preserves_the_rest(conn):
+    assert dedupe_live_entries(conn) == 1
+    assert rows(conn, "select id, content from journal_entries where is_deleted = 0") == [("new", "new text")]
+    assert rows(conn, "select entry_id, content, reason, version from entry_revisions") == [
+        ("new", "old text", "merge", 0),
+    ]
+    assert revision_stamps(conn) == [MORNING]
+    # The other row is deleted the way the app deletes, with its text still in it.
+    assert rows(conn, "select content, deleted_at is not null from journal_entries where is_deleted = 1") == [
+        ("old text", 1),
+    ]
+
+
+def test_dedupe_merges_every_extra_entry_of_a_day(conn):
+    add_day_entry(conn, "third", "third text", updated_at=datetime(2026, 12, 20, 12))
+    assert dedupe_live_entries(conn) == 2
+    assert rows(conn, "select content from journal_entries where is_deleted = 0") == [("new text",)]
+    assert rows(conn, "select content from entry_revisions order by created_at") == [("old text",), ("third text",)]
+
+
+def test_dedupe_tie_keeps_the_longest_text_then_the_highest_id(empty_conn):
+    add_day_entry(empty_conn, "z", "short")
+    add_day_entry(empty_conn, "a", "much longer")
+    add_day_entry(empty_conn, "b", "same length")
+    assert dedupe_live_entries(empty_conn) == 2
+    assert rows(empty_conn, "select id from journal_entries where is_deleted = 0") == [("b",)]
+
+
+def test_dedupe_leaves_single_entries_and_deleted_rows_alone(empty_conn):
+    add_day_entry(empty_conn, "single", "a day of its own", entry_day="2026-12-19")
+    add_day_entry(empty_conn, "other-writer", "someone else's day", user_id="user-2")
+    add_day_entry(empty_conn, "live", "the one live entry")
+    add_day_entry(empty_conn, "deleted", "thrown away", is_deleted=True, updated_at=EVENING)
+    add_day_entry(empty_conn, "unknown", "neither", is_deleted=None, updated_at=EVENING)
+    before = rows(empty_conn, "select * from journal_entries order by id")
+    assert dedupe_live_entries(empty_conn) == 0
+    assert rows(empty_conn, "select * from journal_entries order by id") == before
+    assert rows(empty_conn, "select * from entry_revisions") == []
+
+
+def test_dedupe_is_idempotent(conn):
+    dedupe_live_entries(conn)
+    before = rows(conn, "select * from journal_entries order by id"), rows(conn, "select * from entry_revisions")
+    assert dedupe_live_entries(conn) == 0
+    assert (rows(conn, "select * from journal_entries order by id"), rows(conn, "select * from entry_revisions")) == before
+
+
+def test_dedupe_dates_a_row_without_updated_at_by_created_at_then_now(empty_conn):
+    add_day_entry(empty_conn, "kept", "kept", updated_at=EVENING)
+    add_day_entry(empty_conn, "created", "has created_at", updated_at=None, created_at=MORNING)
+    add_day_entry(empty_conn, "undated", "has no time at all", updated_at=None, created_at=None)
+    start = datetime.utcnow()
+    assert dedupe_live_entries(empty_conn) == 2
+    assert rows(empty_conn, "select id from journal_entries where is_deleted = 0") == [("kept",)]
+    created, undated = sorted(revision_stamps(empty_conn))
+    assert created == MORNING
+    assert start <= undated <= datetime.utcnow()
+
+
+def test_dedupe_leaves_reports_where_they_are(conn):
+    conn.execute(sa.insert(models.FeedbackReport.__table__).values(id="report", journal_entry_id="old", mood_score=8))
+    dedupe_live_entries(conn)
+    assert rows(conn, "select id, journal_entry_id, mood_score from feedback_reports") == [("report", "old", 8)]
+
+
+# ── The revision itself ─────────────────────────────────────────────────────
+
+def alembic_config():
+    config = Config(os.path.join(BACKEND_DIR, "alembic.ini"))
+    config.set_main_option("script_location", os.path.join(BACKEND_DIR, "alembic"))
+    return config
+
+
+def file_engine(path):
+    return sa.create_engine(f"sqlite:///{path.as_posix()}")
+
+
+@pytest.fixture()
+def old_database(tmp_path, monkeypatch):
+    """A database as revision 0009 left it, with two live entries for one day; the app's engine points at it."""
+    engine = file_engine(tmp_path / "old.db")
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(run_migrations, "engine", engine)
+    monkeypatch.setattr(logging.config, "fileConfig", lambda *args, **kwargs: None)  # would outlive the test
+    models.Base.metadata.create_all(bind=engine)
+    with engine.begin() as c:
+        make_old_schema(c)
+        add_user(c)
+        add_entry(c, "old", "old text", updated_at=MORNING)
+        add_entry(c, "new", "new text", updated_at=EVENING)
+    command.stamp(alembic_config(), "0009")
+    yield engine
+    engine.dispose()
+
+
+def describe(engine):
+    """The parts of the schema the revision builds, without column order."""
+    inspector = sa.inspect(engine)
+    with engine.connect() as c:
+        index_sql = dict(rows(c, "select name, sql from sqlite_master where type = 'index' and sql is not null"))
+    return {
+        table: {
+            "columns": {c["name"]: (str(c["type"]), c["nullable"], c["default"], c["primary_key"])
+                        for c in inspector.get_columns(table)},
+            "indexes": {i["name"]: (i["column_names"], bool(i["unique"]), index_sql[i["name"]].partition(" WHERE ")[2])
+                        for i in inspector.get_indexes(table)},
+            "foreign_keys": [(k["constrained_columns"], k["referred_table"], k["referred_columns"], k["options"])
+                             for k in inspector.get_foreign_keys(table)],
+        }
+        for table in ("journal_entries", "entry_revisions")
+    }
+
+
+def contents(engine):
+    with engine.connect() as c:
+        return {table: rows(c, f"select * from {table} order by 1")
+                for table in ("journal_entries", "entry_revisions", "feedback_reports", "alembic_version")}
+
+
+def test_migrating_an_old_database(old_database):
+    assert len(schema_problems(old_database)) == 3
+    run_migrations.run_migrations()
+    with old_database.connect() as c:
+        assert rows(c, "select version_num from alembic_version") == [("0010",)]
+        assert rows(c, "select content, entry_day, version from journal_entries where is_deleted = 0") == [
+            ("new text", DAY, 1),
+        ]
+        assert rows(c, "select entry_id, content, reason from entry_revisions") == [("new", "old text", "merge")]
+    assert schema_problems(old_database) == []
+
+
+def test_migrated_schema_matches_a_fresh_one(old_database, tmp_path):
+    run_migrations.run_migrations()
+    fresh = file_engine(tmp_path / "fresh.db")
+    models.Base.metadata.create_all(bind=fresh)
+    try:
+        expected = describe(fresh)
+        assert expected["journal_entries"]["indexes"][UNIQUE_INDEX][2] == "is_deleted = 0"
+        assert describe(old_database) == expected
+    finally:
+        fresh.dispose()
+
+
+def test_running_the_revision_again_changes_nothing(old_database):
+    run_migrations.run_migrations()
+    before = describe(old_database), contents(old_database)
+    command.stamp(alembic_config(), "0009")
+    run_migrations.run_migrations()
+    assert (describe(old_database), contents(old_database)) == before
+
+
+def test_revision_completes_a_revisions_table_that_already_exists(old_database):
+    models.EntryRevision.__table__.create(bind=old_database)
+    run_migrations.run_migrations()
+    assert schema_problems(old_database) == []
+    with old_database.connect() as c:
+        assert rows(c, "select content from entry_revisions") == [("old text",)]
+
+
+def test_downgrade_restores_the_old_schema(old_database):
+    before = describe_old(old_database)
+    run_migrations.run_migrations()
+    command.downgrade(alembic_config(), "0009")
+    assert describe_old(old_database) == before
+    assert not sa.inspect(old_database).has_table("entry_revisions")
+
+
+def describe_old(engine):
+    inspector = sa.inspect(engine)
+    return ({c["name"] for c in inspector.get_columns("journal_entries")},
+            {i["name"] for i in inspector.get_indexes("journal_entries")})
+
+
+# ── Refusing a stale schema ─────────────────────────────────────────────────
+
+def test_schema_problems_empty_on_a_current_schema(engine):
+    assert schema_problems(engine) == []
+
+
+def test_schema_problems_names_the_missing_index(engine_without_index):
+    problems = schema_problems(engine_without_index)
+    assert len(problems) == 1 and UNIQUE_INDEX in problems[0]
+
+
+def test_schema_problems_names_everything_missing(engine):
+    with engine.begin() as c:
+        make_old_schema(c)
+    problems = schema_problems(engine)
+    assert len(problems) == 3
+    for name in ("journal_entries.entry_day", UNIQUE_INDEX, "entry_revisions"):
+        assert any(name in problem for problem in problems)
+
+
+def test_schema_problems_on_an_empty_database():
+    engine = sa.create_engine("sqlite://", poolclass=StaticPool)
+    assert len(schema_problems(engine)) == 3
+    engine.dispose()
+
+
+def test_ensure_schema_exits_unless_allowed(engine_without_index, capsys):
+    with pytest.raises(SystemExit) as stop:
+        ensure_schema_or_exit(engine_without_index, allow_stale=False)
+    assert stop.value.code == 1
+    [problem] = schema_problems(engine_without_index)
+    assert capsys.readouterr().out == (
+        "[migrations] The database is missing changes this version needs, so the app will not start:\n"
+        f"  - {problem}\n"
+        "Your data has not been changed. Restore the previous image version, "
+        "or set ALLOW_STALE_SCHEMA=true to start anyway.\n"
+    )
+
+    ensure_schema_or_exit(engine_without_index, allow_stale=True)  # no raise
+    allowed = capsys.readouterr().out
+    assert problem in allowed and "will not start" not in allowed
+
+
+def test_ensure_schema_is_silent_on_a_current_schema(engine, capsys):
+    ensure_schema_or_exit(engine, allow_stale=False)
+    assert capsys.readouterr().out == ""
+
+
+def test_an_unreachable_database_is_not_reported_as_a_stale_schema(tmp_path):
+    with pytest.raises(OperationalError):
+        ensure_schema_or_exit(file_engine(tmp_path / "no-such-folder" / "x.db"), allow_stale=False)
+
+
+@pytest.mark.parametrize("setting, exit_code", [("false", 1), ("true", 0)])
+def test_the_app_starts_on_a_stale_schema_only_when_told_to(old_database, setting, exit_code):
+    """main.py runs its checks on import, so it is imported in a process of its own."""
+    command.stamp(alembic_config(), "head")  # up to date according to Alembic, but without the changes
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", "import main; print('started')"], cwd=BACKEND_DIR,
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, "DATABASE_URL": str(old_database.url), "ALLOW_STALE_SCHEMA": setting, "MEM0_TELEMETRY": "false"},
+    )
+    assert result.returncode == exit_code, result.stderr
+    assert UNIQUE_INDEX in result.stdout
+    assert ("started" in result.stdout) == (exit_code == 0)
+
+
+def test_unique_index_compiles_for_postgresql():
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateIndex
+    index = next(i for i in models.JournalEntry.__table__.indexes if i.name == UNIQUE_INDEX)
+    sql = str(CreateIndex(index).compile(dialect=postgresql.dialect()))
+    assert "CREATE UNIQUE INDEX" in sql and "WHERE is_deleted = false" in sql

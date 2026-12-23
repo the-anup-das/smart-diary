@@ -9,7 +9,7 @@ import time
 from sqlalchemy.exc import OperationalError
 
 # Self-healing schema bootstrap (Alembic), polling while Postgres boots in Docker
-from run_migrations import run_migrations
+from run_migrations import ensure_schema_or_exit, run_migrations
 
 for _ in range(15):
     try:
@@ -19,9 +19,10 @@ for _ in range(15):
         print("Waiting for Postgres Docker Network to map...")
         time.sleep(2)
     except Exception as e:
-        # A stale schema beats a crash loop on a home server — log and continue.
-        print(f"[migrations] WARNING: migration failed, starting anyway: {e}")
+        print(f"[migrations] WARNING: migration failed: {e}")
         break
+
+ensure_schema_or_exit(engine, allow_stale=os.getenv("ALLOW_STALE_SCHEMA", "false").lower() == "true")
 
 app = FastAPI(title="AI Diary Core API", version="1.0")
 
