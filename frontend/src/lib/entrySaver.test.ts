@@ -178,6 +178,30 @@ describe("createEntrySaver", () => {
       expect(events.some((e) => e.status === "conflict")).toBe(false)
     })
 
+    it("repeats nothing when another device wrote on from a save whose reply was lost", async () => {
+      const { page, saver, requests } = setup({ text: "<p>Day.</p>" })
+      page.text = "<p>Day. one</p>"
+      saver.flush()
+      await requests[0].answer(failed)
+      page.text = "<p>Day. one two</p>"
+      saver.flush()
+      await requests[1].answer(conflict(3, "<p>Day. one, theirs</p>"))
+      expect(requests[2].sent.content).toBe("<p>Day. one, theirs</p><hr><p>two</p>")
+    })
+
+    it("compares with the newest text both had, also after several conflicts", async () => {
+      const { page, saver, requests } = setup({ text: "<p>Day.</p>" })
+      page.text = "<p>Day. one</p>"
+      saver.flush()
+      await requests[0].answer(failed)
+      page.text = "<p>Day. one</p><p>mine</p>"
+      saver.flush()
+      await requests[1].answer(conflict(3, "<p>Day. one</p><p>theirs</p>"))
+      await requests[2].answer(conflict(4, "<p>Day. one</p><p>theirs, longer</p>"))
+      await requests[3].answer(conflict(5, "<p>Day. one</p><p>theirs, longer</p><p>new</p>"))
+      expect(page.text).toBe("<p>Day. one</p><p>theirs, longer</p><p>new</p><hr><p>mine</p>")
+    })
+
     it("recognises the stored draft the page was opened with", async () => {
       const { page, saver, requests, events } = setup({ draft: "<p>draft</p>" })
       page.text = "<p>my draft</p>"
@@ -397,6 +421,50 @@ describe("two pages on the same day", () => {
     expect(requests[1].sent).toEqual({ content: `${A}<hr><p>edited from B</p>`, day: DAY, baseVersion: 2 })
   })
 
+  it("still adds the other text when the combined draft was saved after it was put back", async () => {
+    const { page, saver, requests, slot } = pageB()
+    saver.stash()
+    saver.flush()
+    await requests[0].answer(saved(2))
+    expect(slot()).toBe(A)
+    page.text = "<p>from B, longer</p>"
+    saver.flush()
+    await requests[1].answer(conflict(3, both))
+    expect(requests[2].sent.content).toContain(A)
+    expect(requests[2].sent.content).toContain("longer")
+  })
+
+  it("does not take over a draft that lacks its own text", async () => {
+    const { page, view, saver, store, requests } = setup()
+    page.text = A
+    saver.detach(view)
+    await requests[0].answer(failed)
+    putDraft(DAY, { content: B, baseVersion: 1, savedAt: 1 }, store)
+    saver.flush()
+    expect(requests[1].sent.content).toBe(A)
+    await requests[1].answer(failed)
+    expect(readDrafts(store)[DAY].content).toBe(`${B}<hr>${A}`)
+  })
+
+  it("takes over a draft that was written on from its own text", async () => {
+    const { page, view, saver, store, requests } = setup()
+    page.text = A
+    saver.detach(view)
+    await requests[0].answer(failed)
+    putDraft(DAY, { content: "<p>not from A</p>", baseVersion: 1, savedAt: 1, pending: [A] }, store)
+    saver.flush()
+    expect(requests[1].sent.content).toBe("<p>not from A</p>")
+  })
+
+  it("repeats nothing when the other tab started from an earlier version", async () => {
+    const { page, saver, store, requests } = setup({ text: "<p>Day. one</p>", version: 2 })
+    putDraft(DAY, { content: "<p>Day. theirs</p>", baseVersion: 1, savedAt: 1, base: "<p>Day.</p>" }, store)
+    page.text = "<p>Day. one two</p>"
+    saver.flush()
+    await requests[0].answer(failed)
+    expect(page.text).toBe("<p>Day. theirs</p><hr><p>one two</p>")
+  })
+
   it("stays quiet when this page already has the other text", async () => {
     const { page, saver, requests, events, slot } = pageB()
     page.text = `${A}<p>and more</p>`
@@ -447,6 +515,18 @@ describe("openingText", () => {
     const mine = { ...draft("<p>won too</p>", 1), base: "<p>one</p>", pending: ["<p>one to</p>", "<p>one two</p>"] }
     expect(openingText(mine, server)).toEqual({ content: "<p>won too</p>", restored: true })
     expect(openingText({ ...mine, pending: [], base: "<p>one two</p>" }, server).content).toBe("<p>won too</p>")
+  })
+
+  it("trusts a draft written on a newer version than a slow load brings", () => {
+    const mine = { ...draft("<p>won two four</p>", 5), base: "<p>won two</p>" }
+    expect(openingText(mine, server)).toEqual({ content: "<p>won two four</p>", restored: true })
+
+    const store = memoryStore()
+    putDraft(DAY, mine, store)
+    const { page, requests } = setup({ store, text: server.content, version: server.version })
+    expect(page.text).toBe("<p>won two four</p>")
+    expect(requests[0].sent.baseVersion).toBe(5)
+    expect(readDrafts(store)[DAY].base).toBe("<p>won two</p>")
   })
 
   it("repeats nothing both were written on", () => {

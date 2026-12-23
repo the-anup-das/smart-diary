@@ -1,4 +1,4 @@
-import { resolveConflict } from "./conflict"
+import { includesText, resolveConflict } from "./conflict"
 import { putDraft, readDrafts, removeDraft, type Draft, type KeyValueStore } from "./drafts"
 import { saveEntry, type SaveResult } from "./saveEntry"
 
@@ -15,6 +15,8 @@ export type SaverEvent =
   | { status: "opened"; id: string | null; loaded: boolean; restored: boolean; merged: boolean }
   /** The page now also shows another version (`both`), or only that one, which had all of ours (`theirs`). */
   | { status: "conflict"; kind: "theirs" | "both" }
+  /** Someone else has signed in and the text is stored for its writer: the page has to go. */
+  | { status: "replaced" }
 
 /** An open editor. The saver reads its text and changes it when another version has to be added. */
 export type Page = {
@@ -32,19 +34,27 @@ const MAX_CONFLICTS = 3
 const MAX_UNANSWERED = 100
 const MAX_PENDING = 5
 
+/** The latest of our earlier texts that another version includes, so nothing in it has to be added again. */
+const lastCommon = (earlier: string[], theirs: string) => earlier.findLast((sent) => includesText(theirs, sent))
+
+/** True when the draft was written on a newer version than this answer, which was slow to arrive. */
+const isAhead = (draft: Draft, server: { version: number }) => (draft.baseVersion ?? 0) > server.version
+
 /** The text to open a day with, given the draft this device kept for it. */
 export function openingText(
   draft: Draft | undefined,
   server: { content: string; version: number },
 ): { content: string; restored: boolean } {
   if (!draft || draft.content === server.content) return { content: server.content, restored: false }
+  if (isAhead(draft, server)) return { content: draft.content, restored: true }
   // The server holds the text the draft was written on, or one sent on the way to it, so the draft is simply newer.
   const isNewer =
     draft.baseVersion === server.version ||
     draft.base === server.content ||
     draft.pending?.includes(server.content)
   if (isNewer) return { content: draft.content, restored: true }
-  const { content, kind } = resolveConflict(draft.content, server.content, draft.base)
+  const common = lastCommon(draft.pending ?? [], server.content) ?? draft.base
+  const { content, kind } = resolveConflict(draft.content, server.content, common)
   return { content, restored: kind === "mine" || kind === "both" }
 }
 
@@ -59,10 +69,12 @@ export function createEntrySaver(opts: {
   save?: (input: { content: string; day: string; baseVersion: number | null }) => Promise<SaveResult>
   store?: KeyValueStore
   now?: () => number
+  /** Runs before each save, for as long as it returns a promise. */
+  prepare?: () => Promise<unknown> | undefined
   /** Called when the state changed while no save is running. */
   onSettled?: () => void
 }) {
-  const { day, save = saveEntry, store, now = Date.now, onSettled } = opts
+  const { day, save = saveEntry, store, now = Date.now, prepare, onSettled } = opts
   let page: Page | null = null
   // The day's text while no page shows it.
   let text = ""
@@ -113,8 +125,12 @@ export function createEntrySaver(opts: {
     if (unanswered.length < MAX_UNANSWERED && !unanswered.includes(content)) unanswered.push(content)
   }
 
-  /** The text both drafts were written on, when that is known. */
-  const commonWith = (draft: Draft) => (draft.base === baseText ? baseText : undefined)
+  /** A text that both our text and the draft were written on, when one is known. */
+  function commonWith(draft: Draft): string | undefined {
+    if (draft.base === baseText) return baseText
+    if (draft.base !== undefined && includesText(current(), draft.base)) return draft.base
+    return baseText !== undefined && includesText(draft.content, baseText) ? baseText : undefined
+  }
 
   function findOtherDraft() {
     const draft = readDrafts(store)[day]
@@ -162,8 +178,13 @@ export function createEntrySaver(opts: {
   function forgetDraft() {
     const content = readDrafts(store)[day]?.content
     if (content === undefined || (content !== savedText && content !== storedText)) return
-    if (otherDraft) putDraft(day, otherDraft, store)
-    else removeDraft(day, store)
+    if (otherDraft) {
+      putDraft(day, otherDraft, store)
+      // It held the other text too, which is no longer accounted for here.
+      storedText = null
+    } else {
+      removeDraft(day, store)
+    }
     otherDraft = null
   }
 
@@ -175,11 +196,12 @@ export function createEntrySaver(opts: {
     stored = true
   }
 
-  /** Nothing is lost by following the slot: a tab that replaces a draft includes or continues its text. */
+  /** Goes on with the draft another tab put in place of ours, if it was written on from our text or has all of it. */
   function followStoredDraft() {
     if (page || otherDraft || text !== storedText) return
     const draft = readDrafts(store)[day]
     if (!draft || draft.content === storedText) return
+    if (!draft.pending?.includes(text) && !includesText(draft.content, text)) return
     takeDraft(draft)
     text = draft.content
   }
@@ -188,6 +210,8 @@ export function createEntrySaver(opts: {
     lastFailed = false
     followStoredDraft()
     if (!quiet) emit({ status: "saving" })
+    const preparing = prepare?.()
+    if (preparing) await preparing
     for (let conflicts = 0; ; ) {
       const sent = current()
       sending = sent
@@ -217,9 +241,11 @@ export function createEntrySaver(opts: {
           merge(otherDraft.content, commonWith(otherDraft))
           otherDraft = null
         } else if (theirs !== storedText && !isOurs(theirs)) {
-          merge(theirs, baseText)
+          merge(theirs, lastCommon(unanswered, theirs) ?? baseText)
         }
         baseText = theirs
+        // The version has moved on, so nothing sent before can still be carried out.
+        unanswered = []
         if (++conflicts < MAX_CONFLICTS) continue
       }
 
@@ -278,8 +304,10 @@ export function createEntrySaver(opts: {
           if (draft) removeDraft(day, store, draft.content)
         }
         entryId = server.id
-        version = server.version
-        baseText = server.content
+        if (!draft || !isAhead(draft, server)) {
+          version = server.version
+          baseText = server.content
+        }
       } else {
         savedText = page.getContent()
         if (draft) {
@@ -349,6 +377,15 @@ export function createEntrySaver(opts: {
     /** True for an untouched page whose day could not be loaded. */
     needsLoad: () => page !== null && !loaded && !running && !lastFailed && !isDirty(),
     version: () => version,
+
+    /** The day turned out to be another person's: their server text is not what ours was written on. */
+    forgetServer() {
+      if (!isDirty()) return
+      version = 0
+      baseText = undefined
+      savedText = null
+      unanswered = []
+    },
 
     /** The entry was deleted: the page's current text is what is left of the day. */
     deleted() {
