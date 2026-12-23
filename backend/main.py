@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from database import SessionLocal, engine
+from no_store import NoStoreMiddleware
 import models
 
 import os
@@ -37,6 +38,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(NoStoreMiddleware)
 
 from routers import auth, entries, analyze, insights, users, decisions, voice, chat, feedback, ai_config, calm, focus, server, memory
 
