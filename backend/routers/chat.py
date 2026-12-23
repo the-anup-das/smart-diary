@@ -23,7 +23,7 @@ from memory_service import search_memories
 import json
 import os
 import re
-from llm_router import LLMUnavailable, get_router
+from llm_router import NO_MODEL, LLMUnavailable, NoModel, get_router
 from preferences_store import reader
 
 router = APIRouter()
@@ -213,6 +213,8 @@ def chat_with_diary(payload: ChatRequest, user_id: str = Depends(verify_session)
                 yield delta
         except (LLMUnavailable, Exception) as e:  # noqa: BLE001
             error_text = "\n\n(The journal couldn't finish answering — please try again.)"
+            if isinstance(e, NoModel):
+                error_text = NO_MODEL
             print(f"[chat] stream failed: {e}")
             reply_parts.append(error_text)
             yield error_text

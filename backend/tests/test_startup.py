@@ -133,7 +133,7 @@ def test_a_key_that_cannot_be_saved_leaves_nothing_half_adopted(db_session, monk
     assert server_settings.current().local_base_url == DEFAULT and db_session.query(models.ServerSecret).count() == 0
     assert resolve_route(OLD_CHOICE).fallback_to_cloud is False  # an error is shown, and the diary stays off the cloud
     out = capsys.readouterr().out
-    assert "local_api_key" in out and "LOCAL_LLM_BASE_URL" in out and "kkk" not in out
+    assert "API key must" in out and "LOCAL_LLM_BASE_URL" in out and "kkk" not in out
 
 
 def test_an_address_the_owner_removed_does_not_come_back(new_session):
@@ -284,7 +284,7 @@ def test_a_corrected_owners_own_address_replaces_the_earlier_ones(wrong_owner):
 @pytest.mark.parametrize("preferences, says", [
     ({}, ""), ({"ai_mode": "local"}, ""),
     ({"ai_mode": "cloud", "local_llm_base_url": BOSS}, "own local AI address is not used"),
-    ({"ai_mode": "local", "local_llm_base_url": "http://boss-desk:12E4/v1"}, "must be an address"),
+    ({"ai_mode": "local", "local_llm_base_url": "http://boss-desk:12E4/v1"}, "Address must start with"),
 ])
 def test_without_an_address_that_the_new_owner_uses_the_environment_decides_again(wrong_owner, monkeypatch, environment, address, model, preferences, says):
     for name, value in environment.items():

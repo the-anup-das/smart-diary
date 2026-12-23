@@ -449,6 +449,9 @@ def serve(monkeypatch):
     return _serve
 
 
+NOT_HERE = "The server answered, but not at this address. Check that it ends in /v1."
+
+
 def _chat_answer(request):
     if request.url.path.endswith("/models"):
         return httpx.Response(200, json={"object": "list", "data": [{"id": "slm", "object": "model", "created": 0, "owned_by": "x"}]})
@@ -505,11 +508,12 @@ def test_a_connection_test_follows_on_the_same_host(serve):
 
 
 @pytest.mark.parametrize("test", [lr.probe, lr.probe_embedder])
-def test_a_connection_tests_error_does_not_hold_the_key(serve, test):
+def test_a_connection_tests_error_does_not_hold_the_key(serve, test, capsys):
     key = "sk-" + "k" * 400
     serve(lambda request: httpx.Response(401, json={"error": {"message": f"Received API Key = {key}"}}))
     result = test("http://box:8080/v1", "m", api_key=key)
-    assert "Received API Key" in result["error"] and "kkk" not in json.dumps(result)
+    out = capsys.readouterr().out
+    assert result["error"] == "The server did not accept the key." and "kkk" not in json.dumps(result) + out and "Received API Key" in out
 
 
 def test_a_server_that_repeats_the_key_does_not_get_it_shown(serve):
@@ -530,14 +534,47 @@ def test_a_server_that_repeats_the_key_does_not_get_it_shown(serve):
 def test_an_answer_that_is_not_an_embedding_is_an_error(serve, answer):
     serve(lambda request: answer)
     result = lr.probe_embedder("http://box:5000", "m")
-    assert result["ok"] is False and result["dims"] is None and "did not answer like" in result["error"]
+    assert result["ok"] is False and result["dims"] is None and result["error"] == NOT_HERE
 
 
 @pytest.mark.parametrize("test", [lr.probe, lr.probe_embedder])
 def test_a_web_page_is_not_a_model(serve, test):
     serve(lambda request: httpx.Response(200, text="<html>A web page</html>", headers={"Content-Type": "text/html"}))
     result = test("http://box:5000", "m")
-    assert result["ok"] is False and "did not answer like" in result["error"]
+    assert result["ok"] is False and result["error"] == NOT_HERE
+
+
+def refuse_to_connect(request):
+    raise httpx.ConnectError("[Errno 111] Connection refused", request=request)
+
+
+@pytest.mark.parametrize("answer, key, said", [
+    (lambda request: httpx.Response(200, json={"error": "Unexpected endpoint or method"}), "sk-1", NOT_HERE),
+    (lambda request: httpx.Response(404, json={"error": {"message": "Not Found"}}), "sk-1", NOT_HERE),
+    (lambda request: httpx.Response(404, json={"error": {"message": "The model `m` does not exist"}}), "sk-1", "The server does not have this model."),
+    (lambda request: httpx.Response(401, json={"error": {"message": "no"}}), "sk-1", "The server did not accept the key."),
+    (lambda request: httpx.Response(403, json={"error": {"message": "no"}}), "sk-1", "The server did not accept the key."),
+    (lambda request: httpx.Response(401, json={"error": {"message": "no"}}), "empty", "The server asks for a key."),
+    (refuse_to_connect, "sk-1", "The server did not answer."),
+    (lambda request: (_ for _ in ()).throw(httpx.ReadTimeout("slow", request=request)), "sk-1", "The server did not answer."),
+    (lambda request: httpx.Response(500, json={"error": {"message": "boom"}}), "sk-1", "The server answered with an error (status 500). The log of Notebook says more."),
+])
+@pytest.mark.parametrize("test", [lr.probe, lr.probe_embedder])
+def test_a_failed_connection_test_is_said_in_plain_words(serve, capsys, test, answer, key, said):
+    serve(answer)
+    result = test("http://me:pw@box:1234", "m", api_key=key)
+    assert (result["ok"], result["error"]) == (False, said)
+    out = capsys.readouterr().out
+    assert out.startswith("[ai] The test of box:1234 failed: ") and "pw" not in out and "sk-1" not in out
+
+
+@pytest.mark.parametrize("finish, ok, said", [("stop", False, "The server answered without any text."), ("length", True, None)])
+def test_a_test_without_any_text(serve, finish, ok, said):
+    """The test asks for a few words only, and a model that thinks first can use them up."""
+    choice = {"index": 0, "finish_reason": finish, "message": {"role": "assistant", "content": ""}}
+    serve(lambda request: httpx.Response(200, json={"id": "1", "model": "m", "choices": [choice]}))
+    result = lr.probe("http://box:1234/v1", "m")
+    assert (result["ok"], result["error"]) == (ok, said)
 
 
 # ---------------------------------------------------------------- nothing configured

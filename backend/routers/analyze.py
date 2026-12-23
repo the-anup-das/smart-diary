@@ -16,7 +16,7 @@ import re
 import hashlib
 import threading
 from memory_service import ingest_diary_entry
-from llm_router import LLMRouter, LLMUnavailable, get_router, resolve_route
+from llm_router import LLMRouter, LLMUnavailable, get_router, resolve_route, told
 
 router = APIRouter()
 
@@ -313,7 +313,7 @@ def analyze_entry(payload: AnalyzeRequest | None = None, user_id: str = Depends(
         return _build_response(feedback, fallback_used=bool(meta.get("fallbackUsed")))
     except LLMUnavailable as e:
         print(f"Analysis unavailable: {e}", flush=True)
-        raise HTTPException(status_code=503, detail="The AI model is not available right now. Your entry is saved; try again in a moment.")
+        raise HTTPException(status_code=503, detail=told(e, "The AI model is not available right now. Your entry is saved; try again in a moment."))
     except HTTPException:
         raise
     except Exception:

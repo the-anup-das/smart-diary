@@ -117,7 +117,7 @@ def test_the_key_appears_in_no_response(client, as_owner):
 
 def test_bad_value_is_a_422_with_the_reason(client, as_owner):
     r = change(client, set={"embedding_dims": 0, "cloud_model": "some/model"})
-    assert r.status_code == 422 and "embedding_dims" in r.json()["detail"]
+    assert r.status_code == 422 and r.json()["detail"] == "Vector size must be a whole number from 1 to 8192."
     assert server_settings.current().cloud_model != "some/model"
 
 

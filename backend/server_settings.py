@@ -32,6 +32,15 @@ _PRICES = ("price_in_per_m", "price_out_per_m")
 
 BUILT_IN_LOCAL_ADDRESS = "http://llm-server:8080/v1"
 BUILT_IN_LOCAL_MODEL = "smart-diary-slm"
+# As the page under Settings, Server names them, for messages.
+_LABELS = dict.fromkeys(_ADDRESSES, "Address") | dict.fromkeys(_MODELS, "Model name") | dict.fromkeys(SECRET_NAMES, "API key") | {
+    "embedding_dims": "Vector size",
+    "price_in_per_m": "Input price per million tokens",
+    "price_out_per_m": "Output price per million tokens",
+    "local_default": "Use the local model by default",
+    "local_fallback": "Fall back to the cloud model when the local one fails",
+    "allow_registration": "Allow new people to sign up",
+}
 _DEFAULTS = {
     "cloud_base_url": None,  # OpenAI
     "cloud_model": "gpt-4o-mini",
@@ -391,27 +400,27 @@ def _checked(key: str, value):
     if key in _MODELS:
         name = value.strip() if isinstance(value, str) else ""
         if not 1 <= len(name) <= 200:
-            raise ValueError(f"{key} must be a model name of 1 to 200 characters.")
+            raise ValueError(f"{_LABELS[key]} must have 1 to 200 characters.")
         return name
     if key in _SWITCHES:
         if not isinstance(value, bool):
-            raise ValueError(f"{key} must be true or false.")
+            raise ValueError(f"{_LABELS[key]} must be on or off.")
         return value
     if key in _PRICES:
         if type(value) not in (int, float) or not _is_price(value):
-            raise ValueError(f"{key} must be a number from 0 to 10000.")
+            raise ValueError(f"{_LABELS[key]} must be a number from 0 to 10000.")
         return value
     if type(value) is not int or not 1 <= value <= 8192:  # embedding_dims
-        raise ValueError(f"{key} must be a whole number from 1 to 8192.")
+        raise ValueError(f"{_LABELS[key]} must be a whole number from 1 to 8192.")
     return value
 
 
 def _checked_address(key: str, value) -> str:
     address = value.strip().rstrip("/") if isinstance(value, str) else ""
     if not usable_address(address):
-        raise ValueError(f"{key} must be an address that starts with http:// or https://.")
+        raise ValueError(f"{_LABELS[key]} must start with http:// or https:// and name a server.")
     if "@" in address or "?" in address or "#" in address:  # everyone who is signed in can see an address
-        raise ValueError(f"{key} must not contain a password or a key. Enter the key in its own field.")
+        raise ValueError(f"{_LABELS[key]} must not contain a password or a key. Enter the key in its own field.")
     return address
 
 
@@ -419,7 +428,7 @@ def _checked_secret(name: str, value) -> str:
     secret = value.strip() if isinstance(value, str) else ""
     # A line break inside a key would make the HTTP library quote the key in its error.
     if not 1 <= len(secret) <= 500 or not secret.isascii() or not secret.isprintable():
-        raise ValueError(f"{name} must be a key of 1 to 500 characters on one line.")
+        raise ValueError(f"{_LABELS[name]} must be 1 to 500 characters on one line.")
     return secret
 
 

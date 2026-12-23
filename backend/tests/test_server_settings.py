@@ -152,6 +152,15 @@ def test_saved_values_survive_a_reload(save, db_session):
     assert {row.updated_by for row in db_session.query(models.ServerSetting)} == {"user-1"}
 
 
+SAID = {  # the names on the page, not the ones in the code
+    "cloud_base_url": "^Address must", "local_base_url": "^Address must", "embedding_base_url": "^Address must", "embedding_dims": "^Vector size must",
+    "price_in_per_m": "^Input price per million tokens must", "price_out_per_m": "^Output price per million tokens must",
+    "local_default": "^Use the local model by default must", "allow_registration": "^Allow new people to sign up must",
+    "cloud_model": "^Model name must", "local_model": "^Model name must", "embedding_model": "^Model name must",
+    "nonsense": "nonsense", "cloud_api_key": "cloud_api_key",  # no page sends these
+}
+
+
 @pytest.mark.parametrize("bad", [
     {"cloud_base_url": "ftp://x"}, {"cloud_base_url": "not a url"}, {"cloud_base_url": "http://"}, {"cloud_base_url": None},
     {"local_base_url": "http://box:port/v1"}, {"local_base_url": "http://two words/v1"}, {"local_base_url": "http://[::1/v1"},
@@ -163,7 +172,7 @@ def test_saved_values_survive_a_reload(save, db_session):
 ])
 def test_update_rejects_bad_values(save, db_session, bad):
     [key] = bad
-    with pytest.raises(ValueError, match=key):
+    with pytest.raises(ValueError, match=SAID[key]):
         save(**{"price_out_per_m": 1, **bad})
     assert db_session.query(models.ServerSetting).count() == 0  # the good value beside it is not saved either
     assert server_settings.public_view()["sources"]["price_out_per_m"] == "default"
@@ -273,7 +282,7 @@ def test_removing_a_secret(save, db_session, monkeypatch):
 
 @pytest.mark.parametrize("bad", ["", "   ", "x" * 501, 5, "sk-one\nsk-two", "sk-…"])
 def test_a_bad_secret_is_refused_without_quoting_it(save, db_session, bad):
-    with pytest.raises(ValueError, match="cloud_api_key") as error:
+    with pytest.raises(ValueError, match="^API key must") as error:
         save(cloud_model="m", secrets={"cloud_api_key": bad})
     assert "sk-" not in str(error.value)
     assert db_session.query(models.ServerSetting).count() == 0
@@ -386,7 +395,7 @@ def test_the_scheme_belongs_to_the_host_of_a_key(save):
 
 @pytest.mark.parametrize("address", ["http://büro_pc:8080/v1", "http://box:808O/v1", "http://box:99999/v1", "http://[::1/v1", "http:///v1", "http://a box/v1"])
 def test_an_address_that_the_http_library_refuses_is_not_saved(save, address):
-    with pytest.raises(ValueError, match="local_base_url must be an address"):
+    with pytest.raises(ValueError, match="^Address must start with http:// or https:// and name a server.$"):
         save(local_base_url=address)
 
 

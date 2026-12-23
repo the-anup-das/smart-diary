@@ -190,7 +190,27 @@ def test_the_embedder_is_not_sent_the_cloud_key_of_a_provider_that_is_not_in_use
     """Saving this address would not use that key either. It belongs to this very host, so nothing is said about another."""
     save({"cloud_base_url": ROUTER, "embedding_base_url": "http://embed:8081/v1"})
     data = try_connection(client, target="embedding", base_url="https://api.openai.com/v1").json()
-    assert probed[0][3] == "empty" and "note" not in data
+    assert probed == [] and "note" not in data and data["error"] == NO_CLOUD_MODEL
+
+
+NO_CLOUD_MODEL = "No cloud model is configured on this server."
+
+
+@pytest.mark.parametrize("body", [{}, {"mode": "cloud"}, {"target": "cloud"}, {"target": "embedding"}])
+def test_openai_is_not_contacted_without_a_key(client, as_member, probed, save, monkeypatch, db_session, body):
+    """Nothing else is sent there without one, and the list of hosts says so."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    db_session.get(models.User, "user-member").preferences = {"ai_mode": "cloud"}
+    db_session.commit()
+    data = try_connection(client, **body).json()
+    assert (data["ok"], data["error"], data["host"]) == (False, NO_CLOUD_MODEL, "api.openai.com") and probed == []
+
+
+def test_a_key_that_is_typed_is_tested(client, as_owner, probed, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert try_connection(client, target="cloud", base_url="https://api.openai.com/v1", api_key="sk-typed").json()["ok"] is True
+    assert probed[0][3] == "sk-typed"
 
 
 def test_a_saved_key_that_moved_out_of_use_is_mentioned(client, as_owner, probed, save):
@@ -210,7 +230,7 @@ def test_a_typed_key_needs_the_address_it_was_typed_for(client, as_owner, probed
     """The address in use can have changed since the page was loaded."""
     for base_url in (None, " "):
         r = try_connection(client, target="cloud", api_key="sk-typed", base_url=base_url)
-        assert r.status_code == 422 and "base_url" in r.json()["detail"] and "sk-typed" not in r.text
+        assert r.status_code == 422 and r.json()["detail"].startswith("Address is missing") and "sk-typed" not in r.text
     assert probed == []
     assert try_connection(client, target="local", api_key="sk-typed", base_url=BOX).status_code == 200
     assert probed == [("chat", BOX, "slm", "sk-typed")]
@@ -220,13 +240,13 @@ def test_an_unusable_address_in_the_environment_is_not_contacted(client, as_memb
     server_settings.update(db_session, set_={}, unset=["local_base_url"], secrets={}, user_id="user-owner")
     monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://box:808O/v1")
     data = client.post("/api/ai/test").json()
-    assert data["ok"] is False and "valid http" in data["error"] and data["mode"] == "local" and probed == []
+    assert data["ok"] is False and data["error"] == "Address must start with http:// or https:// and name a server." and data["mode"] == "local" and probed == []
 
 
 @pytest.mark.parametrize("address", ["nope", "ftp://box/v1", "http://box:port/v1", "http:///v1"])
 def test_an_address_that_is_none(client, as_owner, probed, address):
     data = try_connection(client, target="cloud", base_url=address).json()
-    assert data["ok"] is False and "valid http" in data["error"] and data["mode"] == "cloud" and probed == []
+    assert data["ok"] is False and data["error"] == "Address must start with http:// or https:// and name a server." and data["mode"] == "cloud" and probed == []
 
 
 # ── The embedder ────────────────────────────────────────────────────────────

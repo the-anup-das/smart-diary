@@ -43,6 +43,8 @@ except ImportError:  # pragma: no cover
     json_repair = None
 
 OPENAI_BASE_URL = "https://api.openai.com/v1"
+NO_MODEL = "No AI model is set up on this server. The owner can choose one under Settings, Server."
+NO_CLOUD_MODEL = "No cloud model is configured on this server."
 NO_KEY = "empty"  # the SDK refuses to start without a key, and most local servers accept any
 _RESPONSE_FORMAT_HINTS = ("response_format", "json_schema", "json_object", "structured", "not supported", "unsupported", "invalid")
 _clients: dict[tuple, OpenAI] = {}
@@ -53,6 +55,15 @@ _Answer = TypeVar("_Answer")
 
 class LLMUnavailable(Exception):
     """The configured model could not produce a usable answer."""
+
+
+class NoModel(LLMUnavailable):
+    """There is no model to ask. Trying again does not help, the owner has to set one up."""
+
+
+def told(error: LLMUnavailable, otherwise: str) -> str:
+    """What a person reads when a request failed. The error itself is for the log."""
+    return NO_MODEL if isinstance(error, NoModel) else otherwise
 
 
 class ChoiceChanged(LLMUnavailable, openai.OpenAIError):
@@ -214,7 +225,7 @@ def refusal(route: RouteConfig) -> str | None:
     if route.base_url and not valid_http_url(route.base_url):
         return f"The {route.provider} address is not a valid http(s) URL. It can be corrected under Settings, Server."
     if not _has_what_it_needs(route):  # OpenAI would refuse the request, but it would have the text
-        return "No cloud model is configured on this server."
+        return NO_CLOUD_MODEL
     return None
 
 
@@ -227,7 +238,7 @@ def _check_first() -> None:
 def _client_for(route: RouteConfig) -> OpenAI:
     refused = refusal(route)
     if refused:
-        raise LLMUnavailable(refused)
+        raise NoModel(refused)
     key = (route.base_url, route.api_key, route.timeout_s)
     client = _clients.get(key)
     if client is None:
@@ -555,12 +566,20 @@ def _probe_client(base_url: str | None, api_key: str, timeout: float) -> OpenAI:
     return OpenAI(api_key=api_key, base_url=address, timeout=timeout, max_retries=0, http_client=http_client)
 
 
-def _probe_error(error: Exception, api_key: str) -> str:
+def _probe_error(error: Exception, address: str | None, api_key: str) -> str:
+    """What went wrong in a connection test, for the person who reads it. The technical text goes to the log."""
+    print(f"[ai] The test of {shown_host(address)} failed: {_describe(error, api_key, 300)}", flush=True)
     if isinstance(error.__cause__, LeftTheHost):
         return "This server sends requests on to another address, so the test stopped. Enter that address instead."
-    if isinstance(error, openai.OpenAIError):
-        return _describe(error, api_key, 300)
-    return f"The server did not answer like an OpenAI-compatible one ({type(error).__name__})."
+    if isinstance(error, (openai.AuthenticationError, openai.PermissionDeniedError)):
+        return "The server did not accept the key." if api_key != NO_KEY else "The server asks for a key."
+    if isinstance(error, openai.NotFoundError) and "model" in str(error).lower():
+        return "The server does not have this model."
+    if isinstance(error, openai.APIConnectionError):
+        return "The server did not answer."
+    if isinstance(error, openai.APIStatusError) and not isinstance(error, openai.NotFoundError):
+        return f"The server answered with an error (status {error.status_code}). The log of Notebook says more."
+    return "The server answered, but not at this address. Check that it ends in /v1."
 
 
 def probe(base_url: str | None, model: str, api_key: str = NO_KEY, timeout: float = 15.0) -> dict:
@@ -575,9 +594,14 @@ def probe(base_url: str | None, model: str, api_key: str = NO_KEY, timeout: floa
             except Exception:  # noqa: BLE001 - not every server has a list
                 pass
             started = time.monotonic()
-            response = client.chat.completions.create(model=model, messages=[{"role": "user", "content": "Reply with the single word: ok"}], max_tokens=5)
+            with _reading_an_answer():
+                response = client.chat.completions.create(model=model, messages=[{"role": "user", "content": "Reply with the single word: ok"}], max_tokens=5)
+                reply, cut_off = _text_of(response), response.choices[0].finish_reason == "length"
+            if not reply.strip() and not cut_off:  # a model that thinks first can need more than these few tokens
+                result["error"] = "The server answered without any text."
+                return result
             result["latency_ms"] = int((time.monotonic() - started) * 1000)
-            result["reply"] = without_keys((response.choices[0].message.content or "") if response.choices else "", api_key).strip()[:40]
+            result["reply"] = without_keys(reply, api_key).strip()[:40]
             result["served_model"] = without_keys(getattr(response, "model", None) or "", api_key) or None
             result["ok"] = True
             try:
@@ -590,10 +614,10 @@ def probe(base_url: str | None, model: str, api_key: str = NO_KEY, timeout: floa
                 result["json_schema"] = bool(data and data.get("ok") is True)
             except openai.BadRequestError:
                 result["json_schema"] = False
-            except openai.OpenAIError:
+            except (openai.OpenAIError, AttributeError, TypeError, LookupError):
                 result["json_schema"] = None
     except Exception as e:  # noqa: BLE001 - an address can lead to anything, a web page for example
-        result["error"] = _probe_error(e, api_key)
+        result["error"] = _probe_error(e, base_url, api_key)
     return result
 
 
@@ -607,7 +631,7 @@ def probe_embedder(base_url: str | None, model: str, api_key: str = NO_KEY, time
             latency_ms = int((time.monotonic() - started) * 1000)
             result.update(ok=True, dims=len(response.data[0].embedding), latency_ms=latency_ms)
     except Exception as e:  # noqa: BLE001 - as in probe()
-        result["error"] = _probe_error(e, api_key)
+        result["error"] = _probe_error(e, base_url, api_key)
     return result
 
 

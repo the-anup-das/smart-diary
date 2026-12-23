@@ -14,7 +14,7 @@ import re
 import builtins  # the endpoint parameter is named `range`, which shadows the built-in
 from wellbeing import WELLBEING_AXES, RUMINATION_TO_CALM, average_axes
 
-from llm_router import LLMUnavailable, get_router
+from llm_router import LLMUnavailable, get_router, told
 from preferences_store import reader
 
 router = APIRouter()
@@ -497,7 +497,7 @@ def get_weekly_review(
         )
     except LLMUnavailable as e:
         print(f"Weekly review unavailable: {e}", flush=True)
-        raise HTTPException(status_code=503, detail="The AI model is not available right now. Try again in a moment.")
+        raise HTTPException(status_code=503, detail=told(e, "The AI model is not available right now. Try again in a moment."))
     review = result.parsed.model_dump()
     review["model"] = result.provenance
 

@@ -306,7 +306,30 @@ def test_the_cloud_would_be_noticed(person, sent, name, capsys):
 
 
 def _call(endpoint, person):
-    try:
-        return endpoint.call(person.api, person.made).text
-    except llm_router.LLMUnavailable as e:  # an endpoint that does not catch it answers with status 500
-        return str(e)
+    return endpoint.call(person.api, person.made).text
+
+
+NO_MODEL = "No AI model is set up on this server. The owner can choose one under Settings, Server."
+
+
+@pytest.mark.parametrize("name, status, where", [
+    ("reflection", 503, "detail"), ("decision", 503, "detail"), ("weekly review", 503, "detail"), ("reset", 200, "notice"), ("chat", 200, None),
+])
+def test_without_a_model_the_person_reads_what_helps(person, sent, monkeypatch, capsys, name, status, where):
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    answer = ENDPOINTS[name].call(person.api, person.made)
+    said = answer.json()[where] if where else answer.text.split("\n", 1)[1]
+    assert (answer.status_code, said) == (status, NO_MODEL) and set(sent.hosts) <= {EMBEDDER}
+
+
+@pytest.mark.parametrize("name, status, where, said", [
+    ("reflection", 503, "detail", "The AI model is not available right now. Your entry is saved; try again in a moment."),
+    ("decision", 503, "detail", "The AI model is not available right now. Try again in a moment."),
+    ("reset", 200, "notice", None),
+])
+def test_a_model_that_is_down_is_worth_another_try(person, sent, capsys, name, status, where, said):
+    person.choose(ai_mode="local", local_llm_fallback=False)
+    sent.model = broken
+    answer = ENDPOINTS[name].call(person.api, person.made)
+    assert (answer.status_code, answer.json()[where]) == (status, said)

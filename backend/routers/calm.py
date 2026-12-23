@@ -130,7 +130,7 @@ SYSTEM_PROMPT = (
     "reaching out to a person they trust."
 )
 
-from llm_router import LLMRouter, get_router
+from llm_router import NO_MODEL, LLMRouter, NoModel, get_router
 from preferences_store import reader
 
 
@@ -286,6 +286,7 @@ def create_calm_session(data: SessionCreate, user_id: str = Depends(verify_sessi
 
     plan = dict(GENERIC_PLAN)
     personalized = False
+    notice = None
     usage: dict = {}
     source_hash = None
 
@@ -315,6 +316,7 @@ def create_calm_session(data: SessionCreate, user_id: str = Depends(verify_sessi
                     personalized = True
                 except Exception as e:
                     print(f"[Calm] Plan generation failed, using the generic script: {e}", flush=True)
+                    notice = NO_MODEL if isinstance(e, NoModel) else None
                     plan, personalized = dict(GENERIC_PLAN), False
 
     session = models.CalmSession(
@@ -334,7 +336,7 @@ def create_calm_session(data: SessionCreate, user_id: str = Depends(verify_sessi
     db.add(session)
     db.commit()
     db.refresh(session)
-    return {"success": True, "session": _serialize(session)}
+    return {"success": True, "session": _serialize(session), "notice": notice}
 
 
 @router.patch("/api/calm/sessions/{session_id}")

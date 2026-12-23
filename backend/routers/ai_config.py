@@ -15,7 +15,7 @@ import models
 import server_settings
 from database import get_db
 from egress import egress_report
-from llm_router import NO_KEY, probe, probe_embedder, provider_summary, resolve_route, shown_host, valid_http_url
+from llm_router import NO_CLOUD_MODEL, NO_KEY, is_openai, probe, probe_embedder, provider_summary, resolve_route, shown_host, valid_http_url
 from ownership import require_owner
 from rate_limit import rate_limit
 from request_errors import NoInputInErrors
@@ -65,16 +65,19 @@ def test_ai_connection(payload: TestRequest | None = None, user_id: str = Depend
     if address or typed_key or model not in ("", saved_model):
         require_owner(user_id, db)
     if len(typed_key) > 500 or not typed_key.isascii() or not typed_key.isprintable():
-        raise HTTPException(422, "api_key must be a key of 1 to 500 characters on one line.")
+        raise HTTPException(422, "API key must be 1 to 500 characters on one line.")
     if typed_key and not (payload.base_url or "").strip():  # the address in use can have changed since the page was loaded
-        raise HTTPException(422, "base_url is missing: the address this api_key was typed for.")
+        raise HTTPException(422, "Address is missing: the one this API key was typed for.")
     address = address or saved_address
     if address and not valid_http_url(address):
-        return {"ok": False, "error": "That is not a valid http(s) URL.", "mode": target}
+        return {"ok": False, "error": "Address must start with http:// or https:// and name a server.", "mode": target}
 
     key = typed_key or key_for(f"{target}_api_key", address)
-    test = probe_embedder if target == "embedding" else probe
-    result = test(address, model or saved_model, api_key=key or NO_KEY, timeout=15.0)
+    if target != "local" and not key and is_openai(address):  # as for every other request: nothing is sent there without a key
+        result = {"ok": False, "error": NO_CLOUD_MODEL}
+    else:
+        test = probe_embedder if target == "embedding" else probe
+        result = test(address, model or saved_model, api_key=key or NO_KEY, timeout=15.0)
     result["mode"] = target
     result["host"] = shown_host(address)
     if not key and _has_key_for_another_address(target, address):

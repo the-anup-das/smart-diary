@@ -9,7 +9,7 @@ from database import get_db
 from models import Decision, User
 from routers.auth import verify_session
 from skills.decision_agent import run_decision_agent
-from llm_router import get_router
+from llm_router import LLMUnavailable, get_router, told
 from memory_service import search_memories
 from preferences_store import reader
 
@@ -90,13 +90,17 @@ def run_agent_simulation(decision_id: str, request: AgentSimulationRequest, user
         print(f"[Decisions] Injecting {len(memories.splitlines())} memory lines for user {user_id}", flush=True)
     
     # Run the LangGraph agent with grounded memory context
-    result = run_decision_agent(
-        detected_decision=decision.topic,
-        context=request.context,
-        user_input=f"I need help with this decision. Current options: {decision.options}",
-        memories=memories,
-        router=get_router(preferences, preferences_now),
-    )
+    try:
+        result = run_decision_agent(
+            detected_decision=decision.topic,
+            context=request.context,
+            user_input=f"I need help with this decision. Current options: {decision.options}",
+            memories=memories,
+            router=get_router(preferences, preferences_now),
+        )
+    except LLMUnavailable as e:
+        print(f"[Decisions] Analysis unavailable: {e}", flush=True)
+        raise HTTPException(status_code=503, detail=told(e, "The AI model is not available right now. Try again in a moment."))
     
     # Parse the clean JSON string into a dict for DB storage
     import json as _json
