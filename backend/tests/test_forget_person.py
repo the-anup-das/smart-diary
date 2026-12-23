@@ -132,7 +132,7 @@ def slow_memory(store, monkeypatch):
         return {"results": [1, 2]}
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk")
-    monkeypatch.setattr(memory_service, "get_memory", lambda preferences: SimpleNamespace(add=add))
+    monkeypatch.setattr(memory_service, "open_memory", lambda preferences: memory_service.OpenMemory(SimpleNamespace(add=add), (), ""))
     return slow
 
 

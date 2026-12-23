@@ -20,6 +20,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import Callable
 
 import server_settings
 from addresses import usable_address
@@ -107,9 +108,11 @@ def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
 
 @dataclass(frozen=True)
 class OpenMemory:
-    """A mem0 client, and the embedder it was made for: model, vector size and address. Its memories are of no use with another."""
+    """A mem0 client, and the embedder it was made for: model, vector size and address. Its memories are of no use with another.
+    `made_for` differs with everything else in its configuration too: the model, the keys and the store."""
     mem0: Memory
     embedder: tuple
+    made_for: str
 
 
 def embedder_in_use() -> tuple:
@@ -141,7 +144,7 @@ def open_memory(preferences: dict | None = None) -> OpenMemory | None:
             print(f"[MemoryService] Failed to initialize mem0: {_without_our_keys(e)}", flush=True)
             return None
     embedder = config["embedder"]["config"]
-    return OpenMemory(client, (embedder["model"], embedder.get("embedding_dims"), embedder["openai_base_url"]))
+    return OpenMemory(client, (embedder["model"], embedder.get("embedding_dims"), embedder["openai_base_url"]), key)
 
 
 def _without_our_keys(error: Exception | str) -> str:
@@ -214,20 +217,50 @@ def _person(user_id: str) -> _Person:
     return _people.setdefault(user_id, _Person())
 
 
-def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferences: dict | None = None, memory: OpenMemory | None = None) -> bool:
+@dataclass(frozen=True)
+class Turn:
+    """An entry to store, with what holds when its turn has come."""
+    text: str
+    day: str
+    preferences: dict | None
+    embedder: tuple | None = None  # the only one it may be stored for
+
+
+class EmbedderChanged(Exception):
+    """An entry was meant for the memory of another embedder than the one in use now. It was not stored."""
+
+
+def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferences: dict | None = None,
+                       preferences_now: Callable[[], dict | None] | None = None) -> bool:
     """
     Ingests a diary entry into the memory store.
     mem0 automatically extracts key life facts and deduplicates.
-    Called after every successful diary analysis, and for every entry by a rebuild, which says into which memory.
+    Called after every successful diary analysis.
+    It can wait for another entry of the same person. `preferences_now` then says what they have chosen meanwhile, or
+    None if nothing may be stored for them any more.
     Returns whether all of it was stored. An entry without any lasting facts counts as stored.
     """
-    person, entry = _person(user_id), (entry_date, hashlib.sha256(entry_text.strip().encode()).digest())
+    def read() -> Turn | None:
+        latest = preferences_now() if preferences_now else preferences or {}
+        return None if latest is None else Turn(entry_text, entry_date, latest)
+
+    return bool(store_entry(user_id, read))
+
+
+def store_entry(user_id: str, read: Callable[[], Turn | None]) -> bool | None:
+    """Store one entry of this person. `read` is asked for it when no other one is being stored, so that nothing it says
+    is out of date. Returns whether it was stored, or None if there was nothing to store."""
+    person = _person(user_id)
     with person.lock:
         if user_id in _forgotten:
             return False
+        turn = read()
+        if turn is None:
+            return None
+        entry = turn.day, hashlib.sha256(turn.text.strip().encode()).digest()
         if person.stored and entry in person.stored:  # an entry analysed during a rebuild comes twice
             return True
-        stored = _ingest(user_id, entry_text, entry_date, preferences, memory)
+        stored = _ingest(user_id, turn)
         if user_id in _forgotten:  # the account was deleted while mem0 was at work, perhaps before it stored the facts
             _delete_from_every_collection(user_id)
             return False
@@ -236,21 +269,23 @@ def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferenc
         return stored
 
 
-def _ingest(user_id: str, entry_text: str, entry_date: str, preferences: dict | None, memory: OpenMemory | None) -> bool:
+def _ingest(user_id: str, turn: Turn) -> bool:
     if is_off():
         return False
-    problem = not_sent(preferences)
+    problem = not_sent(turn.preferences)
     if problem:
         print(f"[MemoryService] Entry not ingested: {problem}", flush=True)
         return False
-    mem0 = memory.mem0 if memory else get_memory(preferences)
-    if not mem0:
+    memory = open_memory(turn.preferences)
+    if not memory:
         return False
+    if turn.embedder and memory.embedder != turn.embedder:
+        raise EmbedderChanged
     
     try:
-        messages = [{"role": "user", "content": entry_text}]
+        messages = [{"role": "user", "content": turn.text}]
         with _loss_filter.noted() as losses:
-            result = mem0.add(messages, user_id=user_id, metadata={"date": entry_date})
+            result = memory.mem0.add(messages, user_id=user_id, metadata={"date": turn.day})
         if losses:
             print(f"[MemoryService] Failed to ingest entry: {_without_our_keys('; '.join(losses))}", flush=True)
             return False
@@ -397,20 +432,16 @@ class NotEmptied(Exception):
     """Some of the old memories may be gone, and some may be left."""
 
 
-class EmbedderChanged(Exception):
-    """The memory is no longer the one in use. Nothing was deleted."""
-
-
 @contextmanager
-def emptied(user_id: str, embedder: tuple):
+def emptied(user_id: str, embedder: tuple, check: Callable[[], None]):
     """For a rebuild: empties the memory of this embedder, and until the end nobody stores an entry in it twice.
 
     It waits for an entry that is being stored. One that comes later, or was read from the database before, is known.
+    `check` runs after the wait and right before the delete, and raises if that must not happen.
     """
     person = _person(user_id)
     with person.lock:
-        if embedder_in_use() != embedder:  # this memory may be needed again, and the other one was not tried
-            raise EmbedderChanged
+        check()
         if not delete_all_memories(user_id, embedder):
             raise NotEmptied
         person.stored = set()

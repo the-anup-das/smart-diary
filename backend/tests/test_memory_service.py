@@ -179,7 +179,7 @@ def test_an_entry_without_lasting_facts_is_no_failure(mem0):
 def test_an_entry_that_was_not_stored_is_reported(mem0, monkeypatch, capfd, failure):
     """mem0 raises for some of these. For the others it writes to its log and returns as if all were well."""
     if failure == "store missing":
-        monkeypatch.setattr(memory_service, "get_memory", lambda preferences: None)
+        monkeypatch.setattr(memory_service, "open_memory", lambda preferences: None)
     elif failure == "embedder":
         mem0.embedder.failing = ("Dinner",)
     elif failure == "model":

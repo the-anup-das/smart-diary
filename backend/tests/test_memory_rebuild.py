@@ -24,7 +24,8 @@ IDLE = {"state": "idle", "done": 0, "total": 0, "error": None, "failed_entries":
 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
-    for name in ("OPENAI_BASE_URL", "OPENAI_API_KEY", "EMBEDDING_BASE_URL", "EMBEDDING_MODEL", "USE_LOCAL_LLM"):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    for name in ("OPENAI_BASE_URL", "EMBEDDING_BASE_URL", "EMBEDDING_MODEL", "USE_LOCAL_LLM"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(memory_rebuild, "_rebuilds", {})
 
@@ -72,14 +73,17 @@ def fakes(monkeypatch):
         fake.calls.append(("delete", user_id))
         return fake.deleted
 
-    def ingest_diary_entry(user_id, text, day, preferences=None, memory=None):
-        fake.calls.append(("ingest", user_id, text, day, preferences["ai_mode"]))
-        return fake.during(text)
+    def store_entry(user_id, read):
+        turn = read()
+        if turn is None:
+            return None
+        fake.calls.append(("ingest", user_id, turn.text, turn.day, turn.preferences["ai_mode"]))
+        return fake.during(turn.text)
 
     monkeypatch.setattr(memory_service, "storing_problem", storing_problem)
     monkeypatch.setattr(memory_service, "delete_all_memories", delete_all_memories)
-    monkeypatch.setattr(memory_service, "ingest_diary_entry", ingest_diary_entry)
-    monkeypatch.setattr(memory_service, "open_memory", lambda preferences=None: memory_service.OpenMemory(None, memory_service.embedder_in_use()))
+    monkeypatch.setattr(memory_service, "store_entry", store_entry)
+    monkeypatch.setattr(memory_service, "open_memory", lambda preferences=None: memory_service.OpenMemory(None, memory_service.embedder_in_use(), memory_service.build_mem0_config(preferences)[1]))
     monkeypatch.setattr(memory_service, "count_memories", lambda user_id: fake.count)
     fake.ingested = lambda: [call[3] for call in fake.calls if call[0] == "ingest"]
     fake.kinds = lambda: [call[0] for call in fake.calls]
@@ -87,7 +91,7 @@ def fakes(monkeypatch):
 
 
 def rebuild(new_session, user_id=ME):
-    return start_rebuild(user_id, {"ai_mode": "cloud"}, new_session, runner=lambda work: work())
+    return start_rebuild(user_id, new_session, runner=lambda work: work())
 
 
 def change(new_session, change_it):
@@ -132,7 +136,7 @@ def test_old_memories_that_stay_without_entries_are_a_failure(db_session, new_se
 
 def test_when_all_entries_are_deleted_meanwhile_the_old_memories_go(db_session, new_session, fakes):
     waiting = []
-    start_rebuild(ME, {}, new_session, runner=waiting.append)
+    start_rebuild(ME, new_session, runner=waiting.append)
     change(new_session, lambda db: db.query(models.JournalEntry).update({"is_deleted": True}))
     waiting[0]()
     assert fakes.calls == [("delete", ME)] and status(ME)["state"] == "done"
@@ -207,10 +211,10 @@ def test_an_unexpected_error_ends_the_rebuild_and_is_not_shown(db_session, new_s
 
 def test_second_rebuild_while_running_is_refused(db_session, new_session, fakes):
     waiting = []
-    assert start_rebuild(ME, {}, new_session, runner=waiting.append) is True
+    assert start_rebuild(ME, new_session, runner=waiting.append) is True
     assert status(ME) == {"state": "running", "done": 0, "total": 2, "error": None, "failed_entries": 0}
-    assert start_rebuild(ME, {}, new_session, runner=waiting.append) is False and len(waiting) == 1
-    assert start_rebuild("user-2", {}, new_session, runner=waiting.append) is True  # someone else's is their own
+    assert start_rebuild(ME, new_session, runner=waiting.append) is False and len(waiting) == 1
+    assert start_rebuild("user-2", new_session, runner=waiting.append) is True  # someone else's is their own
     waiting[0]()
     assert status(ME)["state"] == "done" and rebuild(new_session) is True
 
@@ -220,7 +224,7 @@ def test_a_rebuild_that_could_not_be_started_is_not_running(db_session, new_sess
         raise RuntimeError("can't start new thread")
 
     with pytest.raises(RuntimeError):
-        start_rebuild(ME, {}, new_session, runner=no_thread)
+        start_rebuild(ME, new_session, runner=no_thread)
     assert status(ME) == IDLE and rebuild(new_session) is True
 
 
@@ -327,10 +331,10 @@ def test_a_server_without_a_store_says_so_and_refuses_a_rebuild(client, monkeypa
     assert client.get("/api/memory/status").json()["rebuild"] == IDLE
 
 
-def test_two_rebuilds_an_hour(client, fakes, monkeypatch):
+def test_a_failed_rebuild_can_be_tried_again_several_times(client, fakes, monkeypatch):
     monkeypatch.setattr(rate_limit, "RATE_LIMIT_DISABLED", False)
     monkeypatch.setattr(rate_limit, "_hits", type(rate_limit._hits)(rate_limit._hits.default_factory))
-    assert [client.post("/api/memory/rebuild").status_code for _ in range(3)] == [202, 202, 429]
+    assert [client.post("/api/memory/rebuild").status_code for _ in range(11)] == [202] * 10 + [429]
 
 
 def test_the_endpoints_need_a_session():
@@ -352,5 +356,5 @@ def test_the_default_runner_is_a_daemon_thread(db_session, new_session, fakes):
         return True
 
     fakes.during = during
-    assert start_rebuild(ME, {}, new_session) is True
+    assert start_rebuild(ME, new_session) is True
     assert done.wait(10) and seen == [True, True] and threading.current_thread().daemon is False

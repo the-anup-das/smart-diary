@@ -5,7 +5,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from datetime import datetime
 from pydantic import BaseModel, Field
 from typing import Literal
-from database import get_db
+from database import SessionLocal, get_db
 import models
 import days
 from preferences_store import prune_daily_keys
@@ -114,6 +114,14 @@ def _build_response(feedback, cached: bool = False, fallback_used: bool = False)
             "distressFlag": feedback.distress_flag,
         }
     }
+
+
+def _preferences_now(user_id: str) -> dict | None:
+    """For the thread that stores the entry in the memory, which may have to wait. None if the account is gone or the AI is paused."""
+    with SessionLocal() as db:
+        user = db.get(models.User, user_id)
+        preferences = (user.preferences or {}) if user else {"pause_ai": True}
+    return None if preferences.get("pause_ai") else preferences
 
 
 class AnalyzeRequest(BaseModel):
@@ -304,7 +312,7 @@ def analyze_entry(payload: AnalyzeRequest | None = None, user_id: str = Depends(
         # Trigger background memory ingestion
         threading.Thread(
             target=ingest_diary_entry,
-            args=(user_id, raw_text, entry.entry_day, preferences),
+            args=(user_id, raw_text, entry.entry_day, preferences, lambda: _preferences_now(user_id)),
             daemon=True
         ).start()
 

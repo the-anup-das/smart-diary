@@ -91,7 +91,7 @@ def test_analyze_reads_the_entry_for_the_sent_day(client, fake_llm, ingested):
     r = client.post("/api/analyze", json={"date": LOCAL_DAY})
     assert r.status_code == 200 and r.json()["success"] is True
     calls, done = ingested
-    assert done.wait(5) and calls[0][2] == LOCAL_DAY
+    assert done.wait(5) and calls[0][2] == LOCAL_DAY and callable(calls[0][4])  # reads the preferences again when its turn comes
 
 
 def test_analyze_without_a_body_still_works(client, fake_llm):  # old cached browser
