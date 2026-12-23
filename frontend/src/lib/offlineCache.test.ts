@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { clearOfflineCache, OFFLINE_CACHE } from "./offlineCache"
 
 type UrlPattern = (args: { url: URL; request: { method: string } }) => boolean
 
@@ -37,5 +38,24 @@ describe("the offline cache", () => {
 
   it("keeps History, so that it can be read offline", async () => {
     expect(await isCached("/api/entries/history?skip=0&limit=50")).toBe(true)
+  })
+})
+
+describe("clearOfflineCache", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("deletes the cache the service worker writes to", async () => {
+    const deleted: string[] = []
+    vi.stubGlobal("caches", { delete: async (name: string) => (deleted.push(name), true) })
+    await clearOfflineCache()
+    expect(deleted).toEqual([OFFLINE_CACHE])
+    expect(config).toContain(`cacheName: "${OFFLINE_CACHE}"`)
+  })
+
+  it("does nothing where the browser has no cache or refuses access to it", async () => {
+    vi.stubGlobal("caches", undefined)
+    await clearOfflineCache()
+    vi.stubGlobal("caches", { delete: () => Promise.reject(new Error("SecurityError")) })
+    await clearOfflineCache()
   })
 })

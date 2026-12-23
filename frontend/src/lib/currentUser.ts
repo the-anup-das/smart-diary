@@ -1,4 +1,5 @@
 import type { KeyValueStore } from "./drafts"
+import { clearOfflineCache } from "./offlineCache"
 
 export const USER_KEY = "diary_user"
 
@@ -17,22 +18,26 @@ export function rememberedUser(store?: KeyValueStore): string | null {
 }
 
 /** Called with the id a sign-in returns, or null when it is not known: then nobody's drafts are shown. */
-export function rememberUser(id: string | null, store?: KeyValueStore) {
+export function rememberUser(id: string | null, store?: KeyValueStore): Promise<void> {
   signIns++
-  remember(id, store)
+  return remember(id, store)
 }
 
-function remember(id: string | null, store?: KeyValueStore) {
+/** Resolves once the next person can no longer be shown anything that was kept for the one before. */
+async function remember(id: string | null, store?: KeyValueStore): Promise<void> {
+  const isSomeoneElse = id !== null && id !== rememberedUser(store)
   remembered = id
   try {
     const target = store ?? localStorage
-    if (target.getItem(USER_KEY) === id) return
-    // Removed first: when the new id cannot be stored, the old one must not stay.
-    target.removeItem(USER_KEY)
-    if (id !== null) target.setItem(USER_KEY, id)
+    if (target.getItem(USER_KEY) !== id) {
+      // Removed first: when the new id cannot be stored, the old one must not stay.
+      target.removeItem(USER_KEY)
+      if (id !== null) target.setItem(USER_KEY, id)
+    }
   } catch {
     // Remembered until the page is closed.
   }
+  if (isSomeoneElse) await clearOfflineCache()
 }
 
 /** Asks the server who is signed in. Without an answer, it is the person remembered on this device. */
@@ -44,7 +49,7 @@ export async function identifyUser(fetchImpl: typeof fetch = fetch, store?: KeyV
     const body = res.ok ? await res.json() : null
     // Someone who signed in meanwhile is newer than this answer.
     if (typeof body?.id === "string" && signIns === signInsBefore && rememberedUser(store) === before) {
-      remember(body.id, store)
+      if (body.id !== before) await remember(body.id, store)
     }
   } catch {
     // The server cannot be reached.

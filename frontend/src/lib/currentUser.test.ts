@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { identifyUser, rememberedUser, rememberUser } from "./currentUser"
 
 function memoryStore({ full = false } = {}) {
@@ -20,6 +20,25 @@ const down = (async () => {
 }) as unknown as typeof fetch
 
 afterEach(() => rememberUser(null, memoryStore()))
+
+describe("pages kept for reading offline", () => {
+  it("are deleted when someone else is signed in, and only then", async () => {
+    const deleted: string[] = []
+    vi.stubGlobal("caches", { delete: async (name: string) => (deleted.push(name), true) })
+    const store = memoryStore()
+    await rememberUser("A", store)
+    expect(deleted).toEqual(["api-cache"])
+    await rememberUser("A", store)
+    await identifyUser(answer(200, { id: "A" }), store)
+    expect(deleted).toHaveLength(1)
+    await identifyUser(answer(200, { id: "B" }), store)
+    expect(deleted).toHaveLength(2)
+    await rememberUser(null, store)
+    await rememberUser("A", store)
+    expect(deleted).toHaveLength(3)
+    vi.unstubAllGlobals()
+  })
+})
 
 describe("identifyUser", () => {
   it("remembers who is signed in for when the server cannot be reached", async () => {
