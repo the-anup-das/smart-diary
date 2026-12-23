@@ -16,10 +16,12 @@ ensure_schema_or_exit(engine, allow_stale=allow_stale)
 
 from memory_service import empty_old_history
 from startup import run_startup
+import forgetting
 
 with SessionLocal() as db:
     run_startup(db, allow_stale=allow_stale)
 empty_old_history()
+forgetting.finish_open(SessionLocal)
 
 app = FastAPI(title="AI Diary Core API", version="1.0")
 

@@ -13,8 +13,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import forgetting
 import memory_service
 import models
+import server_settings
 from database import get_db
 from routers import users
 from routers.auth import verify_session
@@ -209,3 +211,117 @@ def test_an_account_that_is_not_deleted_keeps_its_memories(client, db_session, s
     assert client.delete(f"/api/users/me?user_id={OTHER}").status_code == 401  # the page of someone who is no longer signed in
     assert (left(store, ME), left(store, OTHER)) == before
     assert db_session.query(models.User).count() == 2
+
+
+# ── When the process stops first ────────────────────────────────────────────
+
+@pytest.fixture()
+def notes(db_session):
+    """Whose memories the database says are still to be removed."""
+    def read():
+        db_session.rollback()
+        return [row.key for row in db_session.query(models.ServerSetting)]
+    return read
+
+
+@pytest.fixture()
+def new_session(db_session):
+    return sessionmaker(bind=db_session.get_bind(), autoflush=False, autocommit=False)
+
+
+def next_start(new_session):
+    """What main.py does. A new process has forgotten who was deleted."""
+    memory_service._forgotten.clear()
+    forgetting.finish_open(new_session, runner=lambda work: work())
+
+
+def test_a_note_is_gone_with_the_memories(client, notes, store):
+    assert client.delete("/api/users/me").status_code == 200
+    assert notes() == [] and left(store, ME)["diary_memories"] == 0
+
+
+def test_memories_that_were_left_are_removed_at_the_next_start(client, db_session, notes, new_session, store, monkeypatch):
+    with monkeypatch.context() as stopped:
+        stopped.setattr(memory_service, "forget_person", lambda user_id: False)
+        assert client.delete("/api/users/me").status_code == 200
+    assert notes() == [f"forget_memories:{ME}"] and left(store, ME)["diary_memories"] > 0
+    next_start(new_session)
+    assert notes() == [] and [left(store, ME)[name] for name in OURS] == [0] * 4 and set(left(store, OTHER).values()) == {1}
+
+
+def test_the_note_holds_the_id_only_and_is_no_setting(client, db_session, notes, monkeypatch):
+    monkeypatch.setattr(memory_service, "forget_person", lambda user_id: False)
+    client.delete("/api/users/me")
+    row = db_session.query(models.ServerSetting).one()
+    assert (row.key, row.value, row.updated_by) == (f"forget_memories:{ME}", True, None)
+    server_settings.load(db_session)
+    assert ME not in str(server_settings.public_view())
+
+
+def test_a_deletion_that_failed_leaves_no_note(client, db_session, notes, monkeypatch):
+    with monkeypatch.context() as failing:
+        failing.setattr(db_session, "commit", lambda: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            client.delete("/api/users/me")
+    assert notes() == [] and db_session.get(models.User, ME) is not None
+
+
+def test_the_note_stays_while_the_store_is_away(client, notes, new_session, store, monkeypatch, capsys):
+    """A store that starts together with the app is waited for. One that never answers is asked again at the start after this one."""
+    waits = []
+    monkeypatch.setattr(forgetting.time, "sleep", waits.append)
+    with monkeypatch.context() as away:
+        away.setattr(memory_service, "_store", lambda: 1 / 0)
+        client.delete("/api/users/me")
+        next_start(new_session)
+        assert notes() == [f"forget_memories:{ME}"] and 60 <= sum(waits) <= 3600
+        assert "The next start tries again" in capsys.readouterr().out
+        away.setattr(forgetting.time, "sleep", lambda seconds: away.setattr(memory_service, "_store", lambda: store))
+        next_start(new_session)
+    assert notes() == [] and left(store, ME)["diary_memories"] == 0
+
+
+def test_the_note_stays_while_the_memory_is_off(client, notes, new_session, store, monkeypatch, capsys):
+    with monkeypatch.context() as off:
+        off.setenv("QDRANT_HOST", "")
+        client.delete("/api/users/me")
+        capsys.readouterr()
+        next_start(new_session)
+        assert notes() == [f"forget_memories:{ME}"] and capsys.readouterr().out == ""
+    next_start(new_session)
+    assert notes() == []
+
+
+def test_an_entry_being_stored_keeps_the_note(store, slow_memory, db_session, notes, new_session, capsys):
+    """Its facts are removed when it is done. If the process stops before that, only the note knows about them."""
+    forgetting.note(db_session, ME)
+    db_session.commit()
+    storing = threading.Thread(target=lambda: memory_service.ingest_diary_entry(ME, "text", "2026-12-20", {}))
+    storing.start()
+    assert slow_memory.started.wait(10)
+    forgetting.forget(ME, new_session)
+    assert notes() == [f"forget_memories:{ME}"]
+    slow_memory.go_on.set()
+    storing.join(10)
+    next_start(new_session)
+    assert notes() == []
+
+
+def test_the_start_does_not_wait(new_session, db_session, store, monkeypatch):
+    forgetting.note(db_session, ME)
+    db_session.commit()
+    go_on, seen = threading.Event(), threading.Event()
+    monkeypatch.setattr(memory_service, "store_answers", lambda: go_on.wait(10))
+    monkeypatch.setattr(forgetting, "forget", lambda user_id, session_factory: seen.set())
+    forgetting.finish_open(new_session)
+    assert not seen.is_set()
+    go_on.set()
+    assert seen.wait(10)
+
+
+def test_a_start_without_the_table_goes_on(tmp_path, capsys):
+    """An install that is told to run on an old schema."""
+    engine = create_engine(f"sqlite:///{tmp_path}/old.db")
+    forgetting.finish_open(sessionmaker(bind=engine), runner=lambda work: work())
+    assert "OperationalError" in capsys.readouterr().out
+    engine.dispose()

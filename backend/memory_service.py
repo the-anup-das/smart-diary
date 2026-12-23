@@ -507,19 +507,30 @@ def emptied(user_id: str, embedder: tuple, check: Callable[[], None]):
         person.stored = None
 
 
-def forget_person(user_id: str) -> None:
-    """Remove everything the memory holds about someone whose account is gone. It needs neither the embedder nor a model."""
+def store_answers() -> bool:
+    try:
+        with _open_store() as store:
+            store.get_collections()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def forget_person(user_id: str) -> bool:
+    """Remove everything the memory holds about someone whose account is gone. It needs neither the embedder nor a model.
+    Returns whether it is all gone for good. It is not while an entry is being stored, which is removed after that."""
     _forgotten.add(user_id)  # first, so that an entry being stored now is removed by whoever comes last
+    storing = _person(user_id).lock.locked()
     reset_clients()          # mem0 keeps recent entries in its clients
-    _delete_from_every_collection(user_id)
+    return _delete_from_every_collection(user_id) and not storing
 
 
-def _delete_from_every_collection(user_id: str) -> None:
-    """There is a collection for every embedder that was ever used, and one more for the names in its facts."""
+def _delete_from_every_collection(user_id: str) -> bool:
+    """There is a collection for every embedder that was ever used, and one more for the names in its facts. False if some may be left."""
     if is_off():
         print(f"[MemoryService] The account {user_id} was deleted. Long-term memory is switched off, so no store was asked: if one was "
-              "used before, it still holds what it knew about this account.", flush=True)
-        return
+              "used before, it still holds what it knew about this account. That is removed at the first start with the memory on.", flush=True)
+        return False
     failed = []
     try:
         with _open_store() as store:
@@ -533,9 +544,10 @@ def _delete_from_every_collection(user_id: str) -> None:
         failed = [f"{_COLLECTION}*"]
     if failed:
         host, port = _store_address()
-        print(f"[MemoryService] The account {user_id} was deleted, but its memories are still in Qdrant, in {', '.join(failed)}. To remove them, "
+        print(f"[MemoryService] The account {user_id} was deleted, but its memories are still in Qdrant, in {', '.join(failed)}. The next start tries again. To remove them now, "
               f"POST to http://{host}:{port}/collections/<name>/points/delete for each of these collections: "
               f'{{"filter": {{"must": [{{"key": "user_id", "match": {{"value": "{user_id}"}}}}]}}}}', flush=True)
+    return not failed
 
 
 def _about(user_id: str) -> qdrant.Filter:

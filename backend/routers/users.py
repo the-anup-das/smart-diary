@@ -1,8 +1,9 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status, Response
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
 from day_entries import entry_for_day, next_version, replace_content
+import forgetting
 import memory_service
 import models
 import days
@@ -185,12 +186,13 @@ def delete_me(
         raise HTTPException(status_code=404, detail="User not found")
     was_owner = role_of(db, user_id) == OWNER
     db.delete(user)
+    forgetting.note(db, user_id)
+    db.flush()
     if was_owner:
-        db.flush()
         name_next_owner(db)  # the people who stay are not left without an owner
     db.commit()
     # After the answer: the memory store can take seconds, and until then the page cannot tell the other tabs.
-    later.add_task(memory_service.forget_person, user_id)
+    later.add_task(forgetting.forget, user_id, sessionmaker(bind=db.get_bind()))
     response.delete_cookie("session")
     return {"success": True}
 
