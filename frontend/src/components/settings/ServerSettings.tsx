@@ -21,6 +21,7 @@ import {
   fieldText,
   handBackEmbedder,
   hasChange,
+  hasSavedKey,
   keyAfterReload,
   keyField,
   keyToSend,
@@ -109,6 +110,8 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
   const [key, setKeyEdit] = React.useState<KeyEdit>(NO_KEY_EDIT)
   // The key that went with a save whose answer is not known.
   const [sentKey, setSentKey] = React.useState<KeyEdit | null>(null)
+  // Whether a key was already saved before the last save.
+  const [hadKey, setHadKey] = React.useState(false)
   const [message, setMessage] = React.useState<{ ok: boolean; text: string; lost?: boolean } | null>(null)
   // What to say about a lost answer, once the settings were loaded again.
   const [afterLost, setAfterLost] = React.useState<string | null>(null)
@@ -124,7 +127,7 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
     const sent = reloads.lost ? sentKey : null
     setSentKey(null)
     // Once per save: another card's reload knows nothing of this card's lost key.
-    if (afterLost === null) setAfterLost(lostAnswer(view, keys, edits, secret && { name: secret, edit: key, sent }))
+    if (afterLost === null) setAfterLost(lostAnswer(view, keys, edits, secret && { name: secret, edit: key, sent, hadKey }))
     if (secret) setKeyEdit(keyAfterReload(view, secret, edits, key, sent))
   }
   React.useLayoutEffect(() => {
@@ -156,6 +159,7 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
     setMessage(null)
     setAfterLost(null)
     setSentKey(secret && change.secrets[secret] ? key : null)
+    setHadKey(!!secret && hasSavedKey(view, secret))
     const { view: after, error, lost } = await save(change)
     if (!lost) setSentKey(null)
     if (after) {

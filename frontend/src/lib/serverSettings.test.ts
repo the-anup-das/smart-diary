@@ -652,7 +652,8 @@ describe("lostAnswer", () => {
   const has = { cloud_api_key: true, local_api_key: false, embedding_api_key: false }
   const stored = withSettings(groq as object, { sources: { cloud_base_url: "saved", cloud_api_key: "saved" }, secrets: has })
   const typed = (text: string, edits: Edits = groq) => typeKey(before, name, edits, NO_KEY_EDIT, text)
-  const say = (after: ServerView, edits: Edits, edit = NO_KEY_EDIT, sent: KeyEdit | null = null) => lostAnswer(after, cloud, edits, { name, edit, sent })
+  const say = (after: ServerView, edits: Edits, edit = NO_KEY_EDIT, sent: KeyEdit | null = null, hadKey = false) =>
+    lostAnswer(after, cloud, edits, { name, edit, sent, hadKey })
 
   const HAS_NOW = "No answer from the server. These are the settings it has now."
   const UNSAVED = "No answer from the server. Your changes are not saved yet."
@@ -700,6 +701,23 @@ describe("lostAnswer", () => {
     const other = typed("k", {})
     expect(say(stored, groq, other)).toBe(KEY)
     expect(say(before, groq, other)).toBe(UNSAVED_AND_KEY)
+  })
+
+  it("when a key was already saved: the one that is there now may still be the old one", () => {
+    const sent = typed("k")
+    expect(say(stored, groq, sent, sent, true)).toBe("No answer from the server. Enter the key again to be sure.")
+    expect(say(before, groq, sent, sent, true)).toBe("No answer from the server. Your changes are not saved yet. Enter the key again to be sure.")
+    expect(say(stored, groq, NO_KEY_EDIT, null, true)).toBe(HAS_NOW)
+  })
+
+  it("when an own memory server was chosen and has no address yet", () => {
+    const memory = ["embedding_base_url", "embedding_model", "embedding_dims"] as const
+    expect(lostAnswer(view(), memory, chooseEmbedder(view(), {}, true))).toBe(UNSAVED)
+    expect(lostAnswer(view(), memory, {})).toBe(HAS_NOW)
+    const fromFile = withSettings({ embedding_base_url: "http://embed:1/v1" }, { sources: { embedding_base_url: "environment" } })
+    expect(lostAnswer(fromFile, memory, { embedding_base_url: "" })).toBe(HAS_NOW)
+    // Another card knows nothing of that choice.
+    expect(lostAnswer(view(), cloud, {})).toBe(HAS_NOW)
   })
 })
 

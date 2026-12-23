@@ -167,7 +167,7 @@ export const keyToSend = (view: ServerView, name: SecretName, edits: Edits, edit
   edit.typed && (edit.host === null || edit.host !== keyHost(view, name, edits)) ? { ...edit, typed: "" } : edit
 
 /** Whether the server holds a key saved here, usable or not. One lent by the environment file or the cloud is not. */
-const hasSavedKey = (view: ServerView, name: SecretName) =>
+export const hasSavedKey = (view: ServerView, name: SecretName) =>
   (view.secrets[name] && view.sources[name] !== "environment" && view.sources[name] !== "cloud") ||
   view.unreadable.includes(name) ||
   view.other_host.includes(name)
@@ -380,19 +380,22 @@ const LOST = "No answer from the server."
 
 /**
  * What a card says once the settings were loaded again after a lost answer. `edit` is the key edit from before that,
- * `sent` the key that went with the lost save.
+ * `sent` the key that went with the lost save, `hadKey` whether one was already saved before it: then nobody can see
+ * which of the two is there now.
  */
 export function lostAnswer(
   view: ServerView,
   keys: readonly SettingKey[],
   edits: Edits,
-  key?: { name: SecretName; edit: KeyEdit; sent: KeyEdit | null },
+  key?: { name: SecretName; edit: KeyEdit; sent: KeyEdit | null; hadKey: boolean },
 ): string {
   const kept = key && keyAfterReload(view, key.name, edits, key.edit, key.sent)
   const keyDropped = !!key?.sent || (!!key?.edit.typed && !kept?.typed)
-  const unsaved = hasChange(cardChange(view, keys, edits, key && kept && { name: key.name, edit: kept }))
+  // An own memory server without an address cannot be saved yet, so cardChange has nothing to send for it.
+  const waitsForAddress = keys.includes("embedding_base_url") && memoryChoice(view, edits).incomplete
+  const unsaved = waitsForAddress || hasChange(cardChange(view, keys, edits, key && kept && { name: key.name, edit: kept }))
   if (!unsaved && !keyDropped) return `${LOST} These are the settings it has now.`
-  return LOST + (unsaved ? " Your changes are not saved yet." : "") + (keyDropped ? " Enter the key again if it is missing." : "")
+  return LOST + (unsaved ? " Your changes are not saved yet." : "") + (keyDropped ? ` Enter the key again ${key?.hadKey ? "to be sure" : "if it is missing"}.` : "")
 }
 
 /**
