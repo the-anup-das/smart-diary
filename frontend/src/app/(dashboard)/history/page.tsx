@@ -8,6 +8,7 @@ import { getMoodTier, getSentimentStyle } from "@/lib/mood"
 import dynamic from "next/dynamic"
 import useSWR from "swr"
 import { fetcher } from "@/lib/fetcher"
+import { localDay } from "@/lib/day"
 
 const ReadOnlyEditor = dynamic(
   () => import("@/components/diary/ReadOnlyEditor").then((mod) => mod.ReadOnlyEditor),
@@ -168,7 +169,7 @@ export default function HistoryPage() {
     const entry = entryMap.get(date)
     if (!entry) {
       // Empty past day → open the editor in backfill mode for that date
-      const todayStr = new Date().toISOString().slice(0, 10)
+      const todayStr = localDay()
       if (date < todayStr) router.push(`/?date=${date}`)
       else if (date === todayStr) router.push('/')
       return
@@ -438,7 +439,7 @@ function MonthCalendar({ year, month, entryMap, onDayClick, onPrev, onNext }: {
 }) {
   const firstDay = new Date(year, month, 1).getDay()
   const daysInMonth = new Date(year, month + 1, 0).getDate()
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localDay()
   const monthLabel = new Date(year, month).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
 
   const cells: (number | null)[] = []

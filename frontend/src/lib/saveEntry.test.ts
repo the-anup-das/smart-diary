@@ -30,6 +30,15 @@ describe("saveEntry", () => {
     expect((await saveEntry(input, respond(401, { detail: "Unauthorized" }))).status).toBe("unauthorized")
   })
 
+  it("does not wait for ever for an answer", async () => {
+    let signal: AbortSignal | null | undefined
+    await saveEntry(input, (async (_url: string, init: RequestInit) => {
+      signal = init.signal
+      return new Response("{}")
+    }) as unknown as typeof fetch)
+    expect(signal).toBeInstanceOf(AbortSignal)
+  })
+
   it("reports failed for a server error and for a network error", async () => {
     expect(await saveEntry(input, respond(502, {}))).toEqual({ status: "failed", reason: "http_502" })
     const down = (async () => {

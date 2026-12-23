@@ -1,6 +1,7 @@
 "use client"
 import * as React from "react"
 import { Sunrise, Sun, Sunset, Moon, Plus, RotateCw } from "lucide-react"
+import { localDay } from "@/lib/day"
 
 type TimeOfDay = "morning" | "afternoon" | "evening" | "night"
 
@@ -62,7 +63,7 @@ export function MorningIntentions({ onSelect, isVisible }: { onSelect: (prompt: 
   React.useEffect(() => {
     if (!isVisible) return;
 
-    fetch(`/api/analyze/intentions?time_of_day=${timeOfDay}`)
+    fetch(`/api/analyze/intentions?time_of_day=${timeOfDay}&date=${localDay()}`)
       .then(res => res.json())
       .then(data => {
         if (data.intentions) {

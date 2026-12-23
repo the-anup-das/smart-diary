@@ -4,6 +4,7 @@ import { motion } from "framer-motion"
 import { BatteryCharging, AlertCircle } from "lucide-react"
 import useSWR from "swr"
 import { fetcher } from "@/lib/fetcher"
+import { localDay } from "@/lib/day"
 
 import { HumanBattery } from "@/components/energy/HumanBattery"
 import { DomainPanel } from "@/components/energy/DomainPanel"
@@ -15,7 +16,7 @@ import { CalmPracticeCard } from "@/components/calm/CalmPracticeCard"
 import { ThreeMinuteReset } from "@/components/calm/ThreeMinuteReset"
 
 export default function EnergyPage() {
-  const { data: rawData, error: swrError, isLoading: loading, mutate } = useSWR("/api/energy/today", fetcher)
+  const { data: rawData, error: swrError, isLoading: loading, mutate } = useSWR(`/api/energy/today?date=${localDay()}`, fetcher)
   
   const energyData = rawData?.success ? rawData.energy_data : null
   const error = swrError 
@@ -43,7 +44,7 @@ export default function EnergyPage() {
     mutate(optimisticData, false)
 
     try {
-      const res = await fetch(`/api/energy/actions/${id}`, { method: 'PATCH' })
+      const res = await fetch(`/api/energy/actions/${id}?date=${localDay()}`, { method: 'PATCH' })
       if (!res.ok) throw new Error(`status ${res.status}`)
     } catch (e) {
       console.error("Failed to toggle action", e)

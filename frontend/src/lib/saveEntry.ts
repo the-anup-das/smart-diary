@@ -15,6 +15,8 @@ export async function saveEntry(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: input.content, date: input.day, base_version: input.baseVersion }),
+      // Saves wait for each other, so one that hangs would hold back all the later ones.
+      signal: AbortSignal.timeout?.(20_000),
     })
   } catch {
     return { status: "failed", reason: "network" }
