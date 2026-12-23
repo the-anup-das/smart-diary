@@ -252,7 +252,7 @@ QDRANT_URL="http://qdrant:6333"
 # A long random text of your own, for example from: openssl rand -hex 32
 JWT_SECRET=super-secret-diary-key-you-should-change
 ```
-Without a cloud provider, leave `OPENAI_API_KEY` empty. The example counts as a key: your text would be sent to OpenAI, and only then refused.
+Without a cloud provider, leave `OPENAI_API_KEY` empty.
 
 ### 3. Start everything
 ```bash
@@ -262,6 +262,26 @@ This starts **PostgreSQL**, **Qdrant (Vector DB)**, **FastAPI**, and **Next.js**
 
 ### 4. Create your account
 Open http://localhost:3000 and register. **The first account is the owner**: only the owner sees **Settings > Server**, where the AI providers and sign-up are set. See [The Owner and Sign-Up](#the-owner-and-sign-up).
+
+### Your Setup and Its Command
+The steps above are for `docker-compose.yml`. There are three other setups, for a NAS or home server. They use finished images, so nothing is built.
+
+| You use | Command, at the first start and after every change | Your settings are in |
+|---|---|---|
+| `docker-compose.yml` | `docker compose up --build -d` | `.env` |
+| `docker-compose.nas.yml` | `docker compose -f docker-compose.nas.yml up -d` | `.env` |
+| OpenMediaVault, in the folder `deployment/omv` | `docker compose --env-file notebook.env up -d` | `notebook.env` |
+| Portainer | **Update the stack**, or **Pull and redeploy** for a stack from Git | the stack's **Environment variables** |
+
+**A restart is not enough after a change:** it does not read the settings again.
+
+To install one of them:
+- **`docker-compose.nas.yml`:** copy `.env.example` to `.env` next to it, set `JWT_SECRET` and your key, and run the command.
+- **OpenMediaVault:** copy `notebook.env.example` to `notebook.env`, fill it in, and run the command. The data goes to `/AppData/notebook`.
+- **Portainer:** under **Stacks**, add a stack with the text of `docker-compose.nas.yml`. Enter at least `JWT_SECRET` and your `OPENAI_API_KEY`, which can be empty, as environment variables, and deploy it.
+
+> [!WARNING]
+> **With `docker-compose.nas.yml`, never leave out `-f docker-compose.nas.yml`.** Without it, Docker starts the first setup from the same folder, with a database of its own, and the diary looks empty. It is still there: run your own command again. To rule this out, add the line `COMPOSE_FILE=docker-compose.nas.yml` to `.env`.
 
 ---
 
@@ -287,46 +307,71 @@ Every analysis records which model produced it. The cost estimate counts cloud t
 New to local models? This guide starts from zero: [Stop Paying for ChatGPT: Run Powerful Language Models From Your Laptop](https://medium.anuptechtips.com/stop-paying-for-chatgpt-run-powerful-language-models-from-your-laptop-9811219e0a63).
 
 ### Run the Bundled Server
-Choose **Bundled server** under **Settings > Server > Local model** after starting it.
+Only `docker-compose.yml` and OpenMediaVault have it. **With `docker-compose.nas.yml` or Portainer, use LM Studio or Ollama instead, and do not run these commands:** they would start another setup with an empty diary.
 
+It needs the model file from the [distillation pipeline](#distil-the-model-yourself). With `docker-compose.yml`:
 ```bash
-# CPU (a NAS is fine); the GGUF comes from the distillation pipeline
+# CPU
 docker compose --profile local-ai up -d
 # NVIDIA GPU
 docker compose --profile local-ai-gpu up -d
 ```
+On OpenMediaVault, with the file in `/AppData/notebook/models`:
+```bash
+docker compose --env-file notebook.env --profile local-ai up -d
+```
+Then choose **Bundled server** under **Settings > Server > Local model**.
 
 ### Keep the Long-Term Memory Local
-Chat, decisions and the 3-Minute Reset look things up in a long-term memory. A second, small model indexes it. **Until you set one of your own, the cloud provider does this, also for people who chose Local.**
+Chat, decisions and the 3-Minute Reset look things up in a long-term memory. A second, small model indexes it. **Until the owner sets one of your own, the cloud provider does this, also for people who chose Local.** It then receives:
+- the whole text of every entry you analyse, and the facts learned from it
+- every question you ask in chat
+- the topic of every decision you analyse
+- the first 400 characters of the entry when you start a 3-Minute Reset
 
-`docker-compose.nas.yml` and Portainer have no long-term memory, because Qdrant is not part of that setup. Skip this section there.
+**`docker-compose.nas.yml` and Portainer have no long-term memory,** because Qdrant, which stores it, is not part of that setup. Nothing of the above is sent there. Skip this section, and do not run its commands. If you run a Qdrant of your own, set `QDRANT_HOST` to its name or address. That switches the memory on, and the list above applies to you too.
+
+In Windows PowerShell, write `curl.exe` instead of `curl` in the commands below.
 
 1. Download the model (640 MB) into the folder of the local models:
    ```bash
    mkdir -p data_pipeline/output
-   curl -L -o data_pipeline/output/Qwen3-Embedding-0.6B-Q8_0.gguf https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf
+   curl -fL -o data_pipeline/output/Qwen3-Embedding-0.6B-Q8_0.gguf https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf
    ```
-   On OpenMediaVault the folder is `/AppData/notebook/models`.
-2. Start it:
+   On OpenMediaVault, put it into `/AppData/notebook/models` instead.
+2. Start it. With `docker-compose.yml`:
    ```bash
    docker compose --profile local-embed up -d
    ```
-   On OpenMediaVault, in the folder with `compose.yaml`: `docker compose --env-file notebook.env --profile local-embed up -d`
+   On OpenMediaVault:
+   ```bash
+   docker compose --env-file notebook.env --profile local-embed up -d
+   ```
 3. In **Settings > Server**, under **Memory indexing**, choose **Use my own server** and enter:
    - Address: `http://embed-server:8081/v1`
    - Model name: `qwen3-embedding-0.6b`
 
    Press **Test**. It fills in the vector size, 1024. Then **Save**.
-4. **Each person rebuilds their own memory**, because the new one starts empty: **Settings > Data & Security > Rebuild memory**. This reads every analysed entry again with the model that person has chosen, so it can take long, and with a cloud model it costs tokens. If Notebook restarts meanwhile, start it again.
+4. **Each person rebuilds their own memory**, because the new one starts empty: **Settings > Data & Security > Rebuild memory**. This reads every analysed entry again with the model that person has chosen, so it can take long, and with a cloud model it costs tokens. **Pause AI Analysis** must be off. If Notebook restarts meanwhile, start it again.
 
-To start the model together with everything else from now on, add `COMPOSE_PROFILES=local-embed` to the environment file. With the bundled server too, it is `COMPOSE_PROFILES=local-ai,local-embed`.
+**The old memory is still there.** Each embedding model has a memory of its own, and a rebuild empties and fills only the current one. What the earlier model stored stays in Qdrant, unused, until the account is deleted. When everyone has rebuilt, the owner can remove it for all. On the machine that runs Notebook, list what is there:
+```bash
+curl http://localhost:6333/collections
+```
+`diary_memories` belongs to `text-embedding-3-small`, the usual cloud model. The others have their model's name at the end, such as `diary_memories_qwen3_embedding_0_6b`. Remove one **only if its model is no longer the one under Server**:
+```bash
+curl -X DELETE http://localhost:6333/collections/diary_memories
+```
+If you removed the wrong one, restart the backend, and everyone rebuilds. Your entries are not touched.
+
+To start the model together with everything else from now on, add `COMPOSE_PROFILES=local-embed` to your settings file. With the bundled server too, it is `COMPOSE_PROFILES=local-ai,local-embed`.
 
 - **Long entries:** one of more than 8,192 tokens, very roughly 6,000 English words, is not put into the memory. The diary keeps it as always.
 - **Little memory on the server?** Set a lower `EMBED_CTX`, for example `EMBED_CTX=2048`. The limit above falls with it.
 - **Another model:** put its file into the same folder, set `EMBED_GGUF` to the file name and `EMBED_POOLING` to what its page asks for (`last`, `mean` or `cls`), and give it another model name under **Server**.
 
 ### Settings or Environment File
-The environment file (`.env`, or `notebook.env` on OpenMediaVault) holds the starting values, and `.env.example` lists them. **A value saved under Server wins.** **Use the environment file** under a value goes back to the one in the file. After a change in the file, run your `docker compose ... up -d` command again.
+The environment file holds the starting values: `.env`, `notebook.env` on OpenMediaVault, or the environment variables of the stack in Portainer. `.env.example` explains them. **A value saved under Server wins.** **Use the environment file** under a value goes back to the one in the file. After a change in the file, run [your command](#your-setup-and-its-command) again.
 
 **Keys** entered under **Server** are stored encrypted with `JWT_SECRET`, and no page shows them again.
 - Set a `JWT_SECRET` of your own before you save a key. The one in the example is public.
@@ -334,21 +379,21 @@ The environment file (`.env`, or `notebook.env` on OpenMediaVault) holds the sta
 - A database backup contains the encrypted keys. Whoever has the backup and your `JWT_SECRET` can read them, so do not keep the two together.
 
 ### The Owner and Sign-Up
-The first account is the owner. If a Notebook with several accounts is upgraded, the owner is the person who has been writing in it the longest. To choose someone else, set their address in the environment file and start again:
+The first account is the owner. If a Notebook with several accounts is upgraded, the owner is the person who has been writing in it the longest. To choose someone else, set their address in the environment file and run [your command](#your-setup-and-its-command) again. A restart alone does not read it:
 
 ```env
 OWNER_EMAIL=you@example.com
 ```
 
-- It takes effect at the next start. On a new Notebook, that address has to register first.
-- **Check whose account has this address before you set it.** Addresses are not verified, and whoever has it can change every server setting. With `docker-compose.yml`, this lists the accounts:
+- On a new Notebook, that address has to register first.
+- **Check whose account has this address before you set it.** Addresses are not verified, and whoever has it can change every server setting. This lists the accounts; for another setup, replace the name of the [database container](#back-up-before-you-upgrade):
   ```bash
   docker exec diary-postgres psql -U diary_user -d diary_db -c "select email from users"
   ```
 - Change the line whenever the owner changes their address in Settings.
 - Two addresses that differ only in capitals count as the same.
 
-**To close sign-up,** turn off **Allow new people to sign up** under **Settings > Server > Accounts**, or set `ALLOW_REGISTRATION=false`. Accounts that exist keep working, and the first account can always be created.
+**To close sign-up,** turn off **Allow new people to sign up** under **Settings > Server > Accounts**, or set `ALLOW_REGISTRATION=false` in the environment file and run your command again. Accounts that exist keep working, and the first account can always be created.
 
 ### Distil the Model Yourself
 
@@ -363,23 +408,33 @@ OWNER_EMAIL=you@example.com
 | In the list | When it is there | How to keep it at home |
 |---|---|---|
 | Reflections, chat, reviews and decisions | You use **Cloud**, or **Local** with the fallback. The fallback sends something only when your own model fails. | Choose **Local** and turn off **Fall back to the cloud model** |
-| Building long-term memory | You use **Cloud** | Choose **Local** |
-| Indexing long-term memory | Until the owner sets a server for it, also with **Local** | [Keep the Long-Term Memory Local](#keep-the-long-term-memory-local) |
+| Building long-term memory: the text of your entries, to learn facts from it | You use **Cloud** | Choose **Local** |
+| Indexing long-term memory: your entries, chat questions, decision topics and the start of a reset's entry | Until the owner sets a server for it, also with **Local** | [Keep the Long-Term Memory Local](#keep-the-long-term-memory-local) |
 | Voice recordings | `STT_BASE_URL` points to a server elsewhere | The speech server that comes with Notebook runs at home |
 | Usage statistics of the memory library (mem0) | Only with `MEM0_TELEMETRY=true` | It is off by default |
 | Traces of your decisions (LangSmith) | Only with `LANGSMITH_TRACING_V2=true` or a similar line | It is off by default |
 | Password reset emails | `SMTP_HOST` is set to a server elsewhere | Without it, the reset link is in the backend's log |
 | Storing long-term memory, Storing your diary and account | Your Qdrant or PostgreSQL runs elsewhere | Both come with Notebook and run at home |
 
+**Local** keeps your text at home only if the address the owner entered as local is at home. If it leads elsewhere, the first two lines are in the list with that address.
+
 Your own network means private addresses such as `192.168.1.20`, names without a dot, names that end in `.local`, `.lan`, `.internal` or `.home.arpa`, and Tailscale addresses (`100.64.0.0` to `100.127.255.255`). Any other name counts as outside, also if it leads to your home.
 
 **Pause AI Analysis** stops the analysis after **Save & Reflect**. Chat, decisions, the weekly review and the daily prompts still use the model you have chosen, the last two as soon as their page is opened.
 
+**To keep everything at home:**
+1. The owner sets [a model of your own](#-your-own-model-local-ai) as the local model, turns on **Use the local model by default** and turns off the fallback.
+2. With `docker-compose.yml` or OpenMediaVault, the owner also [keeps the long-term memory local](#keep-the-long-term-memory-local). The other setups have none.
+3. Everyone who has chosen before chooses **Local** and turns off **Fall back to the cloud model**.
+4. Leave `OPENAI_API_KEY` empty, and remove a key saved under **Server**. Then there is no cloud model to fall back to.
+5. Each person checks that the list says `Nothing`.
+
 Not in the list:
 - **Pictures from websites:** an image pasted with an outside address is loaded from that website each time the entry is shown. The website sees that someone opened it, not your text.
 
-What the long-term memory keeps:
-- **Deleted entries:** facts learned from an entry you delete stay in the memory until you use **Settings > Data & Security > Rebuild memory**.
+What the long-term memory keeps, in the setups that have one:
+- **Deleted entries:** facts learned from an entry you delete stay in the memory until you use **Settings > Data & Security > Rebuild memory**. **Pause AI Analysis** must be off for that.
+- **After a change of the embedding model:** a rebuild clears only the memory of the current model. What the earlier model stored stays until your account is deleted or the owner [removes the old memory](#keep-the-long-term-memory-local).
 - **Deleted accounts:** deleting an account removes all of its memories. If Qdrant cannot be reached at that moment, the backend's log says how to remove them.
 
 ---
@@ -392,13 +447,17 @@ To ensure your data survives container updates or system restarts, always use **
 > [!NOTE]
 > A pre-configured OMV setup is available in the `deployment/omv` directory.
 
-**Recommended Bind Mount for NAS:**
-In your `docker-compose.yml`, map the Postgres data to a physical folder on your drive:
+**A folder of your own for the database.** Decide this before the first start: an existing diary does not move there, and would look empty.
+
+Do not edit `docker-compose.yml`, because changes in it get in the way of the next upgrade. Save this as `docker-compose.override.yml` in the same folder. Docker reads it by itself.
 ```yaml
-db:
-  volumes:
-    - /path/to/your/nas/storage/db_data:/var/lib/postgresql/data
+services:
+  db:
+    volumes:
+      - /path/to/your/nas/storage/db_data:/var/lib/postgresql/data
 ```
+- **`docker-compose.nas.yml` or Portainer:** Docker does not read that file there. Change the line `diary_db_data:/var/lib/postgresql/data` in the compose file itself, and do it again whenever you replace the file with a newer one.
+- **OpenMediaVault** already uses folders under `/AppData/notebook`.
 
 ### Import & Export
 Notebook provides a built-in JSON archive system located in **Settings > Data & Security**:
@@ -408,7 +467,7 @@ Notebook provides a built-in JSON archive system located in **Settings > Data & 
 ### Back Up Before You Upgrade
 This version changes your database the first time it starts: it adds "Earlier versions" to History, an owner, and the settings under **Server**. Make a backup first.
 
-The commands below are for `docker-compose.yml`. With another file, replace the two container names:
+Run the commands below on the machine that runs Notebook. They are for `docker-compose.yml`. With another file, replace the two container names:
 
 | You use | Database | Backend |
 |---|---|---|
@@ -430,32 +489,98 @@ docker exec diary-postgres sh -c "cmp notebook.dump check.dump && pg_restore -f 
 ### Upgrade
 This version needs Docker 20.10 or newer. `docker version` shows which one you have.
 
-**Set your time zone first.** Until now the app counted days in UTC, so something you wrote at 2 in the morning could sit on the day before. The upgrade gives every old entry its day once, and this cannot be changed later. To use your own days, add a line such as `DIARY_TIMEZONE=Asia/Kolkata`:
-- in `.env`, next to the compose file, with `docker-compose.yml` or `docker-compose.nas.yml`
-- in `notebook.env` on OpenMediaVault
-- under the environment variables of the stack in Portainer
+**Two lines have to be in your settings before the new version starts:**
 
-Without it, days stay in UTC. If the name is misspelled, the app does not start and says so in its log, and nothing has changed. Correct the name and start the app the same way again.
+```env
+DIARY_TIMEZONE=Asia/Kolkata
+OWNER_EMAIL=you@example.com
+```
 
-**If several people use your Notebook,** also add a line with the owner's address, such as `OWNER_EMAIL=you@example.com`. Otherwise the person who has been writing in it the longest becomes the owner. See [The Owner and Sign-Up](#the-owner-and-sign-up).
+- **`DIARY_TIMEZONE`:** until now the app counted days in UTC, so something you wrote at 2 in the morning could sit on the day before. The upgrade gives every old entry its day once, and **this cannot be changed later**. Without the line, days stay in UTC. If the name is misspelled, the app does not start and says so in its log, and nothing has changed. Correct the name and run your command again.
+- **`OWNER_EMAIL`:** needed only if several people use your Notebook. Without it, the person who has been writing in it the longest becomes the owner. See [The Owner and Sign-Up](#the-owner-and-sign-up).
 
-**If you use `docker-compose.yml`,** keep this order. The app runs from the downloaded folder, so `git pull` alone can already start the upgrade.
+**Your settings may do more than before.** `v0.1.6` ignored some lines in `.env`, and they count now: `CHAT_MODEL` and `MEM0_TELEMETRY`, with `docker-compose.yml` also `OPENAI_BASE_URL`, `EMBEDDING_MODEL` and `JWT_SECRET`. Look through the file and remove what you do not want.
+
+**Does something update your images by itself,** such as Watchtower? Stop it first, or it may start the new version before these lines are there.
+
+Then follow the steps for your setup. **Do not skip the backup.**
+
+#### `docker-compose.yml`
+The app runs from the downloaded folder, so `git pull` alone can already start the upgrade. Keep this order.
 
 1. Make the backup described above.
-2. Stop the backend: `docker compose stop backend`
-3. Add `DIARY_TIMEZONE`, and `OWNER_EMAIL` if you need it, to `.env`.
-4. Get the new version: `git pull`
-5. Start it: `docker compose up --build -d`
+2. See whether you have changed files that belong to Notebook:
+   ```bash
+   git status --short
+   ```
+   If no line starts with ` M`, go on with step 3. If ` M docker-compose.yml` is there, `git diff docker-compose.yml` shows your changes. Move them out of the file, while Notebook keeps running:
+   - **A `JWT_SECRET` of your own:** put it into `.env` as `JWT_SECRET=...`. Nobody has to sign in again.
+   - **A folder for the database:** put it into `docker-compose.override.yml`, as shown under [NAS Deployment](#nas-deployment-openmediavaultsynologyqnap). **Without this step the diary would look empty.**
+   - **Anything else** goes into the same file, in the same shape. For `ports`, write `ports: !override`, or the old ones are used too.
 
-If your `.env` has a `JWT_SECRET` of your own, everyone signs in again once: until now this setup did not use it.
+   Then put the original back and check that your folder is still named:
+   ```bash
+   git restore docker-compose.yml
+   docker compose config
+   ```
+   If other files are listed with ` M`, keep a copy of them and restore them the same way.
+3. Stop the backend: `docker compose stop backend`
+4. Add the two lines to `.env`.
+5. Get the new version: `git pull`. If it reports an error, nothing has changed: `docker compose start backend` starts the old version again.
+6. Start it: `docker compose up --build -d`
 
-**With the other setups,** make the backup, add the same lines, then update both images as you usually do. With `docker-compose.nas.yml` or OpenMediaVault, get the new compose file too: the old one does not pass on the new settings.
+If your `.env` already had a `JWT_SECRET` that was not in use, everyone signs in again once.
 
-Afterwards **each day has one entry**. If a day had several, the one saved last stays. If they were saved within a minute of each other, the longest stays. The others are not lost: in **History**, open the entry and look under **Earlier versions**.
+#### `docker-compose.nas.yml`
+The old compose file does not pass the two lines on. **Get the new file before the new images.**
+
+1. Make the backup described above, and add the two lines to `.env`.
+2. Get the new compose file and compare it with yours:
+   ```bash
+   cp docker-compose.nas.yml my-old-compose.yml
+   curl -fL -o docker-compose.nas.yml https://raw.githubusercontent.com/the-anup-das/smart-diary/main/docker-compose.nas.yml
+   diff my-old-compose.yml docker-compose.nas.yml
+   ```
+   If you had changed something, such as the folder of the database, make the same change in the new file. **Otherwise the diary would look empty.**
+3. Get the new images and start them:
+   ```bash
+   docker compose -f docker-compose.nas.yml pull
+   docker compose -f docker-compose.nas.yml up -d
+   ```
+
+#### Portainer
+The old stack does not pass the two lines on. **Update the stack's text before the images, or together with them. Do not only pull new images:** your old entries would get their days in UTC for good.
+
+1. Make the backup described above. Then open **Stacks** and your stack.
+2. **If the stack has an Editor tab:**
+   - Copy its text somewhere, and replace it with the new [`docker-compose.nas.yml`](./docker-compose.nas.yml). Make your own changes again, such as the folder of the database.
+   - Under **Environment variables**, add `DIARY_TIMEZONE`, and `OWNER_EMAIL` if you need it.
+   - Select **Update the stack**. If it offers to pull the images again, turn that on.
+3. **If the stack comes from Git:**
+   - Under **Edit stack settings**, add the same variables. Leave **Redeploy** off, and save.
+   - Select **Pull and redeploy**, turn on **Re-pull image and redeploy**, and select **Update**. This gets the new text and the new images together.
+
+#### OpenMediaVault
+1. Make the backup described above, and add the two lines to `notebook.env`. If it says `VERSION=v0.1.6` or another number, change that to `VERSION=latest`.
+2. Get the new compose file and compare it with yours:
+   ```bash
+   cp compose.yaml my-old-compose.yaml
+   curl -fL -o compose.yaml https://raw.githubusercontent.com/the-anup-das/smart-diary/main/deployment/omv/compose.yaml
+   diff my-old-compose.yaml compose.yaml
+   ```
+   Make your own changes again, such as other folders.
+3. Get the new images and start them:
+   ```bash
+   docker compose --env-file notebook.env pull
+   docker compose --env-file notebook.env up -d
+   ```
+
+#### After the Upgrade
+**Each day now has one entry**. If a day had several, the one saved last stays. If they were saved within a minute of each other, the longest stays. The others are not lost: in **History**, open the entry and look under **Earlier versions**.
 
 **The local model is now one for the whole server.** Until now, each person could enter an address of their own.
 - If the owner used one, it becomes the address for everyone.
-- Everyone else who had one now uses the server's. Until the owner sets an address and a model under **Settings > Server**, their AI features show an error when that server does not answer, and their requests do not go to the cloud model instead. Only indexing the memory still uses the cloud provider, as before, until that [has its own server](#keep-the-long-term-memory-local).
+- Everyone else who had one now uses the server's. Until the owner sets an address and a model under **Settings > Server**, their AI features show an error when that server does not answer, and their requests do not go to the cloud model instead. **The long-term memory is separate:** the cloud provider that indexes it still receives their entries, chat questions, decision topics and the start of a reset's entry, until the memory [has its own server](#keep-the-long-term-memory-local).
 - Look at the log with `docker logs diary-backend`, or `notebook-backend` on OpenMediaVault. If it says that the owner's own local AI address is not used, enter that address under **Server**.
 
 **The cost estimate is hidden** until the owner enters prices under **Server**.
@@ -466,35 +591,54 @@ Afterwards **each day has one entry**. If a day had several, the one saved last 
 Go back to `v0.1.6`, with **both** the backend and the frontend. Some other releases do not exist for both.
 
 > [!WARNING]
-> `v0.1.6` knows neither **Local** nor the settings under **Server**. **It sends everyone's text to the cloud provider in the environment file,** also for people who chose Local. Some pages do this as soon as they are opened, and neither an empty key nor **Pause AI Analysis** stops it.
+> `v0.1.6` knows neither **Local** nor the settings under **Server**. **It sends everyone's text to one cloud provider,** also for people who chose Local. Some pages do this as soon as they are opened, and neither an empty key nor **Pause AI Analysis** stops it. The first step below for your setup says how to send it to your own server instead.
+>
+> Anyone who can open `v0.1.6` can also sign up, even if you closed sign-up.
 
-If your text must not go there, point `v0.1.6` to your own server before you start it:
-- **`docker-compose.yml`:** save this as `docker-compose.override.yml` in the same folder, with your server's address and model name. Use an IP address. Delete the file when you return to the new version.
-  ```yaml
-  services:
-    backend:
-      environment:
-        - OPENAI_BASE_URL=http://192.168.1.20:1234/v1
-        - CHAT_MODEL=name-of-your-model
-        - MEM0_TELEMETRY=false
-  ```
-- **The other setups:** set `OPENAI_BASE_URL` and `CHAT_MODEL` in the environment file.
+#### `docker-compose.yml`
+On `v0.1.6` this setup passes on only your OpenAI key. It ignores the other lines in `.env` and **always sends to api.openai.com, even if `OPENAI_BASE_URL` in `.env` names your own server.** It also signs sessions with a secret that everyone can look up. The file below corrects both.
 
-On `v0.1.6`, anyone who can open the app can sign up. With `docker-compose.yml`, the memory library also sends usage statistics to its makers, unless you add the file above with its `MEM0_TELEMETRY` line.
+1. Add this to `docker-compose.override.yml`, or create the file in the same folder. Enter your server's address, as an IP address, and your model's name. **Leave out the first two lines after `environment` only if your text may go to OpenAI.**
+   ```yaml
+   services:
+     backend:
+       environment:
+         - OPENAI_BASE_URL=http://192.168.1.20:1234/v1
+         - CHAT_MODEL=name-of-your-model
+         - MEM0_TELEMETRY=false
+         - JWT_SECRET=${JWT_SECRET:-super-secret-diary-key-you-should-change}
+     frontend:
+       environment:
+         - JWT_SECRET=${JWT_SECRET:-super-secret-diary-key-you-should-change}
+   ```
+   If the file already has a part for your database folder, keep it: there is only one `services:` line, and `db:` stands below it next to `backend:`.
+2. Go back:
+   ```bash
+   docker compose stop backend
+   git checkout v0.1.6
+   docker compose up --build -d
+   ```
+   Git answers with a long note about a "detached HEAD". That is normal here.
 
-Then go back:
+**To return to the new version,** take the `backend` and `frontend` parts out of `docker-compose.override.yml` again, but leave a `db` part in. Then run the same three commands with `git checkout main` as the second one.
 
-- **`docker-compose.yml`:** run these three commands. To return to the new version later, use `git checkout main` in place of the second one.
-  ```bash
-  docker compose stop backend
-  git checkout v0.1.6
-  docker compose up --build -d
-  ```
-  Git answers with a long note about a "detached HEAD". That is normal here.
-- **`docker-compose.nas.yml`:** replace `latest` with `v0.1.6` in both `smart-diary` image names, then start again.
-- **OpenMediaVault:** set `VERSION=v0.1.6` in `notebook.env`, then start again.
+#### The Other Setups
+1. Add or change these lines in your settings: `.env`, `notebook.env`, or the stack's environment variables. The compose file has to be the new one from the upgrade.
+   ```env
+   VERSION=v0.1.6
+   OPENAI_BASE_URL=http://192.168.1.20:1234/v1
+   CHAT_MODEL=name-of-your-model
+   ```
+   The last two send the text to your own server. Leave them as they are only if it may go to the provider they name.
+2. Start it:
+   - **`docker-compose.nas.yml`:** `docker compose -f docker-compose.nas.yml up -d`
+   - **OpenMediaVault:** `docker compose --env-file notebook.env up -d`
+   - **Portainer:** **Update the stack**. For a stack from Git, turn on **Redeploy** when you save the variables.
 
-Then reload every open page of the app.
+**To return to the new version,** set `VERSION=latest`, **change `OPENAI_BASE_URL` and `CHAT_MODEL` back to what they were**, and start it the same way.
+
+#### On the Previous Version
+Reload every open page of the app.
 
 You may have to sign in again. Your entries stay. The earlier versions, the owner and everything saved under **Server** are there again when you upgrade. While you are on `v0.1.6`, write only the current day's entry. **Do not fill in past days or import an archive:** that version would file those entries under today, and saving today's entry can then fail.
 
