@@ -21,6 +21,9 @@ COPY --from=builder /app/.venv /app/.venv
 # Update PATH to use the virtual environment
 ENV PATH="/app/.venv/bin:$PATH"
 
+# Otherwise messages wait in a buffer and are missing from the log, such as a password reset link
+ENV PYTHONUNBUFFERED=1
+
 # Copy source code
 COPY . .
 
