@@ -5,6 +5,7 @@ from database import get_db
 from day_entries import entry_for_day, next_version, replace_content
 import models
 import days
+from ownership import ensure_owner, lock_owner_choice
 from preferences_store import apply_preference_patch, merge_client_preferences
 from revisions import KEEP_ALWAYS, is_blank, keep_imported_text
 from .auth import verify_session
@@ -163,10 +164,13 @@ def patch_preferences(data: PreferencesPatch, user_id: str = Depends(verify_sess
 
 @router.delete("/api/users/me")
 def delete_me(response: Response, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    lock_owner_choice(db)  # first, so that two people leaving at once wait here and not for each other's rows
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     db.delete(user)
+    db.flush()
+    ensure_owner(db)  # the people who stay are not left without an owner
     db.commit()
     response.delete_cookie("session")
     return {"success": True}

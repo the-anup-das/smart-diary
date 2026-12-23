@@ -35,6 +35,10 @@ class User(Base):
     password = Column(String, nullable=False)
     name = Column(String)
     preferences = Column(JSON, default={})
+    # The database defaults are for the previous version of the app, which does not know these columns.
+    role = Column(String, nullable=False, default="member", server_default="member")  # owner | member, see ownership.py
+    session_epoch = Column(Integer, nullable=False, default=0, server_default=text("0"))  # raised to end every session
+    created_at = Column(DateTime, nullable=True, default=datetime.utcnow)  # NULL on accounts from before this column
     
     entries = relationship("JournalEntry", back_populates="user", cascade="all, delete-orphan")
 

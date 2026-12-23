@@ -26,9 +26,10 @@ from sqlalchemy.orm import Session
 import database
 import entry_migration
 import models
+import rate_limit
 import run_migrations
 from database import get_db
-from routers import entries, users
+from routers import auth, entries, users
 from routers.auth import verify_session
 
 SERVER_URL = os.getenv("TEST_POSTGRES_URL")
@@ -89,8 +90,10 @@ def load(engine, fixture):
         c.exec_driver_sql((FIXTURES / fixture).read_text(encoding="utf-8"))
 
 
-def add_user(conn, id):
-    conn.execute(sa.insert(models.User.__table__).values(id=id, email=f"{id}@example.com", password="x"))
+def add_user(conn, id, **values):
+    """Insert only the named columns, as every version of the app can."""
+    row = {"id": id, "email": f"{id}@example.com", "password": "x", **values}
+    conn.execute(sa.table("users", *map(sa.column, row)).insert().values(row))
 
 
 def add_entry(conn, id, content, **values):
@@ -353,19 +356,22 @@ def engine(new_database):
     return engine
 
 
-def client(engine, before_commit=None):
-    """The API for user-1, with a session per request as in the app."""
+def client(engine, before_commit=None, after_flush=None, user_id="user-1"):
+    """The API for one person, with a session per request as in the app."""
     def session():
         with Session(engine, autoflush=False) as db:
             if before_commit:
                 event.listen(db, "before_commit", before_commit)
+            if after_flush:
+                event.listen(db, "after_flush", after_flush)
             yield db
 
     app = FastAPI()
+    app.include_router(auth.router)
     app.include_router(entries.router)
     app.include_router(users.router)
     app.dependency_overrides[get_db] = session
-    app.dependency_overrides[verify_session] = lambda: "user-1"
+    app.dependency_overrides[verify_session] = lambda: user_id
     return TestClient(app)
 
 
@@ -468,3 +474,42 @@ def test_two_preference_patches_both_survive(engine):
         engine, "select 1 from users for update", lambda: patch("theme", "dark"), lambda: patch("goal", 300))
     assert [a.status_code for a in answers] == [200, 200]
     assert rows(engine, "select preferences from users") == [({"theme": "dark", "goal": 300},)]
+
+
+def test_two_people_registering_at_once_make_one_owner(new_database, monkeypatch):
+    monkeypatch.setattr(rate_limit, "RATE_LIMIT_DISABLED", True)
+    engine = new_database()
+    models.Base.metadata.create_all(bind=engine)
+
+    def register(name):
+        return client(engine).post("/api/auth/register", json={"email": f"{name}@example.com", "password": "secret1", "name": name})
+
+    # This lock lets a request find that there are no accounts, and stops it at the insert.
+    answers = overlapping(engine, "lock table users in share mode", lambda: register("a"), lambda: register("b"))
+    assert [a.status_code for a in answers] == [201, 201]
+    assert sorted(rows(engine, "select role from users")) == [("member",), ("owner",)]
+
+
+def test_the_owner_and_the_next_in_line_leaving_at_once(engine):
+    with engine.begin() as c:
+        c.execute(text("update users set role = 'owner'"))
+        for id, day in (("user-2", 1), ("user-3", 2)):
+            add_user(c, id)
+            add_entry(c, f"of-{id}", "<p>words</p>", user_id=id, date=datetime(2026, 12, day))
+
+    deleted, finish = threading.Event(), threading.Event()
+
+    def pause(session, flush_context):
+        deleted.set()
+        finish.wait(10)
+
+    with ThreadPoolExecutor(2) as pool:
+        next_in_line = pool.submit(client(engine, after_flush=pause, user_id="user-2").delete, "/api/users/me")
+        try:
+            assert deleted.wait(10)
+            owner = pool.submit(client(engine, user_id="user-1").delete, "/api/users/me")
+            wait_until_blocked(engine, 1)
+        finally:
+            finish.set()
+        assert [next_in_line.result().status_code, owner.result().status_code] == [200, 200]
+    assert rows(engine, "select id, role from users") == [("user-3", "owner")]

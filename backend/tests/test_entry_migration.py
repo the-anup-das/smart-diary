@@ -29,7 +29,9 @@ UNIQUE_INDEX = "uq_journal_entries_user_day_live"
 # ── Building databases ──────────────────────────────────────────────────────
 
 def add_user(conn, user_id="user-1"):
-    conn.execute(sa.insert(models.User.__table__).values(id=user_id, email=f"{user_id}@example.com", password="x"))
+    """Insert only the named columns, as every version of the app can."""
+    row = {"id": user_id, "email": f"{user_id}@example.com", "password": "x"}
+    conn.execute(sa.table("users", *map(sa.column, row)).insert().values(row))
 
 
 def add_entry(conn, id, content, **values):
