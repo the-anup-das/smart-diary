@@ -7,6 +7,7 @@ import ipaddress
 import os
 import re
 
+import langsmith.run_trees
 import langsmith.utils
 
 import database
@@ -67,8 +68,9 @@ def _other_flows() -> list[dict]:
         flows.append(_flow("memory_usage_data", "Usage statistics of the memory library (mem0)", shown_host(telemetry.HOST),
                            "Turn it off with MEM0_TELEMETRY=false."))
     if langsmith.utils.tracing_is_enabled():  # LangGraph, which runs the decision analysis, then sends what it was given
-        flows.append(_flow("decision_traces", "Traces of your decisions (LangSmith)", shown_host(langsmith.utils.get_api_url(None)),
-                           "Turn it off with LANGSMITH_TRACING_V2=false."))
+        for number, host in enumerate(_trace_hosts(), 1):
+            flows.append(_flow("decision_traces" if number == 1 else f"decision_traces_{number}", "Traces of your decisions (LangSmith)", host,
+                               "Turn it off with LANGSMITH_TRACING_V2=false."))
     if os.getenv("SMTP_HOST"):
         flows.append(_flow("password_reset_mail", "Password reset emails", os.environ["SMTP_HOST"],
                            "Your email address and a reset link, only when a reset is requested."))
@@ -78,6 +80,16 @@ def _other_flows() -> list[dict]:
         _flow("diary_storage", "Storing your diary and account", database.engine.url.host or "localhost"),
     ]
     return flows + [flow for flow in stores if flow["leaves"]]
+
+
+def _trace_hosts() -> list[str]:
+    """LANGSMITH_RUNS_ENDPOINTS can name several addresses, which then replace the usual one. With settings that contradict each
+    other LangSmith sends nothing; the list may name a host then."""
+    try:
+        addresses = [replica["api_url"] for replica in langsmith.run_trees._get_write_replicas_from_env()]
+    except langsmith.utils.LangSmithUserError:
+        addresses = []
+    return list(dict.fromkeys(shown_host(address) for address in addresses or [langsmith.utils.get_api_url(None)]))
 
 
 def _flow(id_: str, label: str, host: str, note: str | None = None) -> dict:

@@ -1,6 +1,7 @@
 """Which hosts receive what. The settings page tells people from this where their diary goes, so it must never say too little."""
 from types import SimpleNamespace
 
+import langsmith.run_trees
 import langsmith.utils
 import pytest
 from fastapi import FastAPI
@@ -174,11 +175,49 @@ def test_password_reset_mail(last_flow, monkeypatch, host, leaves):
                            "note": "Your email address and a reset link, only when a reset is requested."}
 
 
-def test_traces_of_a_decision(last_flow, monkeypatch):
+@pytest.fixture()
+def langsmith_settings(monkeypatch):
+    """Sets LangSmith's variables. The library remembers what it has read, so that is forgotten before and after."""
+    def _set(**variables):
+        for name in ("LANGSMITH_ENDPOINT", "LANGCHAIN_ENDPOINT", "LANGSMITH_RUNS_ENDPOINTS", "LANGCHAIN_RUNS_ENDPOINTS"):
+            monkeypatch.setenv(name, variables.get(name, ""))
+        langsmith.utils.get_env_var.cache_clear()
+        langsmith.run_trees._parse_write_replicas_from_env_var.cache_clear()
+
+    yield _set
+    monkeypatch.undo()
+    langsmith.utils.get_env_var.cache_clear()
+    langsmith.run_trees._parse_write_replicas_from_env_var.cache_clear()
+
+
+def test_traces_of_a_decision(last_flow, monkeypatch, langsmith_settings):
     monkeypatch.setattr(langsmith.utils, "tracing_is_enabled", lambda: True)
-    monkeypatch.setattr(langsmith.utils, "get_api_url", lambda url: "https://api.smith.langchain.com")
+    langsmith_settings()
     assert last_flow() == {"id": "decision_traces", "label": "Traces of your decisions (LangSmith)", "host": "api.smith.langchain.com",
                            "leaves": True, "note": "Turn it off with LANGSMITH_TRACING_V2=false."}
+
+
+EU, OWN = "https://eu.api.smith.langchain.com", "http://langsmith:1984"
+
+
+@pytest.mark.parametrize("variables, hosts", [
+    ({"LANGSMITH_ENDPOINT": EU}, ["eu.api.smith.langchain.com"]),
+    ({"LANGSMITH_RUNS_ENDPOINTS": f'[{{"api_url": "{EU}", "api_key": "sk-1"}}, {{"api_url": "{OWN}", "api_key": "sk-2"}}]'},
+     ["eu.api.smith.langchain.com", "langsmith:1984"]),
+    ({"LANGSMITH_RUNS_ENDPOINTS": f'{{"{OWN}": "sk-1"}}'}, ["langsmith:1984"]),
+    ({"LANGCHAIN_ENDPOINT": EU, "LANGCHAIN_RUNS_ENDPOINTS": f'[{{"api_url": "{OWN}", "api_key": "sk-2"}}]'}, ["langsmith:1984"]),
+    ({"LANGSMITH_RUNS_ENDPOINTS": f'[{{"api_url": "{EU}", "api_key": "a"}}, {{"api_url": "{EU}/", "api_key": "b"}}]'}, ["eu.api.smith.langchain.com"]),
+    ({"LANGSMITH_RUNS_ENDPOINTS": "not json"}, ["api.smith.langchain.com"]),
+    ({"LANGSMITH_ENDPOINT": EU, "LANGSMITH_RUNS_ENDPOINTS": f'{{"{OWN}": "sk-1"}}'}, ["eu.api.smith.langchain.com"]),  # refused by LangSmith
+])
+def test_every_endpoint_that_gets_the_traces_is_listed(monkeypatch, langsmith_settings, variables, hosts):
+    monkeypatch.setattr(langsmith.utils, "tracing_is_enabled", lambda: True)
+    langsmith_settings(**variables)
+    report = egress_report(LOCAL, None)
+    traces = [flow for flow in report["flows"] if flow["label"] == "Traces of your decisions (LangSmith)"]
+    assert [flow["host"] for flow in traces] == hosts and "sk-" not in str(report)
+    assert [flow["leaves"] for flow in traces] == [host != "langsmith:1984" for host in hosts]
+    assert [flow["id"] for flow in traces] == ["decision_traces", "decision_traces_2"][:len(hosts)]
 
 
 def test_the_switch_in_that_note_turns_the_traces_off(monkeypatch):
