@@ -1,3 +1,4 @@
+import { fetchFresh } from "./fetcher"
 import { OPENAI_ADDRESS, type Preset, hostOf, presetFor, sameAddress, trimAddress } from "./providers"
 
 export type Settings = {
@@ -371,13 +372,8 @@ const isView = (body: unknown): body is ServerView => !!(body as Partial<ServerV
 
 /** Null when the server cannot be reached or is too old to have these settings. */
 export async function loadServerSettings(fetchImpl: typeof fetch = fetch): Promise<ServerView | null> {
-  try {
-    const res = await fetchImpl("/api/server/settings")
-    const body = await res.json()
-    return res.ok && isView(body) ? body : null
-  } catch {
-    return null
-  }
+  const body = await fetchFresh<unknown>("/api/server/settings", fetchImpl)
+  return isView(body) ? body : null
 }
 
 const LOST = "No answer from the server."

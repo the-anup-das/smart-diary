@@ -2,7 +2,7 @@
 import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
-import { type MemoryStatus, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
+import { type MemoryStatus, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, REBUILD_SILENT, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
 
 /** What the long-term memory holds, and a button to build it again, for example after its model was changed. */
 export function MemorySettings() {
@@ -10,6 +10,7 @@ export function MemorySettings() {
   const [loading, setLoading] = React.useState(true)
   const [starting, setStarting] = React.useState(false)
   const [error, setError] = React.useState("")
+  const [silent, setSilent] = React.useState(false)
 
   React.useEffect(() => {
     void loadMemoryStatus().then((loaded) => {
@@ -20,7 +21,14 @@ export function MemorySettings() {
 
   const running = status?.rebuild.state === "running"
   React.useEffect(() => {
-    if (running) return pollRebuild((next) => setStatus((before) => withRebuild(before, next)))
+    if (!running) return
+    return pollRebuild(
+      (next) => {
+        setSilent(false)
+        setStatus((before) => withRebuild(before, next))
+      },
+      () => setSilent(true),
+    )
   }, [running])
 
   const handleRebuild = async () => {
@@ -39,7 +47,7 @@ export function MemorySettings() {
     setStarting(false)
   }
 
-  const progress = status && rebuildLine(status.rebuild)
+  const progress = silent ? { ok: false, text: REBUILD_SILENT } : status && rebuildLine(status.rebuild)
   return (
     <Card className="glass-panel">
       <CardHeader>

@@ -795,7 +795,10 @@ describe("requests", () => {
   }) as unknown as typeof fetch
 
   it("loads the settings, or nothing from a server that has none", async () => {
-    expect(await loadServerSettings(answering(view()).impl)).toEqual(view())
+    const { calls, impl } = answering(view())
+    expect(await loadServerSettings(impl)).toEqual(view())
+    expect(calls[0][0]).toMatch(/^\/api\/server\/settings\?/)
+    expect(calls[0][1]?.cache).toBe("no-store")
     expect(await loadServerSettings(answering({ detail: "Not Found" }, 404).impl)).toBeNull()
     expect(await loadServerSettings(answering("<html>").impl)).toBeNull()
     expect(await loadServerSettings(answering({ ok: true }).impl)).toBeNull()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { diffPreferences, patchPreferences, withServerValues } from "./preferences"
+import { diffPreferences, patchPreferences, savePreferences } from "./preferences"
 
 describe("diffPreferences", () => {
   it("reports only changed and removed keys", () =>
@@ -29,15 +29,21 @@ describe("diffPreferences", () => {
   })
 })
 
-describe("withServerValues", () => {
-  it("takes the server's values for the keys of a failed save, and only for those", () => {
-    const known = { ai_mode: "local", persona: "old", other: 1 }
-    const change = diffPreferences(known, { ai_mode: "cloud", other: 1 })
-    // The save took effect although it seemed to fail. Meanwhile another page changed `other` and added `added`.
-    const now = withServerValues(known, change, { ai_mode: "cloud", other: 2, added: true })
-    expect(now).toEqual({ ai_mode: "cloud", other: 1 })
-    // Choosing the old value again is a change now, and what the other page wrote is left alone.
-    expect(diffPreferences(now, { ai_mode: "local", other: 1 })).toEqual({ set: { ai_mode: "local" }, unset: [] })
+describe("savePreferences", () => {
+  const save = (body: string, status = 200) => savePreferences({ set: { a: 1 }, unset: [] }, (async () => new Response(body, { status })) as unknown as typeof fetch)
+
+  it("returns the preferences the server has now", async () =>
+    expect(await save('{"success":true,"preferences":{"a":1,"b":2}}')).toEqual({ outcome: "saved", preferences: { a: 1, b: 2 } }))
+
+  it("tells a refusal from an answer that says nothing about the outcome", async () => {
+    expect(await save('{"detail":"no"}', 422)).toEqual({ outcome: "refused" })
+    for (const [body, status] of [["<html>", 200], ['{"success":true}', 200], ["<html>", 413], ['{"detail":"x"}', 500]] as const) {
+      expect(await save(body, status)).toEqual({ outcome: "lost" })
+    }
+    const down = (async () => {
+      throw new TypeError("fetch failed")
+    }) as unknown as typeof fetch
+    expect(await savePreferences({ set: {}, unset: [] }, down)).toEqual({ outcome: "lost" })
   })
 })
 

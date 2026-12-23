@@ -1,3 +1,6 @@
+export type Preferences = Record<string, unknown>
+export type PreferenceChange = { set: Preferences; unset: string[] }
+
 // Written by the server, so a copy held by the browser may be out of date.
 const SERVER_KEYS = ["arrival_moods", "mind_guide", "weekly_review_cache"]
 const SERVER_PREFIXES = ["energy_micro_actions_", "daily_intentions_"]
@@ -13,36 +16,28 @@ const canonical = (value: unknown) =>
       : v,
   )
 
+export const sameValue = (a: unknown, b: unknown) => canonical(a) === canonical(b)
+
 /** The top-level preferences the browser changed or removed. */
 export function diffPreferences(
   before: Record<string, unknown>,
   after: Record<string, unknown>,
-): { set: Record<string, unknown>; unset: string[] } {
+): PreferenceChange {
   const set = Object.fromEntries(
     Object.entries(after).filter(
-      ([key, value]) => !isServerOwned(key) && value !== undefined && canonical(value) !== canonical(before[key]),
+      ([key, value]) => !isServerOwned(key) && value !== undefined && !sameValue(value, before[key]),
     ),
   )
   const unset = Object.keys(before).filter((key) => !isServerOwned(key) && after[key] === undefined)
   return { set, unset }
 }
 
-/**
- * What this page knows of the saved preferences after a save that failed but may have taken effect: the server's
- * values for the keys it sent. The other keys stay, so that a later save does not undo what another page wrote.
- */
-export function withServerValues(
-  known: Record<string, unknown>,
-  change: { set: Record<string, unknown>; unset: string[] },
-  server: Record<string, unknown>,
-): Record<string, unknown> {
-  const next = { ...known }
-  for (const key of [...Object.keys(change.set), ...change.unset]) {
-    if (key in server) next[key] = server[key]
-    else delete next[key]
-  }
-  return next
-}
+const send = (change: { set?: Preferences; unset?: string[] }, fetchImpl: typeof fetch) =>
+  fetchImpl("/api/users/me/preferences", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ set: change.set ?? {}, unset: change.unset ?? [] }),
+  })
 
 /** Returns true when the server accepted the change. */
 export async function patchPreferences(
@@ -50,13 +45,26 @@ export async function patchPreferences(
   fetchImpl: typeof fetch = fetch,
 ): Promise<boolean> {
   try {
-    const res = await fetchImpl("/api/users/me/preferences", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ set: change.set ?? {}, unset: change.unset ?? [] }),
-    })
-    return res.ok
+    return (await send(change, fetchImpl)).ok
   } catch {
     return false
+  }
+}
+
+/**
+ * Saves a change and returns all preferences as the server has them now. "refused" when it took nothing of the change,
+ * "lost" when that is not known: no answer, or one that does not say.
+ */
+export async function savePreferences(
+  change: PreferenceChange,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ outcome: "saved"; preferences: Preferences } | { outcome: "refused" | "lost" }> {
+  try {
+    const res = await send(change, fetchImpl)
+    const body = await res.json()
+    if (res.ok && body?.preferences) return { outcome: "saved", preferences: body.preferences }
+    return { outcome: res.status >= 400 && res.status < 500 && body?.detail ? "refused" : "lost" }
+  } catch {
+    return { outcome: "lost" }
   }
 }

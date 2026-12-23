@@ -43,15 +43,23 @@ export const withRebuild = (before: MemoryStatus | null, status: MemoryStatus): 
     ? { ...status, rebuild: { ...before.rebuild, state: "failed", error: "the server was restarted." } }
     : status
 
-/** Follows a running rebuild every 5 seconds until it is over. A missed answer does not end it. Returns how to stop. */
-export function pollRebuild(onStatus: (status: MemoryStatus) => void, load: () => Promise<MemoryStatus | null> = loadMemoryStatus): () => void {
+export const REBUILD_SILENT = "No answer from the server. The rebuild may still be running."
+
+/**
+ * Follows a running rebuild every 5 seconds until it is over. A missed answer does not end it; `onSilent` is called
+ * when three or more were missed in a row. Returns how to stop.
+ */
+export function pollRebuild(onStatus: (status: MemoryStatus) => void, onSilent: () => void, load: () => Promise<MemoryStatus | null> = loadMemoryStatus): () => void {
   let stopped = false
+  let missed = 0
   let timer: ReturnType<typeof setTimeout>
   const wait = () => {
     timer = setTimeout(async () => {
       const status = await load()
       if (stopped) return
+      missed = status ? 0 : missed + 1
       if (status) onStatus(status)
+      else if (missed >= 3) onSilent()
       if (!status || status.rebuild.state === "running") wait()
     }, 5_000)
   }

@@ -9,9 +9,17 @@ describe("fetchFresh", () => {
       return new Response(JSON.stringify({ a: 1 }))
     }) as unknown as typeof fetch
     expect(await fetchFresh("/api/x", impl)).toEqual({ a: 1 })
-    expect(calls[0][0]).toBe("/api/x")
+    expect(calls[0][0].split("?")[0]).toBe("/api/x")
     expect(calls[0][1].cache).toBe("no-store")
     expect(calls[0][1].signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it("never asks for the same address twice: an old service worker could answer from its own copy", async () => {
+    const urls: string[] = []
+    const impl = (async (url: string) => (urls.push(url), new Response("{}"))) as unknown as typeof fetch
+    for (const url of ["/api/x", "/api/x", "/api/x?day=1"]) await fetchFresh(url, impl)
+    expect(new Set(urls).size).toBe(3)
+    expect(new URL(urls[2], "http://app.test").searchParams.get("day")).toBe("1")
   })
 
   it("is null without a usable answer", async () => {

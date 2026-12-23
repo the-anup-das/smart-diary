@@ -42,7 +42,7 @@ describe("loadMemoryStatus", () => {
   it("reads the status, or nothing from a server that has none", async () => {
     const { calls, impl } = answering(status())
     expect(await loadMemoryStatus(impl)).toEqual(status())
-    expect(calls[0][0]).toBe("/api/memory/status")
+    expect(calls[0][0].split("?")[0]).toBe("/api/memory/status")
     expect(await loadMemoryStatus(answering({ detail: "Not Found" }, 404).impl)).toBeNull()
     expect(await loadMemoryStatus(answering({ ok: true }).impl)).toBeNull()
     expect(await loadMemoryStatus(down)).toBeNull()
@@ -88,7 +88,8 @@ describe("pollRebuild", () => {
     const answers = [running, null, status({ state: "done" }), running]
     const load = vi.fn(async () => answers.shift() ?? null)
     const seen: MemoryStatus[] = []
-    pollRebuild((next) => seen.push(next), load)
+    const onSilent = vi.fn()
+    pollRebuild((next) => seen.push(next), onSilent, load)
     await vi.advanceTimersByTimeAsync(4_999)
     expect(load).toHaveBeenCalledTimes(0)
     await vi.advanceTimersByTimeAsync(1)
@@ -96,13 +97,27 @@ describe("pollRebuild", () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(seen).toEqual([running, status({ state: "done" })])
     expect(load).toHaveBeenCalledTimes(3)
+    expect(onSilent).not.toHaveBeenCalled()
+  })
+
+  it("says so after three missed answers in a row, and goes on asking", async () => {
+    const running = status({ state: "running", done: 1, total: 2 })
+    const answers = [null, null, running, null, null, null, null, running]
+    const events: string[] = []
+    pollRebuild(() => events.push("answer"), () => events.push("silent"), async () => (answers.length ? answers.shift()! : running))
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(events).toEqual(["answer"])
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(events).toEqual(["answer", "silent"])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(events).toEqual(["answer", "silent", "silent", "answer"])
   })
 
   it("stops when the page is left, also while an answer is on its way", async () => {
     let answer: (status: MemoryStatus) => void = () => {}
     const load = vi.fn(() => new Promise<MemoryStatus>((resolve) => (answer = resolve)))
     const onStatus = vi.fn()
-    const stop = pollRebuild(onStatus, load)
+    const stop = pollRebuild(onStatus, vi.fn(), load)
     await vi.advanceTimersByTimeAsync(5_000)
     stop()
     answer(status({ state: "running" }))

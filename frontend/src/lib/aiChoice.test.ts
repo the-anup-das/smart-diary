@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { type AIConfig, aiChoice, isPending, serverLine } from "./aiChoice"
+import { type AIConfig, aiChoice, choiceStatus, cloudNote, isPending, serverLine } from "./aiChoice"
+import { edit, learned, NOT_LOADED, sending } from "./savedPreferences"
 
 const config = (over: Partial<AIConfig> = {}): AIConfig => ({
   host: "api.openai.com",
@@ -37,6 +38,31 @@ describe("isPending", () => {
   })
 
   it("not for the fallback of someone who uses the cloud model", () => expect(isPending({ ...cloud, fallback: false }, cloud)).toBe(false))
+})
+
+describe("choiceStatus", () => {
+  const status = (prefs: typeof NOT_LOADED) => choiceStatus(prefs, aiChoice({ ...prefs.server, ...prefs.edits }, config()), aiChoice(prefs.server, config()))
+  const local = learned(NOT_LOADED, { ai_mode: "local" })
+
+  it("follows the two keys the choice is made of", () => {
+    expect(status(NOT_LOADED)).toBe("not loaded")
+    expect(status(local)).toBe("saved")
+    expect(status(edit(local, "ai_mode", "cloud"))).toBe("open")
+    expect(status(sending(edit(local, "local_llm_fallback", false)))).toBe("unknown")
+    expect(status(sending(edit(local, "pause_ai", true)))).toBe("saved")
+  })
+
+  it("is saved when the default is chosen by name: the diary goes to the same place", () =>
+    expect(status(edit(learned(NOT_LOADED, {}), "ai_mode", "cloud"))).toBe("saved"))
+})
+
+describe("cloudNote", () => {
+  it("speaks of the cloud model only as the current answer describes it", () => {
+    expect(cloudNote(config())).toBe("Analyses, chat, weekly reviews, reset scripts and decisions use the cloud model configured on the server (gpt-4o-mini).")
+    expect(cloudNote(config({ cloud_available: false }))).toBe("No cloud model is configured on this server.")
+    expect(cloudNote(null)).toBeNull()
+    expect(cloudNote(undefined)).toBeNull()
+  })
 })
 
 describe("serverLine", () => {
