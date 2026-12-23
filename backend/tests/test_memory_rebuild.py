@@ -180,7 +180,7 @@ def test_a_memory_that_could_not_be_filled_again_is_not_emptied(db_session, new_
 
 INCOMPLETE = " Your memory is incomplete now. Start the rebuild again."
 HALFWAY = "some of your old memories may already be gone." + INCOMPLETE
-WRONG_SIZE = "the memory was made with another vector size. Correct it under Server, Memory indexing."
+WRONG_SIZE = "the vector size is not the one of the embedding model. The owner can correct it under Settings, Server, Memory indexing."
 
 
 def test_a_wrong_vector_size_is_said(db_session, new_session, fakes):

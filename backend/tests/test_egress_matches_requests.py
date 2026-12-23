@@ -13,6 +13,7 @@ import pytest
 from mem0.configs.embeddings.base import BaseEmbedderConfig
 from mem0.embeddings import openai as mem0_embedder
 from mem0.llms import openai as mem0_llm
+from qdrant_client import QdrantClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -112,6 +113,8 @@ def sent(monkeypatch):
             self.embedding_model.embed(query)
 
     monkeypatch.setattr(memory_service.Memory, "from_config", Memory)
+    store = QdrantClient(":memory:")
+    monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: store)
 
     def hosts(send):
         contacted.clear()

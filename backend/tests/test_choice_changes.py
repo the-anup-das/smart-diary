@@ -10,6 +10,7 @@ import httpx
 import openai
 import pytest
 from pydantic import BaseModel
+from qdrant_client import QdrantClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -309,6 +310,8 @@ def mem0(world, monkeypatch):
             return {}
 
     monkeypatch.setattr(memory_service.Memory, "from_config", Memory)
+    store = QdrantClient(":memory:")
+    monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: store)
     world.answers[EMBEDDER] = lambda request: httpx.Response(200, json={"object": "list", "model": "m", "data": [{"object": "embedding", "index": 0, "embedding": [0.1]}]})
     world.choose(ai_mode="cloud")
     with world.session() as db:

@@ -241,7 +241,7 @@ BEFORE = {
     "the embedding model did not answer.": lambda mem0, patch: setattr(mem0.embedder, "failing", ("first",)),
     "the model did not answer.": lambda mem0, patch: setattr(mem0.model, "answer", RuntimeError("down")),
     "the memory store cannot be reached.": lambda mem0, patch: patch.setattr(memory_service, "open_memory", lambda preferences: None),
-    "the memory was made with another vector size. Correct it under Server, Memory indexing.": lambda mem0, patch: setattr(mem0.embedder, "dims", 5),
+    memory_service.WRONG_SIZE: lambda mem0, patch: setattr(mem0.embedder, "dims", 5),
     "something went wrong. The server's log says more.": lambda mem0, patch: patch.setattr(memory_service, "storing_problem", refuse),
 }
 AFTER = {
@@ -437,13 +437,19 @@ def test_an_entry_stored_for_another_embedder_meanwhile_is_still_stored_for_this
 
 # ── The store ───────────────────────────────────────────────────────────────
 
-def test_a_collection_made_with_the_wrong_size_is_repaired(mem0, diary, monkeypatch, capfd):
+def test_another_model_behind_the_same_address_gets_a_memory_of_its_own(mem0, diary, monkeypatch):
+    """Nobody has set the size, and the server was started with another model. A rebuild asks again what it returns."""
     monkeypatch.delenv("EMBEDDING_DIMS")
+    monkeypatch.setattr(memory_service, "_sizes", {})
+    monkeypatch.setattr(memory_service, "probe_embedder", lambda *args, **options: {"ok": True, "dims": mem0.embedder.dims})
+    save(diary, embedding_model="nomic")
     diary.analyse("2026-12-01", "first")
-    assert memory_service.ingest_diary_entry(ME, "first", "2026-12-01") is False  # the size was not known
     diary.rebuild()
-    assert facts(mem0.store) == [("Fact: first", "2026-12-01")] and size(mem0.store, "diary_memories") == 3
-    assert memory_rebuild.status(ME)["state"] == "done"
+    mem0.embedder.dims = 5
+    diary.rebuild()
+    assert memory_rebuild.status(ME)["state"] == "done" and memory_service.count_memories(ME) == 1
+    assert (size(mem0.store, "diary_memories_nomic"), size(mem0.store, "diary_memories_nomic_5")) == (3, 5)
+    assert facts(mem0.store, ME, "diary_memories_nomic") == facts(mem0.store, ME, "diary_memories_nomic_5") == [("Fact: first", "2026-12-01")]
 
 
 def test_a_delete_that_fails_halfway_is_said(mem0, diary, monkeypatch, capfd):

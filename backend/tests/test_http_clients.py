@@ -2,6 +2,7 @@
 import httpx
 import openai
 import pytest
+from qdrant_client import QdrantClient
 
 import http_clients
 import llm_router as lr
@@ -108,6 +109,7 @@ def test_mem0_keeps_its_address_key_and_time_limits(monkeypatch):
     monkeypatch.setenv("EMBEDDING_BASE_URL", "http://embed:8081/v1")
     monkeypatch.setenv("EMBEDDING_API_KEY", "sk-embed")
     monkeypatch.setattr(main.VectorStoreFactory, "create", lambda provider, config: None)
+    monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: QdrantClient(":memory:"))
     memory_service.reset_clients()
     memory = memory_service.get_memory({"ai_mode": "local"})
     memory_service.reset_clients()

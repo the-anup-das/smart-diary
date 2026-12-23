@@ -134,6 +134,7 @@ class _Rebuild:
             if memory_service.count_memories(self.user_id) is None:
                 raise _Stopped("the memory store cannot be reached.")
             return
+        memory_service.learn_size_again()
         memory = memory_service.open_memory(preferences)
         with memory_service.asking(self._may_go_on):
             problem = memory_service.storing_problem(memory, text, preferences)
