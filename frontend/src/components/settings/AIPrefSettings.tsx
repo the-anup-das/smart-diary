@@ -141,7 +141,7 @@ function ModelPanel({ choice, unread, updatePref, lastConfig, userId, onRetry }:
   const loaded = status !== "not loaded"
   const mode = loaded ? chosen.mode : null
   const note = mode === "cloud" && cloudNote(config)
-  const paused = mode === "local" && pausedNote(config)
+  const paused = mode === "local" && pausedNote(config, chosen.fallback)
   const unchecked = loaded && (unread || (mode === null && config === null))
   const server = config === undefined ? "Loading…"
     : config === null ? "Could not check which server is used."

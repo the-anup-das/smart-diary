@@ -49,13 +49,14 @@ export function cloudNote(config: AIConfig | null | undefined): string | null {
 /** What stands under the fallback switch: what it does, or that its position is not known. */
 export function fallbackNote(config: AIConfig | null | undefined, fallback: boolean | null): string {
   if (fallback === null) return config === undefined ? "Checking…" : "Could not check whether the cloud is used as a fallback."
+  if (config?.fallback_paused) return "Paused. When the local model fails, the request is not sent to the cloud."
   if (config?.cloud_available === false) return "No cloud model is configured on this server, so there is nothing to fall back to."
   return `When the local model fails or returns unusable output, the same request is sent to ${config?.cloud_model || "the cloud model"}.`
 }
 
-/** Why the cloud is not used although the person allows it. Older servers do not say. */
-export const pausedNote = (config: AIConfig | null | undefined): string | null =>
-  config?.fallback_paused ? "The cloud is not used as a fallback until the owner has chosen an address and a model under Server." : null
+/** Why the cloud is not used although the switch allows it. Older servers do not say. */
+export const pausedNote = (config: AIConfig | null | undefined, fallback: boolean | null): string | null =>
+  config?.fallback_paused && fallback ? "The cloud is not used as a fallback until the owner has chosen an address and a model under Server." : null
 
 /** The server behind the chosen model, or null when the page cannot name it. */
 export function serverLine(config: AIConfig, chosen: AIMode | null, saved: AIMode | null): string | null {

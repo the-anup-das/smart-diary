@@ -3,7 +3,7 @@ import { type Asked, answered, currentAnswer, NOT_ASKED } from "./answer"
 import type { EgressReport } from "./egress"
 import { fetchFresh } from "./fetcher"
 import { type Preferences, sameValue, savePreferences } from "./preferences"
-import { edit, learned, NOT_LOADED, openChange, type PreferenceState, refused, sending, shown } from "./savedPreferences"
+import { edit, learned, NOT_LOADED, openChange, type PreferenceState, readBack, refused, sending, shown } from "./savedPreferences"
 
 export type AISettings = {
   prefs: PreferenceState
@@ -62,8 +62,8 @@ export function createAISettings(fetchImpl: typeof fetch = fetch) {
     listeners.forEach((listener) => listener())
   }
 
-  /** How the preferences compare with what was known before. */
-  const readPreferences = async (round: number): Promise<"same" | "changed" | "failed" | "outdated"> => {
+  /** How the preferences compare with what was known before. `lost` is what this round sent in a save without an answer. */
+  const readPreferences = async (round: number, lost?: Preferences): Promise<"same" | "changed" | "failed" | "outdated"> => {
     const me = await fetchFresh<{ id?: string; preferences?: Preferences | null }>("/api/users/me", fetchImpl)
     if (round !== latest) return "outdated"
     if (!me?.id) {
@@ -78,17 +78,17 @@ export function createAISettings(fetchImpl: typeof fetch = fetch) {
       return "changed"
     }
     const moved = CHOICE.some((key) => !sameValue(state.prefs.server?.[key], server[key]))
-    update({ ...read, prefs: learned(state.prefs, server), changedIn: moved ? round : state.changedIn })
+    update({ ...read, prefs: lost ? readBack(state.prefs, server, lost) : learned(state.prefs, server), changedIn: moved ? round : state.changedIn })
     return moved ? "changed" : "same"
   }
 
   /** `read` is how the preferences were read just before. */
-  const readReports = async (round: number, read: Awaited<ReturnType<typeof readPreferences>>) => {
+  const readReports = async (round: number, read: Awaited<ReturnType<typeof readPreferences>>, lost?: Preferences) => {
     let [config, egress]: [AIConfig | null, EgressReport | null] = [null, null]
     for (let tries = 0; tries < 3 && read !== "failed" && read !== "outdated"; tries++) {
       const reports = await Promise.all([fetchFresh<AIConfig>("/api/ai/config", fetchImpl), fetchFresh<EgressReport>("/api/ai/egress", fetchImpl)])
       if (round !== latest) return
-      read = await readPreferences(round)
+      read = await readPreferences(round, lost)
       if (read === "same") {
         ;[config, egress] = reports
         break
@@ -134,9 +134,10 @@ export function createAISettings(fetchImpl: typeof fetch = fetch) {
         await readReports(round, "same")
       } else {
         if (answer.outcome === "refused") update({ prefs: refused(state.prefs, before) })
-        const read = await readPreferences(round)
+        const lost = answer.outcome === "lost" ? before.edits : undefined
+        const read = await readPreferences(round, lost)
         update({ saving: false, attempt: state.userId === person ? "failed" : null })
-        await readReports(round, read)
+        await readReports(round, read, lost)
       }
     },
 

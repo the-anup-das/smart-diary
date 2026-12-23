@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { edit, keyStatus, learned, NOT_LOADED, openChange, refused, sending, shown } from "./savedPreferences"
+import { edit, keyStatus, learned, NOT_LOADED, openChange, readBack, refused, sending, shown } from "./savedPreferences"
 
 const local = learned(NOT_LOADED, { ai_mode: "local", persona: "p" })
 const cloud = edit(local, "ai_mode", "cloud")
@@ -55,6 +55,18 @@ describe("a save whose outcome is not known", () => {
     const back = edit(sending(cloud), "ai_mode", "local")
     expect(keyStatus(learned(back, { ai_mode: "cloud" }), "ai_mode")).toBe("open")
     expect(keyStatus(learned(back, { ai_mode: "local" }), "ai_mode")).toBe("saved")
+  })
+
+  it("is settled by a read-back only where that shows what was sent: the server may still be working", () => {
+    const sent = { ai_mode: "cloud", persona: "q" }
+    const lost = sending(edit(cloud, "persona", "q"))
+    const after = readBack(lost, { ai_mode: "local", persona: "q", added: 1 }, sent)
+    expect([keyStatus(after, "ai_mode"), keyStatus(after, "persona")]).toEqual(["unknown", "saved"])
+    expect(shown(after)).toEqual({ ai_mode: "cloud", persona: "q", added: 1 })
+    // Taken back on the page meanwhile: what counts is what was sent.
+    const back = edit(lost, "ai_mode", "local")
+    expect(keyStatus(readBack(back, { ai_mode: "local", persona: "q" }, sent), "ai_mode")).toBe("unknown")
+    expect(keyStatus(readBack(back, { ai_mode: "cloud", persona: "q" }, sent), "ai_mode")).toBe("open")
   })
 
   it("is settled by a refusal, but not for a key that was unknown before", () => {

@@ -106,15 +106,27 @@ describe("the AI settings", () => {
     }
   })
 
-  it("reports a save that failed", async () => {
-    for (const patch of ["lost", "refused"] as const) {
+  it("reports a save that was refused", async () => {
+    const { s, card } = await opened()
+    s.patch = "refused"
+    card.edit("ai_mode", "cloud")
+    await card.save()
+    expect([mode(card), status(card), text(card)]).toEqual(["cloud", "open", FAILED])
+    card.forgetAttempt()
+    expect(text(card)).toBe(OPEN)
+  })
+
+  it("leaves a lost save open to doubt until it asks again, because it may still take effect", async () => {
+    for (const lands of [false, true]) {
       const { s, card } = await opened()
-      s.patch = patch
+      s.patch = "lost"
       card.edit("ai_mode", "cloud")
       await card.save()
-      expect([mode(card), status(card), text(card)]).toEqual(["cloud", "open", FAILED])
       card.forgetAttempt()
-      expect(text(card)).toBe(OPEN)
+      expect([mode(card), status(card), text(card)]).toEqual(["cloud", "unknown", UNKNOWN])
+      if (lands) s.prefs = { ai_mode: "cloud" }
+      await card.ask()
+      expect([mode(card), status(card), text(card)]).toEqual(["cloud", ...(lands ? ["saved", undefined] : ["open", OPEN])])
     }
   })
 
@@ -277,7 +289,9 @@ describe("any sequence of steps", () => {
     do: "choose" | "save" | "ask" | "elsewhere"
     key: string
     value: unknown
-    patch: "answered" | "stored" | "lost" | "refused"
+    patch: "answered" | "stored" | "late" | "lost" | "refused"
+    /** How many requests later a late save is stored, possibly in one of the next steps. */
+    lateBy: number
     /** Which reads fail, and from which one of the step on. */
     fails: string[]
     from: number
@@ -286,7 +300,9 @@ describe("any sequence of steps", () => {
     at: number
   }
 
-  async function play(start: Prefs, steps: Step[]) {
+  type Defaults = { use_local: boolean; fallback: boolean }
+
+  async function play(start: Prefs, owner: Defaults, steps: Step[]) {
     const people: Record<string, Prefs> = { u1: start, u2: { ai_mode: "cloud", local_llm_fallback: false } }
     let session = "u1"
     let step = steps[0]
@@ -300,6 +316,9 @@ describe("any sequence of steps", () => {
     let checked = false
     let wishes: Prefs = {}
     let inDoubt: string[] = []
+    // What this step sent in a save that got no answer.
+    let lost: Prefs = {}
+    let landing: { id: string; set: Prefs; after: number } | null = null
 
     const changeNow = () => {
       changed = true
@@ -311,11 +330,15 @@ describe("any sequence of steps", () => {
     const tell = (id: string | null) => {
       told = { ...people[session] }
       checked = true
-      inDoubt = []
+      inDoubt = Object.keys(lost).filter((key) => people[session][key] !== lost[key])
+      // Once seen it has landed, whatever is changed after it.
+      lost = Object.fromEntries(inDoubt.map((key) => [key, lost[key]]))
       if (id !== null && id !== toldOf) {
         toldOf = id
         otherPerson = true
         wishes = {}
+        inDoubt = []
+        lost = {}
       }
       wishes = Object.fromEntries(Object.entries(wishes).filter(([key, value]) => told![key] !== value))
     }
@@ -323,15 +346,25 @@ describe("any sequence of steps", () => {
     const impl = (async (url: string, init?: RequestInit) => {
       const request = requests++
       const isSave = init?.method === "PATCH"
+      // One change to a step: of two that cancel each other out between two readings the page cannot know.
+      if (landing && --landing.after < 0 && !changed) {
+        people[landing.id] = { ...people[landing.id], ...landing.set }
+        landing = null
+        changed = true
+      }
       if (step.change && !changed && step.do !== "elsewhere" && request >= step.at) changeNow()
       if (isSave) {
         const change = JSON.parse(init!.body as string) as Change
         sent.push(change)
         inDoubt = Object.keys(wishes)
         if (step.patch === "refused") return answer({ detail: "no" }, 422)
-        if (step.patch !== "lost") people[session] = { ...people[session], ...change.set }
+        if (step.patch === "late") landing = { id: session, set: change.set, after: step.lateBy }
+        if (step.patch !== "lost" && step.patch !== "late") people[session] = { ...people[session], ...change.set }
         if (step.change && step.at === 1 && step.change !== "person") changeNow()
-        if (step.patch !== "answered") throw new TypeError("fetch failed")
+        if (step.patch !== "answered") {
+          lost = { ...change.set }
+          throw new TypeError("fetch failed")
+        }
         tell(null)
         return answer({ success: true, preferences: people[session] })
       }
@@ -347,7 +380,7 @@ describe("any sequence of steps", () => {
       }
       const host = place(session, prefs)
       if (path === "egress") return answer({ all_local: false, flows: [{ id: "reflection", label: "R", host, leaves: true }] })
-      return answer({ host, chat_model: "m", is_local: false, cloud_available: true, server_defaults: { use_local: false, fallback: true } })
+      return answer({ host, chat_model: "m", is_local: false, cloud_available: true, server_defaults: owner })
     }) as unknown as typeof fetch
 
     const card = createAISettings(impl)
@@ -364,6 +397,7 @@ describe("any sequence of steps", () => {
     for (step of steps) {
       requests = 0
       changed = false
+      lost = {}
       const before = sent.length
       const doubtBefore = inDoubt
       if (step.do === "choose") {
@@ -396,7 +430,7 @@ describe("any sequence of steps", () => {
       if (!equal(state.prefs.server!, told)) throw new Error("the saved values are not the server's")
       if ([...state.prefs.unknown].sort().join() !== [...inDoubt].sort().join()) throw new Error(`unknown: ${state.prefs.unknown}, not ${inDoubt}`)
 
-      const defaults = view.config ? { ai_mode: "cloud", local_llm_fallback: true } : {}
+      const defaults = view.config ? { ai_mode: owner.use_local ? "local" : "cloud", local_llm_fallback: owner.fallback } : {}
       const [chosen, saved]: Prefs[] = [screen, told].map((prefs) => ({ ...defaults, ...prefs }))
       const known = checked && !inDoubt.some((key) => CHOICE.includes(key)) && !!saved.ai_mode && !!chosen.ai_mode
       const sameFallback = chosen.ai_mode === "cloud" || (chosen.local_llm_fallback !== undefined && chosen.local_llm_fallback === saved.local_llm_fallback)
@@ -418,7 +452,8 @@ describe("any sequence of steps", () => {
           do: i === 0 ? "ask" : pick(["choose", "choose", "save", "save", "ask", "elsewhere"] as const),
           key,
           value: key === "ai_mode" ? pick(["local", "cloud"]) : pick([true, false]),
-          patch: pick(["answered", "answered", "stored", "lost", "refused"] as const),
+          patch: pick(["answered", "answered", "stored", "late", "lost", "refused"] as const),
+          lateBy: roll(8),
           fails: pick([[], [], [], ["me"], ["config"], ["egress"], ["me", "config", "egress"]]),
           from: roll(5),
           change: pick([null, null, "mode", "fallback", "person"] as const),
@@ -426,8 +461,9 @@ describe("any sequence of steps", () => {
         }
       })
       const start = pick(START)
-      await play(start, steps).catch((error) => {
-        throw new Error(`run ${n}, from ${JSON.stringify(start)}: ${error}\n${steps.map((step) => JSON.stringify(step)).join("\n")}`)
+      const owner = { use_local: roll(2) === 0, fallback: roll(2) === 0 }
+      await play(start, owner, steps).catch((error) => {
+        throw new Error(`run ${n}, from ${JSON.stringify(start)} with ${JSON.stringify(owner)}: ${error}\n${steps.map((step) => JSON.stringify(step)).join("\n")}`)
       })
     }
   }, 30_000)

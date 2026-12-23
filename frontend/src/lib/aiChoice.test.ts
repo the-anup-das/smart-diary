@@ -92,8 +92,21 @@ describe("the notes of the fallback switch", () => {
   })
 
   it("say when the owner has to choose a server first", () => {
-    expect(pausedNote(config({ fallback_paused: true }))).toBe("The cloud is not used as a fallback until the owner has chosen an address and a model under Server.")
-    for (const other of [config({ fallback_paused: false }), config(), null, undefined]) expect(pausedNote(other)).toBeNull()
+    const paused = config({ fallback_paused: true })
+    expect(fallbackNote(paused, true)).toBe("Paused. When the local model fails, the request is not sent to the cloud.")
+    expect(pausedNote(paused, true)).toBe("The cloud is not used as a fallback until the owner has chosen an address and a model under Server.")
+    for (const off of [false, null]) expect(pausedNote(paused, off)).toBeNull()
+    for (const other of [config({ fallback_paused: false }), config(), null, undefined]) expect(pausedNote(other, true)).toBeNull()
+  })
+
+  it("never say that a request goes to the cloud while the fallback is paused", () => {
+    for (const cloud_available of [true, false, undefined]) {
+      for (const fallback of [true, false, null]) {
+        const paused = config({ fallback_paused: true, cloud_available, is_local: true, host: "llm-server:8080", chat_model: "m" })
+        const texts = [fallbackNote(paused, fallback), pausedNote(paused, fallback), serverLine(paused, "local", "local")].join(" ")
+        expect(texts).not.toMatch(/is sent to|gpt-4o-mini/)
+      }
+    }
   })
 })
 

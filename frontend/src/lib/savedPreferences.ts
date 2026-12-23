@@ -46,3 +46,10 @@ export const refused = (state: PreferenceState, before: PreferenceState): Prefer
 
 /** The server said what it has now. Keys that were changed elsewhere follow it, unless they were edited here. */
 export const learned = (state: PreferenceState, server: Preferences): PreferenceState => settled({ ...state, server, unknown: [] })
+
+/**
+ * The same, read right after a save of `sent` that got no answer. The server may still be working on it, so only what
+ * was sent settles a key. An old value leaves it unknown.
+ */
+export const readBack = (state: PreferenceState, server: Preferences, sent: Preferences): PreferenceState =>
+  settled({ ...state, server, unknown: state.unknown.filter((key) => !sameValue(server[key], sent[key])) })
