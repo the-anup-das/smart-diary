@@ -66,7 +66,7 @@ export function DeleteConfirmationModal({ entry, onCancel, onConfirm }: DeleteCo
           <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-1">Delete this entry?</h2>
           <p className="text-sm text-gray-500">{dateLabel}</p>
           <p className="text-xs text-gray-400 mt-3 max-w-xs">
-            This entry will be hidden immediately and permanently purged after 90 days. This cannot be undone.
+            This entry will be hidden immediately and permanently purged after 90 days, together with its earlier versions. This cannot be undone.
           </p>
         </div>
 

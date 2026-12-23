@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { Download, AlertTriangle, Upload } from "lucide-react"
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch"
+import { eraseDrafts } from "@/lib/accountDrafts"
 import { importMessage } from "@/lib/importMessage"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
@@ -107,8 +108,11 @@ export function DataSettings() {
 
     setDeleting(true)
     try {
+      // Asked now: someone else may have signed in since this page was loaded.
+      const me = await fetch("/api/users/me", { cache: "no-store" }).then(r => (r.ok ? r.json() : null)).catch(() => null)
       const res = await fetch("/api/users/me", { method: "DELETE" })
       if(res.ok) {
+         if (me?.id) eraseDrafts(me.id)
          window.location.href = "/login"
       } else {
          alert("Failed to delete account")
