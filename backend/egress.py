@@ -1,0 +1,75 @@
+"""Which hosts receive what: the list behind "What leaves your network" in Settings.
+
+People decide from this list what they write. It therefore goes by where a request is sent, not by whether it would
+succeed: without a key the text is still sent, and the provider refuses it.
+"""
+import ipaddress
+import os
+import re
+
+import langsmith.utils
+
+import database
+import memory_service  # noqa: F401  (before mem0: it turns the usage statistics off unless they were chosen)
+import server_settings
+from llm_router import cloud_route, resolve_route, shown_host
+from mem0.memory import telemetry
+
+_PRIVATE_NAME = re.compile(
+    r"(?!0x|\d+$)[\w-]+"  # one label, such as a container's name; a number would be an IP address in another spelling
+    r"|.+\.(local|lan|internal|home\.arpa)")
+
+
+def is_private_host(host: str) -> bool:
+    """Whether a host, with or without a port, is this machine or on its own network."""
+    host = host.lower()
+    bracketed = re.fullmatch(r"\[(.+)\](:\d+)?", host)
+    if bracketed:
+        host = bracketed[1]
+    elif host.count(":") == 1:
+        host = host.partition(":")[0]
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return bool(_PRIVATE_NAME.fullmatch(host.rstrip(".")))
+    return address.is_loopback or address.is_private or address.is_link_local
+
+
+def egress_report(preferences: dict, stt_base_url: str | None) -> dict:
+    """Every host that this person's text, voice or account data is sent to, and whether it is on another network."""
+    route = resolve_route(preferences)
+    embedder_address, _ = server_settings.current().embedder_endpoint()
+
+    flows = [_flow("reflection", "Reflections, chat, reviews and decisions", route.host)]
+    if route.fallback_to_cloud:
+        flows.append(_flow("fallback", "Reflections, chat, reviews and decisions", cloud_route().host, "Only when your own model fails."))
+    flows.append(_flow("memory_facts", "Building long-term memory", route.host))
+    flows.append(_flow("memory_embeddings", "Indexing long-term memory", shown_host(embedder_address)))
+    if stt_base_url:
+        flows.append(_flow("voice", "Voice recordings", shown_host(stt_base_url)))
+    flows += _other_flows()
+    return {"all_local": not any(flow["leaves"] for flow in flows), "flows": flows}
+
+
+def _other_flows() -> list[dict]:
+    """What only leaves when the environment file says so."""
+    flows = []
+    if telemetry.MEM0_TELEMETRY:
+        flows.append(_flow("memory_usage_data", "Usage statistics of the memory library (mem0)", shown_host(telemetry.HOST),
+                           "Turn it off with MEM0_TELEMETRY=false."))
+    if langsmith.utils.tracing_is_enabled():  # LangGraph, which runs the decision analysis, then sends what it was given
+        flows.append(_flow("decision_traces", "Traces of your decisions (LangSmith)", shown_host(langsmith.utils.get_api_url(None)),
+                           "Turn it off with LANGSMITH_TRACING_V2=false."))
+    if os.getenv("SMTP_HOST"):
+        flows.append(_flow("password_reset_mail", "Password reset emails", os.environ["SMTP_HOST"],
+                           "Your email address and a reset link, only when a reset is requested."))
+    # The stores normally run beside the app, so they are only worth a line when they do not.
+    stores = [
+        _flow("memory_storage", "Storing long-term memory", os.getenv("QDRANT_HOST", "qdrant")),
+        _flow("diary_storage", "Storing your diary and account", database.engine.url.host or "localhost"),
+    ]
+    return flows + [flow for flow in stores if flow["leaves"]]
+
+
+def _flow(id_: str, label: str, host: str, note: str | None = None) -> dict:
+    return {"id": id_, "label": label, "host": host, "leaves": not is_private_host(host), "note": note}

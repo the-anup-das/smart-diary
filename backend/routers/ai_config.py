@@ -1,5 +1,5 @@
 """
-The AI provider as the settings page sees it, and a connection test.
+The AI provider as the settings page sees it, which hosts receive what, and a connection test.
 
 Everyone chooses between the cloud and the local model, and can test what is saved. Which servers those are
 is up to the owner (routers/server.py), so only the owner can have the backend connect to an address that is
@@ -14,11 +14,13 @@ from sqlalchemy.orm import Session
 import models
 import server_settings
 from database import get_db
+from egress import egress_report
 from llm_router import NO_KEY, probe, probe_embedder, provider_summary, resolve_route, shown_host, valid_http_url
 from ownership import require_owner
 from rate_limit import rate_limit
 from request_errors import NoInputInErrors
 from server_settings import key_for, plain_address
+from . import voice
 from .auth import verify_session
 
 router = APIRouter(route_class=NoInputInErrors)
@@ -34,6 +36,11 @@ def _preferences(user_id: str, db: Session) -> dict:
 @router.get("/api/ai/config")
 def get_ai_config(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     return provider_summary(_preferences(user_id, db))
+
+
+@router.get("/api/ai/egress")
+def get_egress(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    return egress_report(_preferences(user_id, db), voice.STT_BASE_URL)
 
 
 class TestRequest(BaseModel):
