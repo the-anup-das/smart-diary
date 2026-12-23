@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button"
 import { Input } from "@/components/ui/Input"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { rememberUser } from "@/lib/currentUser"
+import { signIn, UNREACHABLE } from "@/lib/signIn"
 
 /** `onSignedIn` runs once the person is remembered. */
 export function SignInForm({ onSignedIn }: { onSignedIn: () => void }) {
@@ -42,7 +43,7 @@ export function SignInForm({ onSignedIn }: { onSignedIn: () => void }) {
         setError(data?.detail || "Could not request a reset link. Please try again.")
       }
     } catch {
-      setError("Could not reach the server. Please try again.")
+      setError(UNREACHABLE)
     }
   }
 
@@ -61,31 +62,14 @@ export function SignInForm({ onSignedIn }: { onSignedIn: () => void }) {
       }
     }
     
-    const endpoint = isRegistering ? '/api/auth/register' : '/api/auth/login'
-    const body = isRegistering 
-      ? { email, password, name } 
-      : { email, password }
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    
-    if (res.ok) {
-      const data = await res.json().catch(() => null)
-      await rememberUser(typeof data?.userId === "string" ? data.userId : null)
-      // Answers this window still holds are the previous person's.
-      await mutate(() => true, undefined, { revalidate: false })
-      onSignedIn()
-    } else {
-      try {
-        const data = await res.json()
-        setError(typeof data?.detail === "string" ? data.detail : "Authentication failed")
-      } catch (err) {
-        setError("Server failed to respond correctly (Status: " + res.status + ")")
-      }
-    }
+    const answer = isRegistering
+      ? await signIn('/api/auth/register', { email, password, name })
+      : await signIn('/api/auth/login', { email, password })
+    if ("error" in answer) return setError(answer.error)
+    await rememberUser(answer.userId)
+    // Answers this window still holds are the previous person's.
+    await mutate(() => true, undefined, { revalidate: false })
+    onSignedIn()
   }
 
   return (
