@@ -341,6 +341,58 @@ def test_revision_completes_a_revisions_table_that_already_exists(old_database):
         assert rows(c, "select content from entry_revisions") == [("old text",)]
 
 
+@pytest.fixture()
+def empty_database(tmp_path, monkeypatch):
+    engine = file_engine(tmp_path / "empty.db")
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(run_migrations, "engine", engine)
+    monkeypatch.setattr(logging.config, "fileConfig", lambda *args, **kwargs: None)  # would outlive the test
+    yield engine
+    engine.dispose()
+
+
+def current_tables(conn):
+    """A fresh install that stopped between creating its tables and noting the revision."""
+    models.Base.metadata.create_all(bind=conn)
+
+
+def tables_of_0009(conn):
+    """Tables that already have the indexes revision 0005 adds."""
+    models.Base.metadata.create_all(bind=conn)
+    make_old_schema(conn)
+
+
+def tables_of_the_first_release(conn):
+    """No decisions table, and reports without most of their columns."""
+    with open(os.path.join(BACKEND_DIR, "tests", "fixtures", "schema_v0_0_1.sql"), encoding="utf-8") as f:
+        for statement in f.read().split(";"):
+            if statement.strip():
+                conn.execute(text(statement))
+
+
+@pytest.mark.parametrize("make_tables", [current_tables, tables_of_0009, tables_of_the_first_release])
+def test_tables_without_a_revision_reach_the_current_schema(empty_database, make_tables):
+    with empty_database.begin() as c:
+        make_tables(c)
+        add_user(c)
+        for id, day in (("a", 19), ("b", 20)):
+            entry_day = {"entry_day": f"2026-12-{day}", "version": 1} if make_tables is current_tables else {}
+            add_entry(c, id, f"text of {id}", date=datetime(2026, 12, day, 12), **entry_day)
+        c.execute(text("insert into feedback_reports (id, journal_entry_id, mood_score) values ('report', 'a', 8)"))
+    run_migrations.run_migrations()
+
+    assert schema_problems(empty_database) == []
+    inspector = sa.inspect(empty_database)
+    for table in models.Base.metadata.sorted_tables:
+        assert {c["name"] for c in inspector.get_columns(table.name)} == set(table.c.keys())
+        assert {i.name for i in table.indexes} <= {i["name"] for i in inspector.get_indexes(table.name)}
+    with empty_database.connect() as c:
+        assert rows(c, "select version_num from alembic_version") == [("0010",)]
+        assert rows(c, "select id, content, entry_day, version, is_deleted from journal_entries order by id") == [
+            ("a", "text of a", "2026-12-19", 1, 0), ("b", "text of b", "2026-12-20", 1, 0)]
+        assert rows(c, "select id, journal_entry_id, mood_score from feedback_reports") == [("report", "a", 8)]
+
+
 def test_downgrade_restores_the_old_schema(old_database):
     before = describe_old(old_database)
     run_migrations.run_migrations()

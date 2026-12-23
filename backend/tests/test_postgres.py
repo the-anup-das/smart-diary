@@ -243,6 +243,36 @@ def test_a_database_older_than_alembic(new_database, migrate):
     assert schema(engine, "entry_revisions", "journal_entries") == expected
 
 
+@pytest.mark.parametrize("tables", ["current", "schema_0009.sql", "schema_v0_0_1.sql"])
+def test_tables_without_a_revision_reach_the_current_schema(new_database, migrate, tables):
+    """An install that stopped before the revision was noted, one that has the indexes of 0005, and the first release."""
+    engine = new_database()
+    current = tables == "current"
+    if current:
+        models.Base.metadata.create_all(bind=engine)
+    else:
+        load(engine, tables)
+    with engine.begin() as c:
+        add_user(c, "user-1")
+        add_entry(c, "evening", TEXTS["evening"], updated_at=at(21), **({"entry_day": DAY, "version": 1} if current else {}))
+        if not current:
+            add_entry(c, "morning", TEXTS["morning"], updated_at=at(9))
+        c.execute(text("insert into feedback_reports (id, journal_entry_id, mood_score) values ('report', 'evening', 8)"))
+    migrate(engine)
+
+    assert rows(engine, "select version_num from alembic_version") == [("0010",)]
+    assert run_migrations.schema_problems(engine) == []
+    assert rows(engine, "select id, content, entry_day from journal_entries where is_deleted = false") == [
+        ("evening", TEXTS["evening"], DAY)]
+    assert rows(engine, "select content from entry_revisions") == ([] if current else [(TEXTS["morning"],)])
+    assert rows(engine, "select id, journal_entry_id, mood_score from feedback_reports") == [("report", "evening", 8)]
+
+    fresh = new_database()
+    migrate(fresh)
+    checked = ("journal_entries", "entry_revisions", "decisions") if tables == "schema_v0_0_1.sql" else ()
+    assert schema(engine, *checked) == schema(fresh, *checked)
+
+
 def test_a_migration_that_fails_halfway_leaves_the_database_as_it_was(old_database, migrate, monkeypatch):
     before = everything(old_database)
     with monkeypatch.context() as broken:

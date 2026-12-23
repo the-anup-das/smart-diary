@@ -2,9 +2,10 @@
 
 Those scripts ran all ALTERs in one transaction, so the first "column already
 exists" error silently aborted the rest and left installs half-migrated. This
-revision re-applies every historical column idempotently (IF NOT EXISTS), so a
-single `alembic upgrade head` heals any install regardless of which legacy
-scripts succeeded.
+revision re-applies every historical column that is missing, so a single
+`alembic upgrade head` heals any install regardless of which legacy scripts
+succeeded. A table that does not exist yet (the first release had no decisions)
+is skipped: create_all() adds it in full after the upgrade.
 
 Revision ID: 0002_repair_columns
 Revises: 0001_baseline
@@ -12,6 +13,7 @@ Create Date: 2026-07-21
 
 """
 from alembic import op
+import sqlalchemy as sa
 
 revision = "0002_repair_columns"
 down_revision = "0001_baseline"
@@ -44,8 +46,14 @@ _COLUMNS = [
 
 
 def upgrade() -> None:
+    inspector = sa.inspect(op.get_bind())
+    existing = {
+        table: {c["name"] for c in inspector.get_columns(table)}
+        for table in {table for table, _, _ in _COLUMNS} if inspector.has_table(table)
+    }
     for table, column, ddl_type in _COLUMNS:
-        op.execute(f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl_type}')
+        if table in existing and column not in existing[table]:
+            op.execute(f'ALTER TABLE {table} ADD COLUMN {column} {ddl_type}')
 
 
 def downgrade() -> None:
