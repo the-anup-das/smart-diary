@@ -439,24 +439,6 @@ def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict 
         return ""
 
 
-def get_all_memories(user_id: str, preferences: dict | None = None) -> list:
-    """Returns all stored memories for a user (for display in settings)."""
-    memory = get_memory(preferences)
-    if not memory:
-        return []
-    try:
-        try:
-            result = memory.get_all(user_id=user_id)
-        except (ValueError, TypeError) as api_change:
-            if "filters" not in str(api_change):
-                raise
-            result = memory.get_all(filters={"user_id": user_id})
-        return result.get("results", [])
-    except Exception as e:
-        print(f"[MemoryService] get_all failed: {_without_our_keys(e)}", flush=True)
-        return []
-
-
 def count_memories(user_id: str) -> int | None:
     """How many memories the embedder in use has about someone, or None if the store cannot be reached. It creates nothing."""
     if is_off():
