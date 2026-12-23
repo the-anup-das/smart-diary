@@ -35,6 +35,7 @@ def _create_index_if_missing(name, table, columns, **options):
 
 
 def upgrade():
+    zone = diary_timezone()  # first, so that a mistyped name stops the upgrade before it changes anything
     conn = op.get_bind()
 
     existing = {c["name"] for c in sa.inspect(conn).get_columns("journal_entries")}
@@ -55,7 +56,7 @@ def upgrade():
         )
     _create_index_if_missing("ix_entry_revisions_entry_id", "entry_revisions", ["entry_id"])
 
-    dated = backfill_entry_days(conn, diary_timezone())
+    dated = backfill_entry_days(conn, zone)
     merged = dedupe_live_entries(conn)
 
     nullable = {c["name"] for c in sa.inspect(conn).get_columns("journal_entries") if c["nullable"]}

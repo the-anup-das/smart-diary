@@ -214,6 +214,18 @@ def test_old_entries_get_the_day_of_the_diary_time_zone(new_database, migrate, m
         ("night", "2026-12-20"), ("past-day", "2026-12-18")]
 
 
+def test_an_unknown_time_zone_changes_nothing(old_database, migrate, monkeypatch):
+    before = everything(old_database)
+    monkeypatch.setenv("DIARY_TIMEZONE", "Asia/Kolkatta")
+    with pytest.raises(ValueError, match="'Asia/Kolkatta' is not a known time zone"):
+        migrate(old_database)
+    assert everything(old_database) == before
+
+    monkeypatch.setenv("DIARY_TIMEZONE", "Asia/Kolkata")
+    migrate(old_database)
+    assert run_migrations.schema_problems(old_database) == []
+
+
 def test_a_migrated_database_matches_a_fresh_one(old_database, new_database, migrate):
     migrate(old_database)
     fresh = new_database()

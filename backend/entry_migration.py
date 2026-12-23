@@ -36,8 +36,9 @@ def diary_timezone() -> tzinfo:
     try:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError, OSError):
-        print(f"[migrations] WARNING: DIARY_TIMEZONE={name!r} is not a known time zone. Using UTC.")
-        return timezone.utc
+        # Not UTC instead: the days are given once and cannot be worked out again afterwards.
+        raise ValueError(f"DIARY_TIMEZONE {name!r} is not a known time zone. Correct it, for example "
+                         "DIARY_TIMEZONE=Asia/Kolkata, or leave it empty for UTC.") from None
 
 
 def _day_of(stamp: datetime, zone: tzinfo) -> str:

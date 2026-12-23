@@ -167,10 +167,10 @@ def test_the_diary_time_zone_is_utc_when_unset(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("name", ["Asia/Kolkatta", "Mars", "America", "../etc/passwd", "/etc/localtime", "bad\0name"])
-def test_an_unknown_time_zone_is_reported_and_utc_is_used(monkeypatch, capsys, name):
+def test_an_unknown_time_zone_is_refused(monkeypatch, name):
     monkeypatch.setattr(os, "getenv", lambda key, default=None: name)  # os.environ cannot hold every bad name
-    assert diary_timezone() is timezone.utc
-    assert "DIARY_TIMEZONE" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="DIARY_TIMEZONE.* is not a known time zone.*DIARY_TIMEZONE=Asia/Kolkata"):
+        diary_timezone()
 
 
 # ── Merging days that hold several entries ──────────────────────────────────
@@ -341,16 +341,36 @@ def test_migrating_an_old_database(old_database):
     assert schema_problems(old_database) == []
 
 
-@pytest.mark.parametrize("zone, day", [("Asia/Kolkata", "2026-12-20"), ("Nowhere/Nowhere", "2026-12-19")])
-def test_the_migration_reads_the_diary_time_zone(old_database, monkeypatch, zone, day):
-    monkeypatch.setenv("DIARY_TIMEZONE", zone)
+def test_an_unknown_time_zone_stops_the_app_and_changes_nothing(old_database):
+    def state():
+        with old_database.connect() as c:
+            return describe_old(old_database), sa.inspect(old_database).get_table_names(), rows(c, "select * from journal_entries")
+
+    before = state()
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", "import main"], cwd=BACKEND_DIR, capture_output=True, text=True, timeout=120,
+        env={**os.environ, "DATABASE_URL": str(old_database.url), "DIARY_TIMEZONE": "Asia/Kolkatta"},
+    )
+    assert result.returncode == 1, result.stderr
+    cause, refusal = result.stdout.index("'Asia/Kolkatta' is not a known time zone"), result.stdout.index("the app will not start")
+    assert cause < refusal
+    assert state() == before
+
+
+def test_the_time_zone_is_not_read_again_after_the_upgrade(old_database, monkeypatch):
+    run_migrations.run_migrations()
+    monkeypatch.setenv("DIARY_TIMEZONE", "Asia/Kolkatta")
+    run_migrations.run_migrations()
+
+
+def test_the_migration_reads_the_diary_time_zone(old_database, monkeypatch):
+    monkeypatch.setenv("DIARY_TIMEZONE", "Asia/Kolkata")
     with old_database.begin() as c:
         c.execute(text("delete from journal_entries"))
         add_entry(c, "night", "written at 02:00 in Kolkata", date=datetime(2026, 12, 19, 20, 30))
     run_migrations.run_migrations()
     with old_database.connect() as c:
-        assert rows(c, "select entry_day from journal_entries") == [(day,)]
-    assert schema_problems(old_database) == []
+        assert rows(c, "select entry_day from journal_entries") == [("2026-12-20",)]
 
 
 def test_migrated_schema_matches_a_fresh_one(old_database, tmp_path):
@@ -492,7 +512,8 @@ def test_ensure_schema_exits_unless_allowed(engine_without_index, capsys):
     assert capsys.readouterr().out == (
         "[migrations] The database is missing changes this version needs, so the app will not start:\n"
         f"  - {problem}\n"
-        "Your data has not been changed. Restore the previous version of both the backend and the frontend image "
+        "Your data has not been changed. If a reason is given above, put it right and start again. "
+        "Otherwise restore the previous version of both the backend and the frontend image "
         "and reload open pages, or set ALLOW_STALE_SCHEMA=true to start anyway.\n"
     )
 
