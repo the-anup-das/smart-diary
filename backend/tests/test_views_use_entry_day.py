@@ -194,3 +194,26 @@ def test_the_day_range_is_the_viewers_own_day(client, db_session, monkeypatch, n
     assert data["targets"]["daily_words"]["current"] == 3
     assert data["summary"]["moodTrend"] == 3.0
     assert (data["wellbeing"]["entries"], data["wellbeing"]["previousEntries"]) == (1, 1)
+
+
+def test_deleted_entries_do_not_count_in_the_mood_trend(client, db_session):
+    _entry(db_session, UTC_DAY, mood=8)
+    _entry(db_session, "2026-12-13", mood=6)
+    deleted = _entry(db_session, "2026-12-12", mood=1)
+    deleted.is_deleted = True
+    db_session.commit()
+    assert client.get("/api/insights?range=week").json()["summary"]["moodTrend"] == 2.0
+
+
+def test_timeline_and_weekly_review_run_in_entry_day_order(client, db_session, monkeypatch):
+    _entry(db_session, "2026-12-22", date=datetime(2026, 12, 18, 12))   # the later day has the earlier timestamp
+    _entry(db_session, "2026-12-20", date=datetime(2026, 12, 21, 12))
+    router = _ReviewRouter(db_session)
+    monkeypatch.setattr(insights, "get_router", lambda prefs=None: router)
+
+    timeline = client.get("/api/insights?range=week").json()["timeline"]
+    assert [t["date"] for t in timeline] == ["2026-12-20", "2026-12-22"]
+
+    assert client.get("/api/insights/weekly-review").status_code == 200
+    headings = [line for line in router.messages[1]["content"].splitlines() if line.startswith("###")]
+    assert [h.split(" (")[0] for h in headings] == ["### Sunday Dec 20", "### Tuesday Dec 22"]

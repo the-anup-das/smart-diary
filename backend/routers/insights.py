@@ -95,7 +95,7 @@ def get_insights(
             *_current_period(range, local_today),
             models.JournalEntry.is_deleted == False
         )
-        .order_by(models.JournalEntry.date.asc())
+        .order_by(models.JournalEntry.entry_day.asc(), models.JournalEntry.date.asc())
         .all()
     )
     
@@ -189,7 +189,8 @@ def get_insights(
             db.query(models.JournalEntry)
             .filter(
                 models.JournalEntry.user_id == user_id,
-                *previous_period
+                *previous_period,
+                models.JournalEntry.is_deleted == False
             )
             .all()
         )
@@ -454,7 +455,7 @@ def get_weekly_review(
             models.JournalEntry.date >= week_start,
             models.JournalEntry.is_deleted == False,
         )
-        .order_by(models.JournalEntry.date.asc())
+        .order_by(models.JournalEntry.entry_day.asc(), models.JournalEntry.date.asc())
         .all()
     )
 
