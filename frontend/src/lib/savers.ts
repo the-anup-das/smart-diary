@@ -1,5 +1,5 @@
 import { eraseDrafts } from "./accountDrafts"
-import { deletedUser, forgetHere, identifyUser, isSignedOut, rememberedUser, SIGNED_OUT_KEY, USER_KEY } from "./currentUser"
+import { deletedUser, forgetHere, identifyUser, isSignedOut, rememberedUser, SIGNED_OUT_KEY, USER_KEY, type Identity } from "./currentUser"
 import { adoptUnownedDrafts, draftsOf, readDrafts, type KeyValueStore } from "./drafts"
 import { createEntrySaver, type EntrySaver, type Page, type ServerEntry } from "./entrySaver"
 import { loadEntry, type LoadResult } from "./loadEntry"
@@ -8,6 +8,7 @@ import { saveEntry, type SaveInput, type SaveResult } from "./saveEntry"
 const RETRY_EVERY_MS = 20_000
 // How soon an open page notices that its session was ended from another device.
 const ASK_EVERY_MS = 60_000
+const SEND_BEFORE_UPDATE_MS = 3000
 
 /** Unsaved text of days other than the page's own. `unstored`: some of it exists only in this window. */
 export type OtherDays = { count: number; unstored: boolean }
@@ -20,13 +21,18 @@ export type OpenDay = {
   close: () => void
 }
 
-/** A page behind the sign-in, whatever it shows. */
+/** `diary`: every page behind the sign-in. `nothing`: until the server has said who is signed in. */
+export type Shown = "diary" | "nothing" | "signIn"
+
+/** The part of the window that shows the pages behind the sign-in. */
 export type SignedInPage = {
-  /** Nothing on the page can be read until `uncover` or `leave`. */
+  /** Nothing can be read until `uncover`. */
   cover: () => void
   uncover: () => void
-  /** `keepWindow`: some unsaved text exists only in this window, so it must not be loaded again. */
-  leave: (how: { keepWindow: boolean }) => void
+  /** Takes away what is there, at once, and starts with this instead, uncovered. The window itself stays. */
+  show: (what: Shown) => void
+  /** Loads the sign-in page in place of the window, which ends everything in it. */
+  load: () => void
 }
 
 type View = { day: string; page: DayPage; entry: Entry | null }
@@ -49,7 +55,7 @@ type Entry = {
 export function createSavers(opts: {
   save?: (input: SaveInput) => Promise<SaveResult>
   load?: (day: string) => Promise<LoadResult>
-  identify?: () => Promise<string | null>
+  identify?: () => Promise<Identity>
   remembered?: () => string | null
   signedOut?: () => boolean
   store?: KeyValueStore
@@ -72,11 +78,15 @@ export function createSavers(opts: {
   let doubts = 0
   let outdated = false
   let signedOut = false
-  // The signed-in page in this window and whose it is. Null while there is none.
-  let shown: { owner: string | null; ownerLeft: boolean; page: SignedInPage; left: boolean } | null = null
+  // What this window shows of the pages behind the sign-in, and whose they are. Null on other pages.
+  let shown: { owner: string | null; ownerLeft: boolean; page: SignedInPage; what: Shown; loading: boolean } | null = null
+  // What waits until no text exists only in this window.
+  let waiting: (() => void)[] = []
 
-  async function load(day: string): Promise<LoadResult> {
-    const result = await (opts.load ?? loadEntry)(day)
+  /** Loads a day for `owner`. If somebody else has signed in meanwhile, that is no day of theirs. */
+  async function load(day: string, owner: string | null): Promise<LoadResult> {
+    let result = await (opts.load ?? loadEntry)(day)
+    if ("owner" in result && result.owner !== undefined && owner !== null && result.owner !== owner) result = { status: "unauthorized" }
     if (result.status !== "failed") signedOut = result.status === "unauthorized"
     if (result.status === "loaded") outdated = false
     else if (result.status === "outdated") tellOutdated()
@@ -102,6 +112,17 @@ export function createSavers(opts: {
   const asEntry = (result: LoadResult): ServerEntry | null =>
     result.status === "loaded" ? result : result.status === "outdated" ? { ...result, version: null } : null
 
+  /** A person's drafts. Those of a deleted account are not stored again, by a page that did not know yet. */
+  function storeOf(owner: () => string | null): KeyValueStore {
+    const drafts = draftsOf(owner, store)
+    return {
+      ...drafts,
+      setItem: (key, value) => {
+        if (owner() === null || owner() !== deletedUser(store)) drafts.setItem(key, value)
+      },
+    }
+  }
+
   const find = (owner: string | null, day: string) => entries.find((e) => e.owner === owner && e.day === day)
 
   function add(owner: string | null, day: string): Entry {
@@ -113,7 +134,7 @@ export function createSavers(opts: {
       stopComparing: null,
       saver: createEntrySaver({
         day,
-        store: draftsOf(() => entry.owner, store),
+        store: storeOf(() => entry.owner),
         // A version belongs to one person's entry, so nothing is sent before it is known whose it is.
         prepare: () => (entry.owner === null ? identify() : undefined),
         save: async (input) => {
@@ -126,7 +147,7 @@ export function createSavers(opts: {
           let leaving = entry.leaving
           if (entry.comparedAt !== now && !(leaving && mayGoAtOnce())) {
             const left = new Promise<null>((done) => (entry.stopComparing = () => mayGoAtOnce() && done(null)))
-            const answer = await Promise.race([load(entry.day), left])
+            const answer = await Promise.race([load(entry.day, entry.owner), left])
             entry.stopComparing = null
             if (answer === null) leaving = true
             else {
@@ -173,6 +194,7 @@ export function createSavers(opts: {
       if (saver.wasMergedAway()) mergedAway.push({ owner: entry.owner, day: entry.day })
     }
     tellPages()
+    goOn()
   }
 
   function otherDays(day: string): OtherDays {
@@ -190,24 +212,42 @@ export function createSavers(opts: {
     for (const { day, page } of pages) page.onOtherDays(otherDays(day))
   }
 
-  /** Leaves the page of a person who is no longer the one signed in, once their text is stored for them. */
-  function sendAway() {
-    if (!shown || shown.left) return
-    if (!shown.ownerLeft) {
-      const user = remembered()
-      shown.owner ??= user
-      if (user === null || user === shown.owner) return
+  /** Stores all unsaved text. False while some of it exists only in this window. */
+  function storeAll(): boolean {
+    for (const { saver } of entries) if (saver.isDirty()) saver.stash()
+    return !entries.some((e) => e.saver.isUnstored())
+  }
+
+  /**
+   * Decides what this window may show, from who is signed in as far as is known. It is asked anew each time that
+   * may have changed. A person's pages go as soon as they are not the one: with the window, or within it while
+   * it holds the only copy of some text. `answered`: the server has just said that nobody is signed in.
+   */
+  function decide({ answered = false } = {}) {
+    if (!shown) return
+    // The window is being loaded again, unless text turned up meanwhile that exists only here.
+    if (shown.loading && storeAll()) return
+    if (shown.loading) Object.assign(shown, { loading: false, what: "nothing" })
+    const user = remembered()
+    if (user === null && !shown.ownerLeft && !nobodyIsSignedIn()) return // not known
+    shown.owner ??= user
+    if (user !== null && user === shown.owner) {
+      if (shown.what !== "diary") show("diary")
+    } else if (storeAll()) {
+      shown.loading = true
+      shown.page.load()
+    } else if (user !== null) {
+      shown.owner = user
+      show("diary")
+    } else {
+      const next = answered || shown.what === "signIn" ? "signIn" : "nothing"
+      if (shown.what !== next) show(next)
     }
-    for (const { owner, saver } of entries) if (owner !== null && owner === shown.owner && saver.isDirty()) saver.stash()
-    const unstored = entries.filter((e) => e.saver.isUnstored())
-    // Text that exists only here stays where its writer can still read it. For someone else, going to the
-    // sign-in page within the window would lead straight back.
-    if (unstored.some((e) => e.saver.isAttached()) || (unstored.length > 0 && !shown.ownerLeft)) {
-      for (const { entry, page } of pages) if (entry) page.onEvent({ status: "unauthorized", stored: false })
-      return
-    }
-    shown.left = true
-    shown.page.leave({ keepWindow: unstored.length > 0 })
+  }
+
+  function show(what: Shown) {
+    shown!.what = what
+    shown!.page.show(what)
   }
 
   /** Somebody signed in or out, here or in another tab. */
@@ -221,7 +261,9 @@ export function createSavers(opts: {
       }
     }
     if (shown) shown.ownerLeft = id === null
-    sendAway()
+    decide()
+    // A question from before this change does not count, so it is asked again after that.
+    if (shown?.what === "nothing") void Promise.resolve(identifying).then(() => identify())
   }
 
   /** Asks the server whether this is still the page of the person who is signed in. */
@@ -230,14 +272,22 @@ export function createSavers(opts: {
     if (!own) return
     if (covered) own.page.cover()
     void identify().then(() => {
-      if (covered && !own.left && own === shown) own.page.uncover()
+      if (covered && !own.loading && own === shown) own.page.uncover()
     })
+  }
+
+  /** Does what waited for the window to hold no only copy, now that it may hold none. */
+  function goOn() {
+    if (waiting.length === 0 || !storeAll()) return
+    const all = waiting
+    waiting = []
+    for (const go of all) go()
   }
 
   /** Finds out who is signed in, and gives them what was written before anybody was known. */
   function identify(): Promise<string | null> {
     identifying ??= askServer()
-      .then((owner) => {
+      .then(({ user: owner, answered }) => {
         if (owner !== null) {
           for (const entry of entries) {
             if (entry.owner !== null || find(owner, entry.day)) continue
@@ -247,7 +297,7 @@ export function createSavers(opts: {
           adoptUnownedDrafts(owner, store)
         }
         if (shown) shown.ownerLeft = owner === null && nobodyIsSignedIn()
-        sendAway()
+        decide({ answered })
         return owner
       })
       .finally(() => {
@@ -275,7 +325,7 @@ export function createSavers(opts: {
       } else if (saver.needsLoad()) {
         if (owner === null) return
         const now = doubts
-        const answer = asEntry(await load(entry.day))
+        const answer = asEntry(await load(entry.day, entry.owner))
         const open = [...pages].find((p) => p.entry === entry)
         if (!answer || !open || !saver.needsLoad()) return
         if (answer.version !== null) {
@@ -298,6 +348,7 @@ export function createSavers(opts: {
     }
     await Promise.all(work)
     tellPages()
+    goOn()
   }
 
   /** Tries everything unsaved again. One round at a time. */
@@ -314,6 +365,20 @@ export function createSavers(opts: {
       entries.some((e) => (e.owner === null || e.owner === owner) && e.saver.isDirty()) ||
       Object.keys({ ...readDrafts(store), ...readDrafts(draftsOf(() => owner, store)) }).length > 0
     )
+  }
+
+  /** Sends everything unsaved, for at most `limit` ms. Returns whether some of it is still unsaved. */
+  async function sendAll(limit: number): Promise<boolean> {
+    const owner = remembered()
+    const mine = entries.filter((e) => e.owner === owner && e.saver.isDirty())
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      // `retry` takes the drafts without a saver, but does not wait for a save that is already running.
+      Promise.all([...mine.map((e) => e.saver.flush({ quiet: true })), retry()]),
+      new Promise((done) => (timer = setTimeout(done, limit))),
+    ])
+    clearTimeout(timer)
+    return hasUnsaved()
   }
 
   /** Runs `send`, which stores and saves the day's text, without anything that could hold the save back. */
@@ -353,9 +418,10 @@ export function createSavers(opts: {
       const show = async (): Promise<void> => {
         const before = remembered()
         const now = doubts
-        const [owner, answer] = await Promise.all([identify(), load(day)])
+        const [owner, answer] = await Promise.all([identify(), load(day, null)])
         // The day may have been loaded for the person who was signed in before.
-        const result = before === null || before === owner ? answer : await load(day)
+        const isOwn = "owner" in answer && answer.owner !== undefined ? answer.owner === owner : before === null || before === owner
+        const result = isOwn ? answer : await load(day, owner)
         if (closed) return
         // Someone else signed in during the load, in this window or in another tab.
         if (owner !== remembered()) return show()
@@ -390,35 +456,41 @@ export function createSavers(opts: {
 
     retry,
 
-    /** Sends everything unsaved, for at most `limit` ms. Returns whether some of it is still unsaved. */
-    async sendAll(limit: number): Promise<boolean> {
-      const owner = remembered()
-      const mine = entries.filter((e) => e.owner === owner && e.saver.isDirty())
-      let timer: ReturnType<typeof setTimeout> | undefined
-      await Promise.race([
-        // `retry` takes the drafts without a saver, but does not wait for a save that is already running.
-        Promise.all([...mine.map((e) => e.saver.flush({ quiet: true })), retry()]),
-        new Promise((done) => (timer = setTimeout(done, limit))),
-      ])
-      clearTimeout(timer)
-      return hasUnsaved()
-    },
+    sendAll,
 
     /**
-     * For as long as a signed-in page shows, calls `leave` when it is no longer the page of the person who is
-     * signed in. Their unsaved text is stored by then. `cameBack`: the Back button loaded it, so it is covered
-     * until the server has said who is signed in, as it is when nobody is remembered. Returns how to stop.
+     * Keeps the pages behind the sign-in to the person who is signed in, for as long as they show. `cameBack`:
+     * the Back button loaded them, so they are covered until the server has said who that is, as they are when
+     * nobody is remembered. Returns how to stop.
      */
     watch(page: SignedInPage, { cameBack = false } = {}): () => void {
-      const own = (shown = { owner: remembered(), ownerLeft: false, page, left: false })
+      const own = (shown = { owner: remembered(), ownerLeft: false, page, what: "diary", loading: false })
       checkPage({ covered: cameBack || own.owner === null })
       return () => {
         if (shown === own) shown = null
       }
     },
 
-    /** After a sign-out in this window: leaves the page, as the other tabs do. */
+    /** After a sign-out in this window. Other tabs hear of it themselves. */
     signedOut: () => personChanged(null),
+
+    /** After a sign-in within the window: starts the diary of that person, and asks the server too. */
+    check() {
+      decide()
+      checkPage({ covered: false })
+    },
+
+    /**
+     * Sends or stores what is unsaved and then runs `go`, which may load the window again. While some text exists
+     * only in this window it waits, for as long as that takes. True when it did not have to.
+     */
+    async whenSafe(go: () => void): Promise<boolean> {
+      storeAll()
+      await sendAll(SEND_BEFORE_UPDATE_MS)
+      waiting.push(go)
+      goOn()
+      return !waiting.includes(go)
+    },
 
     /** True while some text exists only in this window. */
     hasUnstored: () => entries.some((e) => e.saver.isUnstored()),
@@ -442,6 +514,10 @@ export function createSavers(opts: {
         checkPage({ covered: false })
       })
       window.addEventListener("pagehide", leave)
+      // The browser asks before it closes or loads a window that holds the only copy of some text.
+      window.addEventListener("beforeunload", (event) => {
+        if (!storeAll()) event.preventDefault()
+      })
       window.addEventListener("storage", (event) => {
         if (event.key === USER_KEY) personChanged(event.newValue)
         // Also when the person was forgotten before: the account can turn out to be deleted.
@@ -450,10 +526,10 @@ export function createSavers(opts: {
       // The Back button can bring a page back as it was, without what other pages stored meanwhile.
       window.addEventListener("pageshow", (event) => {
         if (!event.persisted) return
-        // A page that was left stays blank, whoever is signed in by now.
-        if (shown?.left) return shown.page.leave({ keepWindow: false })
+        // A page that was left starts again, for whoever is signed in by now.
+        if (shown?.loading) Object.assign(shown, { loading: false, what: "nothing" })
         personChanged(storedUser())
-        if (!shown?.left) checkPage({ covered: true })
+        if (!shown?.loading) checkPage({ covered: true })
       })
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") leave()

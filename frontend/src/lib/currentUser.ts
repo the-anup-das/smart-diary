@@ -1,3 +1,4 @@
+import { removeDrafts } from "./accountDrafts"
 import type { KeyValueStore } from "./drafts"
 import { clearOfflineCache } from "./offlineCache"
 
@@ -9,6 +10,7 @@ const DELETED = "deleted "
 // For browsers that refuse to store anything.
 let remembered: string | null = null
 let signedOut = false
+let deletedHere: string | null = null
 // Counts sign-ins in this window, to recognise answers from before the latest one.
 let signIns = 0
 
@@ -29,7 +31,7 @@ export function isSignedOut(store?: KeyValueStore): boolean {
 /** The person whose account was deleted on this device, until somebody signs in. */
 export function deletedUser(store?: KeyValueStore): string | null {
   const mark = readSignedOut(store)
-  return mark?.startsWith(DELETED) ? mark.slice(DELETED.length) : null
+  return mark?.startsWith(DELETED) ? mark.slice(DELETED.length) : deletedHere
 }
 
 function readSignedOut(store?: KeyValueStore): string | null {
@@ -48,6 +50,11 @@ export async function forgetUser(store?: KeyValueStore, deleted?: string): Promi
   signIns++
   remembered = null
   signedOut = true
+  if (deleted) {
+    deletedHere = deleted
+    // Here as well as in every tab: the mark below cannot be written when the storage is full.
+    removeDrafts(deleted, store)
+  }
   try {
     // Another tab can find the session over before the one that deleted the account says why.
     if (deleted || deletedUser(store) === null) (store ?? localStorage).setItem(SIGNED_OUT_KEY, deleted ? DELETED + deleted : "yes")
@@ -79,6 +86,7 @@ async function remember(id: string | null, store?: KeyValueStore): Promise<void>
   const isSomeoneElse = id !== null && id !== rememberedUser(store)
   remembered = id
   signedOut = false
+  deletedHere = null
   try {
     const target = store ?? localStorage
     target.removeItem(SIGNED_OUT_KEY)
@@ -93,11 +101,14 @@ async function remember(id: string | null, store?: KeyValueStore): Promise<void>
   if (isSomeoneElse) await clearOfflineCache()
 }
 
+/** `answered`: the server has said so just now. Otherwise it is what this device remembers. */
+export type Identity = { user: string | null; answered: boolean }
+
 /**
  * Asks the server who is signed in. Without an answer, it is the person remembered on this device. When the
  * server says that nobody is, they are forgotten.
  */
-export async function identifyUser(fetchImpl: typeof fetch = fetch, store?: KeyValueStore): Promise<string | null> {
+export async function identifyUser(fetchImpl: typeof fetch = fetch, store?: KeyValueStore): Promise<Identity> {
   const before = rememberedUser(store)
   const signInsBefore = signIns
   try {
@@ -105,11 +116,17 @@ export async function identifyUser(fetchImpl: typeof fetch = fetch, store?: KeyV
     const body = res.ok ? await res.json() : null
     // Someone who signed in meanwhile is newer than this answer.
     if (signIns === signInsBefore && rememberedUser(store) === before) {
-      if (res.status === 401) await forgetUser(store)
-      else if (typeof body?.id === "string" && body.id !== before) await remember(body.id, store)
+      if (res.status === 401) {
+        await forgetUser(store)
+        return { user: null, answered: true }
+      }
+      if (typeof body?.id === "string") {
+        if (body.id !== before) await remember(body.id, store)
+        return { user: body.id, answered: true }
+      }
     }
   } catch {
     // The server cannot be reached.
   }
-  return rememberedUser(store)
+  return { user: rememberedUser(store), answered: false }
 }

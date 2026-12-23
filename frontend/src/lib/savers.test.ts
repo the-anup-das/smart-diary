@@ -9,6 +9,7 @@ import { createSavers, type OtherDays } from "./savers"
 const DAY = "2026-12-23"
 const OTHER = "2026-12-20"
 const START = "<p>I slep badly.</p>"
+const LOADS = "loads the sign-in page"
 
 const tick = async () => {
   for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done))
@@ -80,23 +81,25 @@ function createWindow(server: Pick<ReturnType<typeof createServer>, "save" | "lo
     identify: async () => {
       const before = known
       const id = await identify()
-      if (known === before && (id !== null || server.up)) {
+      const answered = known === before && (id !== null || !!server.up)
+      if (answered) {
         known = id
         signedOut = id === null
       }
-      return known
+      return { user: known, answered }
     },
     remembered: () => known,
     signedOut: () => signedOut,
     store,
   })
-  // The dashboard layout, which is on every page.
-  const left: string[] = []
+  // The dashboard layout, which is on every page. `views`: what the window was told to show since the diary.
+  const views: string[] = []
   const layout = {
     covered: false,
     cover: () => void (layout.covered = true),
     uncover: () => void (layout.covered = false),
-    leave: ({ keepWindow }: { keepWindow: boolean }) => void left.push(keepWindow ? "within the window" : "for good"),
+    show: (view: string) => void views.push(view),
+    load: () => void views.push("loads the sign-in page"),
   }
   savers.watch(layout)
   async function open(day: string) {
@@ -111,7 +114,7 @@ function createWindow(server: Pick<ReturnType<typeof createServer>, "save" | "lo
     await tick()
     return Object.assign(page, { close: view.close, saver: () => view.saver()! })
   }
-  return { savers, open, store, layout, left, forget: () => void (known = null), know: () => void (identify = server.identify), signIn: (user: string) => void (known = user) }
+  return { savers, open, store, layout, views, forget: () => void (known = null), know: () => void (identify = server.identify), signIn: (user: string) => void (known = user) }
 }
 
 const drafts = (store: ReturnType<typeof memoryStore>, user = "A") => readDrafts(draftsOf(() => user, store))
@@ -297,6 +300,45 @@ describe("two people on one device", () => {
     expect((await loading).text).toBe("<p>B's day</p>")
   })
 
+  describe("when somebody signs in over them between two requests", () => {
+    /** The server says whose day it answers. Who is signed in was asked a moment before. */
+    function between() {
+      const server = createServer()
+      server.write(DAY, "<p>A's day</p>", 1, "A")
+      server.write(DAY, "<p>B's day</p>", 1, "B")
+      const load = async (day: string): Promise<LoadResult> => {
+        const owner = server.signedIn ?? undefined
+        const result = await server.load(day)
+        return result.status === "loaded" ? { ...result, owner } : result
+      }
+      const app = createWindow({ ...server, load, identify: async () => "A" })
+      app.signIn("A")
+      return { server, app }
+    }
+
+    it("never takes the other person's day for theirs", async () => {
+      const { server, app } = between()
+      server.signedIn = "B"
+      const page = await app.open(DAY)
+      expect(page.text).toBe("")
+      expect(page.events).toContainEqual({ status: "unauthorized", stored: true })
+      expect(drafts(app.store, "A")).toEqual({})
+    })
+
+    it("fills a day that could not be loaded only with their own", async () => {
+      const { server, app } = between()
+      server.up = false
+      const page = await app.open(DAY)
+      server.up = true
+      server.signedIn = "B"
+      await app.savers.retry()
+      expect(page.text).toBe("")
+      server.signedIn = "A"
+      await app.savers.retry()
+      expect(page.text).toBe("<p>A's day</p>")
+    })
+  })
+
   it("opens the day of someone who signs in after the page asked who it is, while the day still loads", async () => {
     const server = createServer()
     server.write(DAY, "<p>A's day</p>", 1, "A")
@@ -357,7 +399,7 @@ describe("two people on one device", () => {
     await tick()
     expect(page.text).toBe("<p>x. Private.</p>")
     expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
   })
 
   it("sends a page away once its text is stored, so the other person cannot read it", async () => {
@@ -369,7 +411,7 @@ describe("two people on one device", () => {
     page.text = "<p>x. Private.</p>"
     await page.saver().flush()
     await tick()
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
     expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
   })
 
@@ -380,11 +422,11 @@ describe("two people on one device", () => {
     server.signedIn = "B"
     app.signIn("B") // in another tab, which shares the remembered id
     await app.savers.retry()
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
     expect(drafts(app.store, "A")).toEqual({})
   })
 
-  it("keeps the page while its text cannot be stored", async () => {
+  it("shows the other person's own diary, in the same window, while its text cannot be stored", async () => {
     const server = createServer()
     server.write(DAY, "<p>x</p>")
     const app = createWindow(server)
@@ -393,12 +435,11 @@ describe("two people on one device", () => {
     server.signedIn = "B"
     page.text = "<p>x. Private.</p>"
     await page.saver().flush()
-    await app.savers.retry()
-    expect(page.events.at(-1)).toEqual({ status: "unauthorized", stored: false })
-    expect(app.left).toEqual([])
-    app.store.full = false
-    await app.savers.retry()
-    expect(app.left).toEqual(["for good"])
+    await tick()
+    expect(app.views).toEqual(["diary"])
+    page.close() // as the page starts again
+    expect((await app.open(DAY)).text).toBe("")
+    expect(app.savers.hasUnstored()).toBe(true)
   })
 
   it("sends the page away when the session was ended on another device", async () => {
@@ -409,7 +450,7 @@ describe("two people on one device", () => {
     page.text = "<p>x</p>"
     await page.saver().flush()
     await app.savers.retry()
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
     expect(drafts(app.store, "A")[DAY].content).toBe("<p>x</p>")
   })
 
@@ -525,7 +566,13 @@ describe("sending everything before somebody signs out", () => {
 describe("when the person changes in another tab", () => {
   const listeners = new Map<string, (event: unknown) => void>()
   const target = { addEventListener: (name: string, run: (event: unknown) => void) => void listeners.set(name, run) }
-  const personIs = (newValue: string | null) => listeners.get("storage")!({ key: USER_KEY, newValue })
+  let app: ReturnType<typeof createWindow>
+  /** Another tab stored who is signed in, or removed it. */
+  function personIs(id: string | null) {
+    if (id === null) app.forget()
+    else app.signIn(id)
+    listeners.get("storage")!({ key: USER_KEY, newValue: id })
+  }
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
@@ -541,7 +588,7 @@ describe("when the person changes in another tab", () => {
   function windowOfA() {
     const server = createServer()
     server.write(DAY, "<p>x</p>")
-    const app = createWindow(server, memoryStore())
+    app = createWindow(server, memoryStore())
     app.signIn("A")
     app.savers.watch(app.layout)
     app.savers.start()
@@ -559,56 +606,169 @@ describe("when the person changes in another tab", () => {
     const { app } = windowOfA()
     personIs(null)
     personIs(null)
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
   })
 
   it("takes it away when someone else signs in", () => {
     const { app } = windowOfA()
-    app.signIn("B")
     personIs("B")
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
   })
 
   it("leaves it when the same person signs in again, or something else is stored", () => {
     const { app } = windowOfA()
     personIs("A")
     listeners.get("storage")!({ key: "theme", newValue: null })
-    expect(app.left).toEqual([])
+    expect(app.views).toEqual([])
   })
 
   it("stores what is still being written first", async () => {
     const { app } = await writing()
     personIs(null)
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
     expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
   })
 
-  it("keeps a page whose text exists only there, and then goes to the sign-in page within the window", async () => {
-    const { app, page } = await writing()
-    app.store.full = true
-    app.forget()
-    personIs(null)
-    expect(page.events.at(-1)).toEqual({ status: "unauthorized", stored: false })
-    expect(app.left).toEqual([])
-    page.close()
-    await app.savers.retry()
-    expect(app.left).toEqual(["within the window"])
-    expect(app.savers.hasUnstored()).toBe(true)
+  describe("while text exists only in this window", () => {
+    async function onlyHere() {
+      const { server, app, page } = await writing()
+      app.store.full = true
+      return { server, app, page }
+    }
+    /** The person as other tabs changed them. */
+    function change(server: ReturnType<typeof createServer>, id: string | null) {
+      server.signedIn = id
+      personIs(id)
+    }
+
+    it("shows nothing until the server has said that nobody is signed in, and then the sign-in form", async () => {
+      const { server, app, page } = await onlyHere()
+      server.up = false
+      change(server, null)
+      expect(app.views).toEqual(["nothing"])
+      page.close()
+      await tick()
+      vi.advanceTimersByTime(60_000)
+      await tick()
+      expect(app.views).toEqual(["nothing"])
+      server.up = true
+      await app.savers.retry()
+      expect(app.views).toEqual(["nothing", "signIn"])
+      expect(app.savers.hasUnstored()).toBe(true)
+    })
+
+    it("asks the server at once, also when an older question is still on its way", async () => {
+      const { server, app } = await onlyHere()
+      void app.savers.retry()
+      change(server, null)
+      await tick()
+      expect(app.views).toEqual(["nothing", "signIn"])
+    })
+
+    it("decides anew each time: a false 401, the person again, a sign-out, somebody else, nobody, the person", async () => {
+      const { server, app, page } = await onlyHere()
+      server.signedIn = null
+      app.savers.check()
+      await tick()
+      expect(app.views).toEqual(["signIn"])
+      server.signedIn = "A"
+      app.savers.check()
+      await tick()
+      expect(app.views.splice(0)).toEqual(["signIn", "diary"])
+      page.close()
+      server.up = false // so that it is not saved
+      change(server, null)
+      expect(app.views.splice(0)).toEqual(["nothing"])
+      change(server, "B")
+      expect(app.views.splice(0)).toEqual(["diary"])
+      change(server, null)
+      expect(app.views.splice(0)).toEqual(["nothing"])
+      change(server, "A")
+      expect(app.views.splice(0)).toEqual(["diary"])
+      server.up = true
+      await app.savers.retry()
+      expect(server.text(DAY)).toBe("<p>x. Private.</p>")
+      expect(server.text(DAY, "B")).toBeUndefined()
+      change(server, "B")
+      expect(app.views).toEqual([LOADS]) // nothing holds the window any more
+    })
+
+    it("asks before the page is closed or loaded again", async () => {
+      const { app } = await onlyHere()
+      const leave = () => {
+        const event = { preventDefault: vi.fn() }
+        listeners.get("beforeunload")!(event)
+        return event.preventDefault.mock.calls.length > 0
+      }
+      expect(leave()).toBe(true)
+      app.store.full = false
+      expect(leave()).toBe(false)
+      expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
+    })
   })
 
-  it("stays with text the browser refused to store while someone else is signed in", async () => {
-    const { server, app, page } = await writing()
-    server.signedIn = "B"
-    app.store.full = true
-    app.signIn("B")
-    page.close()
-    personIs("B")
-    await tick()
-    expect(app.left).toEqual([])
-    app.store.full = false
-    await app.savers.retry()
-    expect(app.left).toEqual(["for good"])
-    expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
+  describe("a new version of the app", () => {
+    it("waits while text exists only in this window, and goes on once it is stored", async () => {
+      const { server, app } = await writing()
+      server.signedIn = "A"
+      server.up = false
+      app.store.full = true
+      const reload = vi.fn()
+      expect(await app.savers.whenSafe(reload)).toBe(false)
+      await app.savers.retry()
+      expect(reload).not.toHaveBeenCalled()
+      app.store.full = false
+      await app.savers.retry()
+      expect(reload).toHaveBeenCalledTimes(1)
+      await app.savers.retry()
+      expect(reload).toHaveBeenCalledTimes(1)
+    })
+
+    it("goes on once the text is saved", async () => {
+      const { server, app, page } = await writing()
+      server.signedIn = "A"
+      server.up = false
+      app.store.full = true
+      const reload = vi.fn()
+      await app.savers.whenSafe(reload)
+      server.up = true
+      await page.saver().flush()
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(server.text(DAY)).toBe("<p>x. Private.</p>")
+    })
+
+    it("sends what is unsaved first, and stores what is typed meanwhile", async () => {
+      const { server, app, page } = await writing()
+      server.signedIn = "A"
+      const reload = vi.fn(() => expect(drafts(app.store, "A")[DAY]?.content).toBe("<p>x. Private. More.</p>"))
+      const done = app.savers.whenSafe(reload)
+      await Promise.resolve()
+      page.text = "<p>x. Private. More.</p>"
+      expect(await done).toBe(true)
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(server.text(DAY)).toBe("<p>x. Private.</p>")
+    })
+
+    it("also waits for text whose writer is not known yet", async () => {
+      const server = createServer()
+      server.up = false
+      const { savers, open, store } = createWindow(server)
+      const page = await open(DAY)
+      store.full = true
+      page.text = "<p>Offline.</p>"
+      const reload = vi.fn()
+      expect(await savers.whenSafe(reload)).toBe(false)
+      store.full = false
+      await savers.retry()
+      expect(reload).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not wait when nothing is unsaved", async () => {
+      const { app } = windowOfA()
+      const reload = vi.fn()
+      expect(await app.savers.whenSafe(reload)).toBe(true)
+      expect(reload).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("stores nothing of a deleted account again, and removes what is stored", async () => {
@@ -617,7 +777,7 @@ describe("when the person changes in another tab", () => {
     putDraft(OTHER, { content: "<p>b</p>", baseVersion: 1, savedAt: 1 }, draftsOf(() => "B", app.store))
     app.store.setItem(SIGNED_OUT_KEY, "deleted A")
     personIs(null)
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
     listeners.get("pagehide")!({})
     expect(drafts(app.store, "A")).toEqual({})
     expect(Object.keys(drafts(app.store, "B"))).toEqual([OTHER])
@@ -628,12 +788,20 @@ describe("when the person changes in another tab", () => {
     app.store.setItem(USER_KEY, "A")
     listeners.get("pageshow")!({ persisted: true })
     app.store.removeItem(USER_KEY)
+    app.forget()
     listeners.get("pageshow")!({ persisted: false })
-    expect(app.left).toEqual([])
+    expect(app.views).toEqual([])
     listeners.get("pageshow")!({ persisted: true })
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
     listeners.get("pageshow")!({ persisted: true }) // Back again, to the page that was just left
-    expect(app.left).toEqual(["for good", "for good"])
+    expect(app.views).toEqual([LOADS, LOADS])
+  })
+
+  it("stores nothing of a deleted account when the page goes before it has heard of that", async () => {
+    const { app } = await writing()
+    app.store.setItem(SIGNED_OUT_KEY, "deleted A")
+    listeners.get("pagehide")!({})
+    expect(drafts(app.store, "A")).toEqual({})
   })
 
   it("removes the drafts of a deleted account also when the session was found over first", async () => {
@@ -644,7 +812,17 @@ describe("when the person changes in another tab", () => {
     listeners.get("storage")!({ key: SIGNED_OUT_KEY, newValue: "deleted A" })
     listeners.get("storage")!({ key: SIGNED_OUT_KEY, newValue: null }) // somebody signs in
     expect(drafts(app.store, "A")).toEqual({})
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
+  })
+
+  it("starts a page that was left again when its person has signed in by the time it comes back", async () => {
+    const { app } = windowOfA()
+    personIs(null)
+    expect(app.views.splice(0)).toEqual([LOADS])
+    app.signIn("A")
+    app.store.setItem(USER_KEY, "A")
+    listeners.get("pageshow")!({ persisted: true })
+    expect(app.views).toEqual(["diary"])
   })
 
   it("covers a page that came back until the server has said who is signed in", async () => {
@@ -658,12 +836,12 @@ describe("when the person changes in another tab", () => {
     app.savers.watch(app.layout, { cameBack: true })
     expect(app.layout.covered).toBe(true)
     await tick()
-    expect([app.layout.covered, app.left]).toEqual([false, []])
+    expect([app.layout.covered, app.views]).toEqual([false, []])
     server.up = true
     server.signedIn = null
     app.savers.watch(app.layout, { cameBack: true })
     await tick()
-    expect([app.layout.covered, app.left]).toEqual([true, ["for good"]])
+    expect([app.layout.covered, app.views]).toEqual([true, [LOADS]])
   })
 
   it("leaves a page that starts with nobody remembered and nobody signed in, before it can be read", async () => {
@@ -674,7 +852,7 @@ describe("when the person changes in another tab", () => {
     app.savers.watch(app.layout)
     expect(app.layout.covered).toBe(true)
     await tick()
-    expect([app.layout.covered, app.left]).toEqual([true, ["for good"]])
+    expect([app.layout.covered, app.views]).toEqual([true, [LOADS]])
   })
 
   it("notices within a minute that the session was ended elsewhere, on a page that asks for nothing", async () => {
@@ -684,18 +862,18 @@ describe("when the person changes in another tab", () => {
     server.up = false // a server that cannot be reached is no sign of that
     vi.advanceTimersByTime(60_000)
     await tick()
-    expect(app.left).toEqual([])
+    expect(app.views).toEqual([])
     server.up = true
     vi.advanceTimersByTime(60_000)
     await tick()
-    expect(app.left).toEqual(["for good"])
+    expect(app.views).toEqual([LOADS])
   })
 
   it("has nothing to take away on the sign-in page", () => {
     const { app } = windowOfA()
     app.savers.watch(app.layout)() // the layout is gone
     personIs(null)
-    expect(app.left).toEqual([])
+    expect(app.views).toEqual([])
   })
 })
 
@@ -775,7 +953,7 @@ describe("drafts from before", () => {
     const savers = createSavers({
       save: async () => (requests++, { status: "failed", reason: "http_422" }),
       load: async () => ({ status: "loaded", id: null, version: 0, content: "" }),
-      identify: async () => "A",
+      identify: async () => ({ user: "A", answered: true }),
       remembered: () => "A",
       store,
     })

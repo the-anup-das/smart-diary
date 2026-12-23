@@ -81,8 +81,8 @@ type Tab = {
   fire: (event: string, details?: object) => void
 }
 
-/** Runs timers in order without waiting for them. */
-function createClock() {
+/** Runs timers in order without waiting for them, and `check` after each. */
+export function createClock(check: () => void = () => {}) {
   type Timer = { id: number; at: number; order: number; every?: number; run: () => void }
   const nextTurn = setImmediate
   const settle = () => new Promise<void>((done) => nextTurn(() => done()))
@@ -126,6 +126,7 @@ function createClock() {
         }
         next.run()
         await settle()
+        check()
       }
       now = end
       await settle()
@@ -134,7 +135,7 @@ function createClock() {
 }
 
 /** Mulberry32: small, fast and the same everywhere. */
-function createRandom(seed: number) {
+export function createRandom(seed: number) {
   let state = seed | 0
   const random = () => {
     state = (state + 0x6d2b79f5) | 0
@@ -315,7 +316,9 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
       tab.savers.watch({
         cover: () => void (tab.covered = true),
         uncover: () => void (tab.covered = false),
-        leave: () => {
+        // Only for text that exists nowhere else, which this simulation does not combine with signing out.
+        show: (view) => log(`  ${tab.name} shows ${view} in the same window`),
+        load: () => {
           log(`  ${tab.name} leaves for the sign-in page`)
           tab.left = true
         },
