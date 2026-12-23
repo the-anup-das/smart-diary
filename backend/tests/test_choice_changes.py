@@ -148,6 +148,8 @@ def test_a_fallback_that_is_gone_by_then_is_not_used(world, ask, change, capsys)
     with pytest.raises(lr.LLMUnavailable):
         ask(world.router())
     assert set(world.hosts()) == {LOCAL}
+    out = capsys.readouterr().out
+    assert "the cloud model is not used" in out and "using the cloud model" not in out
 
 
 def test_the_servers_default_counts_for_who_has_not_chosen(world, ask):
@@ -213,6 +215,14 @@ def test_a_retry_asks_again(world, ask, change):
     with pytest.raises(lr.LLMUnavailable):
         ask(world.router())
     assert world.hosts() == [CLOUD]
+
+
+def test_a_refusal_is_final(world, ask):
+    """The OpenAI library would wait and try once more, and the choice could have changed back by then."""
+    answers = [{}, {"ai_mode": "local", "local_llm_fallback": False}, {}]
+    with pytest.raises(lr.LLMUnavailable):
+        ask(lr.get_router({}, lambda: answers.pop(0)))  # asked for the route, and before the request
+    assert world.hosts() == [] and len(answers) == 1
 
 
 def test_a_retry_goes_on_when_nothing_changed(world, ask):
