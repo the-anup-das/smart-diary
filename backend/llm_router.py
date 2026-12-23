@@ -14,14 +14,19 @@ plain text when a server rejects it (remembered per host), followed by strict pa
 Pydantic validation, one retry with the validation errors fed back, and optional business rules
 that get one correction turn before the answer is accepted anyway. When the local model fails
 and the person allowed it, the same request is repeated on the cloud model.
+
+A choice counts from the moment it is made. The person's preferences and the settings are therefore read again before every
+request that is sent: the first one, a retry, a correction and the fallback, and for each call of a decision.
 """
 from __future__ import annotations
 
 import json
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, Optional, TypeVar
 from urllib.parse import urlparse
 
 import httpx
@@ -42,10 +47,16 @@ NO_KEY = "empty"  # the SDK refuses to start without a key, and most local serve
 _RESPONSE_FORMAT_HINTS = ("response_format", "json_schema", "json_object", "structured", "not supported", "unsupported", "invalid")
 _clients: dict[tuple, OpenAI] = {}
 _json_schema_support: dict[str, bool] = {}
+_check: ContextVar[Callable[[], None] | None] = ContextVar("check", default=None)  # of the request that this thread is about to send
+_Answer = TypeVar("_Answer")
 
 
 class LLMUnavailable(Exception):
     """The configured model could not produce a usable answer."""
+
+
+class ChoiceChanged(LLMUnavailable, openai.OpenAIError):
+    """Nothing more is sent, because of what was chosen since. As an OpenAIError it passes through that library, which does not try again."""
 
 
 def _server():
@@ -206,6 +217,12 @@ def refusal(route: RouteConfig) -> str | None:
     return None
 
 
+def _check_first() -> None:
+    check = _check.get()
+    if check:
+        check()
+
+
 def _client_for(route: RouteConfig) -> OpenAI:
     refused = refusal(route)
     if refused:
@@ -216,7 +233,7 @@ def _client_for(route: RouteConfig) -> OpenAI:
         # Without an address the SDK would take the one in the environment, which may not be the one in force.
         address = route.base_url or OPENAI_BASE_URL
         client = OpenAI(api_key=route.api_key, base_url=address, timeout=route.timeout_s, max_retries=1,
-                        http_client=client_staying_at(address, timeout=route.timeout_s))
+                        http_client=client_staying_at(address, before_each=_check_first, timeout=route.timeout_s))
         _clients[key] = client
     return client
 
@@ -299,16 +316,74 @@ class StructuredResult:
         return {"provider": self.provider, "model": self.model, "fallbackUsed": self.fallback_used, "mode": self.mode}
 
 
+def _same_server(one: RouteConfig, other: RouteConfig) -> bool:
+    return (one.provider, one.base_url) == (other.provider, other.base_url)
+
+
 class LLMRouter:
-    def __init__(self, route: RouteConfig):
+    """Sends one person's requests. `preferences_now` reads their preferences again, or returns None when nothing may be sent for
+    them any more. Without it `route` is used as it is, for scripts that have no person."""
+
+    def __init__(self, route: RouteConfig, preferences_now: Callable[[], dict | None] | None = None):
         self.route = route
+        self._preferences_now = preferences_now
 
-    # ------------------------------------------------------------------ helpers
-    def _routes(self) -> list[RouteConfig]:
-        if self.route.provider == "local" and self.route.fallback_to_cloud:
-            return [self.route, cloud_route()]
-        return [self.route]
+    # ------------------------------------------------------------------ where a request may go
+    def _route_now(self) -> RouteConfig:
+        if self._preferences_now is None:
+            return self.route
+        try:
+            preferences = self._preferences_now()
+        except Exception as e:  # noqa: BLE001 - whatever the reason, it is not known what is allowed
+            raise ChoiceChanged(f"the choice of model could not be read ({type(e).__name__})") from e
+        if preferences is None:
+            raise ChoiceChanged("the AI was paused or the account was deleted meanwhile")
+        return resolve_route(preferences)
 
+    def _check_still_allowed(self, route: RouteConfig) -> None:
+        """Raises ChoiceChanged unless a request on this route may be sent now."""
+        now = self._route_now()
+        allowed = [now, cloud_route()] if now.fallback_to_cloud else [now]
+        if not any(_same_server(route, other) and not refusal(other) for other in allowed):
+            raise ChoiceChanged(f"{route.host} is no longer the choice for this request")
+
+    @contextmanager
+    def _checking(self, route: RouteConfig):
+        token = _check.set(lambda: self._check_still_allowed(route))
+        try:
+            yield
+        finally:
+            _check.reset(token)
+
+    def _fallback_from(self, route: RouteConfig, error: Exception) -> RouteConfig:
+        """The cloud route, if the fallback was allowed when the request began and still is. Otherwise raises LLMUnavailable."""
+        failure = error
+        if not isinstance(error, LLMUnavailable):
+            failure = LLMUnavailable(_describe(error, route.api_key))
+            failure.__cause__ = error
+        if not route.fallback_to_cloud:
+            raise failure
+        cloud = cloud_route()
+        try:
+            self._check_still_allowed(cloud)
+        except ChoiceChanged as reason:
+            print(f"[llm] {route.model} on {route.host} failed ({failure}), and the cloud model is not used: {reason}", flush=True)
+            raise failure
+        print(f"[llm] {route.model} on {route.host} failed ({failure}); using the cloud model for this request", flush=True)
+        return cloud
+
+    def _answer(self, ask: Callable[[RouteConfig], _Answer]) -> tuple[_Answer, RouteConfig, bool]:
+        """What `ask` returns for the route in force now or, when that fails and it is allowed, for the cloud. With it, the
+        route that answered and whether it was the fallback."""
+        route, fell_back = self._route_now(), False
+        while True:
+            try:
+                with self._checking(route):
+                    return ask(route), route, fell_back
+            except (openai.OpenAIError, LLMUnavailable) as e:
+                route, fell_back = self._fallback_from(route, e), True
+
+    # ------------------------------------------------------------------ one structured answer
     @staticmethod
     def _complete(client: OpenAI, route: RouteConfig, messages: list[dict], schema: type[BaseModel], temperature: float, max_tokens: int | None):
         """One structured request. Returns (mode, payload, usage); payload is a parsed model for 'native', else text."""
@@ -401,57 +476,43 @@ class LLMRouter:
     def structured(self, schema: type[BaseModel], messages: list[dict], *, temperature: float = 0.2, max_tokens: int | None = 2048,
                    rules: Callable[[BaseModel], list[str]] | None = None) -> StructuredResult:
         """A validated `schema` instance, from the configured model or, when allowed, the cloud fallback."""
-        try:
-            return self._structured_on(self.route, schema, messages, temperature, max_tokens, rules)
-        except LLMUnavailable as e:
-            if self.route.provider == "local" and self.route.fallback_to_cloud:
-                print(f"[llm] local model failed ({e}); using the cloud model for this request", flush=True)
-                result = self._structured_on(cloud_route(), schema, messages, temperature, max_tokens, rules)
-                result.fallback_used = True
-                return result
-            raise
+        result, _, result.fallback_used = self._answer(
+            lambda route: self._structured_on(route, schema, messages, temperature, max_tokens, rules))
+        return result
 
     def text(self, messages: list[dict], *, temperature: float = 0.7, max_tokens: int | None = None) -> tuple[str, dict, dict]:
         """Plain completion. Returns (text, usage, provenance)."""
-        failure = "no route"
-        routes = self._routes()
-        for i, route in enumerate(routes):
-            try:
-                response = _client_for(route).chat.completions.create(
-                    model=route.model, messages=messages, temperature=temperature, **({"max_tokens": max_tokens} if max_tokens else {}),
-                )
-                content = (response.choices[0].message.content or "").strip() if response.choices else ""
-                return content, usage_dict(response), {"provider": route.provider, "model": route.model, "fallbackUsed": i > 0}
-            except (openai.OpenAIError, LLMUnavailable) as e:
-                failure = _describe(e, route.api_key)
-                if i < len(routes) - 1:
-                    print(f"[llm] {route.model} on {route.host} failed ({type(e).__name__}); trying the cloud model", flush=True)
-        raise LLMUnavailable(failure)
+        response, route, fell_back = self._answer(lambda route: _client_for(route).chat.completions.create(
+            model=route.model, messages=messages, temperature=temperature, **({"max_tokens": max_tokens} if max_tokens else {}),
+        ))
+        content = (response.choices[0].message.content or "").strip() if response.choices else ""
+        return content, usage_dict(response), {"provider": route.provider, "model": route.model, "fallbackUsed": fell_back}
 
     def stream(self, messages: list[dict], *, temperature: float = 0.7, max_tokens: int | None = None) -> Iterator[str]:
-        """Token deltas. Falls back to the cloud model only when the local one fails before its first token."""
-        routes = self._routes()
-        for i, route in enumerate(routes):
-            started = False
-            try:
-                stream = _client_for(route).chat.completions.create(
-                    model=route.model, messages=messages, temperature=temperature, stream=True,
-                    **({"max_tokens": max_tokens} if max_tokens else {}),
-                )
-                for chunk in stream:
-                    delta = chunk.choices[0].delta.content if chunk.choices else None
-                    if delta:
-                        started = True
-                        yield delta
-                return
-            except (openai.OpenAIError, LLMUnavailable) as e:
-                if started or i == len(routes) - 1:
-                    raise LLMUnavailable(_describe(e, route.api_key)) from e
-                print(f"[llm] {route.model} on {route.host} failed before streaming ({type(e).__name__}); trying the cloud model", flush=True)
+        """Token deltas. Falls back to the cloud model only when the local one fails before its first token. After that token
+        nothing more is sent, so an answer that has begun is finished whatever is chosen meanwhile."""
+        def begin(route: RouteConfig) -> tuple[str | None, Iterator[str]]:
+            chunks = _client_for(route).chat.completions.create(
+                model=route.model, messages=messages, temperature=temperature, stream=True,
+                **({"max_tokens": max_tokens} if max_tokens else {}),
+            )
+            deltas = filter(None, (chunk.choices[0].delta.content if chunk.choices else None for chunk in chunks))
+            return next(deltas, None), deltas
+
+        (first, others), route, _ = self._answer(begin)
+        if first is None:
+            return
+        yield first
+        try:
+            yield from others
+        except openai.OpenAIError as e:
+            raise LLMUnavailable(_describe(e, route.api_key)) from e
 
 
-def get_router(preferences: dict | None = None) -> LLMRouter:
-    return LLMRouter(resolve_route(preferences))
+def get_router(preferences: dict | None = None, preferences_now: Callable[[], dict | None] | None = None) -> LLMRouter:
+    """The router for one person. Whoever answers a request passes `preferences_now` (preferences_store.reader), so that a
+    choice made while a model works is kept. Without it only the server's settings are read again."""
+    return LLMRouter(resolve_route(preferences), preferences_now or (lambda: preferences or {}))
 
 
 class _Probe(BaseModel):

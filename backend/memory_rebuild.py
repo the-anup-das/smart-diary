@@ -135,8 +135,10 @@ class _Rebuild:
                 raise _Stopped("the memory store cannot be reached.")
             return
         memory = memory_service.open_memory(preferences)
-        problem = memory_service.storing_problem(memory, text, preferences)
+        with memory_service.asking(self._may_go_on):
+            problem = memory_service.storing_problem(memory, text, preferences)
         if problem:
+            self._may_go_on()  # says it better if something was changed meanwhile
             raise _Stopped(problem)
         self.embedder, self.made_for = memory.embedder, memory.made_for
 
@@ -155,7 +157,7 @@ class _Rebuild:
         def read() -> memory_service.Turn | None:
             preferences = self._may_go_on()
             text, day = self._read(entry_id)
-            return memory_service.Turn(text, day, preferences, self.embedder) if text else None
+            return memory_service.Turn(text, day, preferences, self.embedder, self._may_go_on) if text else None
 
         try:
             return memory_service.store_entry(self.user_id, read)

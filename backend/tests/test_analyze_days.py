@@ -39,7 +39,7 @@ def ingested(monkeypatch):
 @pytest.fixture()
 def fake_llm(monkeypatch, ingested):
     router = FakeRouter(LOCAL)
-    monkeypatch.setattr(analyze, "get_router", lambda prefs=None: router)
+    monkeypatch.setattr(analyze, "get_router", lambda *args: router)
     monkeypatch.setattr(analyze, "resolve_route", lambda prefs=None: router.route)
     return router
 

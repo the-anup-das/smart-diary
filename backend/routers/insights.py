@@ -15,6 +15,7 @@ import builtins  # the endpoint parameter is named `range`, which shadows the bu
 from wellbeing import WELLBEING_AXES, RUMINATION_TO_CALM, average_axes
 
 from llm_router import LLMUnavailable, get_router
+from preferences_store import reader
 
 router = APIRouter()
 
@@ -481,7 +482,7 @@ def get_weekly_review(
         digest_lines.append(f"### {day} ({mood}){f' — topics: {topics}' if topics else ''}\n{text}")
 
     try:
-        result = get_router(prefs).structured(
+        result = get_router(prefs, reader(db, user_id)).structured(
             WeeklyReviewSchema,
             [
                 {"role": "system", "content": (

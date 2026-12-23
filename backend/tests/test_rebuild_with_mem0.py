@@ -10,6 +10,7 @@ import memory_rebuild
 import memory_service
 import models
 import server_settings
+from preferences_store import reader
 from tests.in_process_memory import facts, fill, install, size
 
 ME = "user-1"
@@ -291,16 +292,16 @@ def test_a_database_that_stops_answering_is_said_rightly_at_every_point(mem0, di
 
 @pytest.mark.parametrize("change, stored", [("another embedder", True), ("paused", False), ("switched to local", True), ("no key", False), ("account gone", False)])
 def test_an_ordinary_entry_that_waited_uses_what_is_chosen_then(mem0, diary, monkeypatch, change, stored):
-    from routers import analyze
-    monkeypatch.setattr(analyze, "SessionLocal", diary.new_session)
     monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://box:8080/v1")
     used = []
     opened = memory_service.open_memory
     monkeypatch.setattr(memory_service, "open_memory", lambda preferences=None: used.append(preferences) or opened(preferences))
     lock, answers = memory_service._person(ME).lock, []
     lock.acquire()
+    with diary.new_session() as db:
+        preferences_now = reader(db, ME, unless_paused=True)
     thread = threading.Thread(target=lambda: answers.append(
-        memory_service.ingest_diary_entry(ME, "first", "2026-12-01", {}, lambda: analyze._preferences_now(ME))))
+        memory_service.ingest_diary_entry(ME, "first", "2026-12-01", {}, preferences_now)))
     thread.start()
     CHANGES[change][0](diary, monkeypatch)
     lock.release()

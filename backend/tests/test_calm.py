@@ -54,7 +54,7 @@ def client(db_session, monkeypatch):
     app.include_router(calm.router)
     app.dependency_overrides[get_db] = lambda: db_session
     app.dependency_overrides[verify_session] = lambda: TEST_USER
-    monkeypatch.setattr(calm, "_safe_memories", lambda user_id, text, preferences: "")
+    monkeypatch.setattr(calm, "_safe_memories", lambda *args: "")
     return TestClient(app)
 
 
@@ -86,7 +86,7 @@ def _add_analyzed_entry(db, level="high", content_hash="hash-1"):
 
 
 def _fake_builder(calls):
-    def build(entry_text, energy=None, memories="", preferences=None):
+    def build(entry_text, energy=None, memories="", preferences=None, router=None):
         calls.append({"text": entry_text, "energy": energy, "preferences": preferences})
         return dict(FAKE_PLAN), {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
     return build
@@ -296,7 +296,7 @@ def test_build_reset_plan_pads_and_normalises(monkeypatch):
             assert "USER'S CUSTOM INSTRUCTIONS: be brief" in messages[0]["content"]
             return StructuredResult(FakeParsed(), {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}, "cloud", "fake-model")
 
-    monkeypatch.setattr(calm, "get_router", lambda prefs=None: FakeRouter())
+    monkeypatch.setattr(calm, "get_router", lambda *args: FakeRouter())
     plan, usage = calm.build_reset_plan(
         "text",
         energy={"rumination_level": "high", "controllables": [{"item": "prep"}]},
@@ -367,7 +367,7 @@ def test_export_and_import_round_trip_calm_sessions(db_session, monkeypatch):
     app.include_router(calm.router)
     app.dependency_overrides[get_db] = lambda: db_session
     app.dependency_overrides[verify_session] = lambda: TEST_USER
-    monkeypatch.setattr(calm, "_safe_memories", lambda user_id, text, preferences: "")
+    monkeypatch.setattr(calm, "_safe_memories", lambda *args: "")
     api = TestClient(app)
 
     _add_analyzed_entry(db_session)
@@ -401,7 +401,7 @@ def test_export_and_import_round_trip_calm_sessions(db_session, monkeypatch):
 def test_the_memory_is_searched_with_the_persons_own_choice_of_model(monkeypatch):
     """Whether anything is sent depends on it, and the list of hosts in Settings goes by it."""
     import memory_service
-    asked = []
+    asked, now = [], lambda: {"ai_mode": "local"}
     monkeypatch.setattr(memory_service, "search_memories", lambda **options: asked.append(options) or "facts")
-    assert calm._safe_memories(TEST_USER, "x" * 500, {"ai_mode": "local"}) == "facts"
-    assert asked == [{"user_id": TEST_USER, "query": "x" * 400, "limit": 5, "preferences": {"ai_mode": "local"}}]
+    assert calm._safe_memories(TEST_USER, "x" * 500, {"ai_mode": "local"}, now) == "facts"
+    assert asked == [{"user_id": TEST_USER, "query": "x" * 400, "limit": 5, "preferences": {"ai_mode": "local"}, "preferences_now": now}]

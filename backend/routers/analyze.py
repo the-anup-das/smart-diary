@@ -5,11 +5,11 @@ from sqlalchemy.orm.attributes import flag_modified
 from datetime import datetime
 from pydantic import BaseModel, Field
 from typing import Literal
-from database import SessionLocal, get_db
+from database import get_db
 import models
 import days
 import server_settings
-from preferences_store import prune_daily_keys
+from preferences_store import prune_daily_keys, reader
 from .auth import verify_session
 import os
 import re
@@ -117,14 +117,6 @@ def _build_response(feedback, cached: bool = False, fallback_used: bool = False)
     }
 
 
-def _preferences_now(user_id: str) -> dict | None:
-    """For the thread that stores the entry in the memory, which may have to wait. None if the account is gone or the AI is paused."""
-    with SessionLocal() as db:
-        user = db.get(models.User, user_id)
-        preferences = (user.preferences or {}) if user else {"pause_ai": True}
-    return None if preferences.get("pause_ai") else preferences
-
-
 class AnalyzeRequest(BaseModel):
     date: str | None = None  # the writer's local day
 
@@ -176,7 +168,8 @@ def analyze_entry(payload: AnalyzeRequest | None = None, user_id: str = Depends(
     vocab_stats = _compute_vocab_stats(user_id, raw_text, entry.id, db)
     
     try:
-        parsed, usage, meta = perform_ai_analysis(raw_text, preferences)
+        preferences_now = reader(db, user_id, unless_paused=True)
+        parsed, usage, meta = perform_ai_analysis(raw_text, preferences, get_router(preferences, preferences_now))
         print(f"Parsed analysis successfully: {parsed.sentiment} (Tokens: {usage['total_tokens']}, {meta['provider']}/{meta['model']})", flush=True)
         
         # Process Micro-actions persistence
@@ -313,7 +306,7 @@ def analyze_entry(payload: AnalyzeRequest | None = None, user_id: str = Depends(
         # Trigger background memory ingestion
         threading.Thread(
             target=ingest_diary_entry,
-            args=(user_id, raw_text, entry.entry_day, preferences, lambda: _preferences_now(user_id)),
+            args=(user_id, raw_text, entry.entry_day, preferences, preferences_now),
             daemon=True
         ).start()
 
@@ -389,7 +382,7 @@ def get_intentions(
         system_instruction += f" Where relevant, weave in these unresolved thoughts/tasks the user has been carrying: {', '.join(loop_texts)}."
 
     try:
-        result = get_router(prefs).structured(
+        result = get_router(prefs, reader(db, user_id)).structured(
             DailyIntentionsSchema,
             [{"role": "system", "content": system_instruction}],
             temperature=0.7,

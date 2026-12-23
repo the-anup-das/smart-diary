@@ -9,7 +9,9 @@ from database import get_db
 from models import Decision, User
 from routers.auth import verify_session
 from skills.decision_agent import run_decision_agent
+from llm_router import get_router
 from memory_service import search_memories
+from preferences_store import reader
 
 router = APIRouter(tags=["decisions"])
 
@@ -81,8 +83,9 @@ def run_agent_simulation(decision_id: str, request: AgentSimulationRequest, user
         raise HTTPException(status_code=404, detail="Decision not found")
         
     preferences = (db.query(User).filter(User.id == user_id).first() or User()).preferences or {}
+    preferences_now = reader(db, user_id)
     # Search mem0 for long-term memories relevant to this decision topic
-    memories = search_memories(user_id=user_id, query=decision.topic, limit=10, preferences=preferences)
+    memories = search_memories(user_id=user_id, query=decision.topic, limit=10, preferences=preferences, preferences_now=preferences_now)
     if memories:
         print(f"[Decisions] Injecting {len(memories.splitlines())} memory lines for user {user_id}", flush=True)
     
@@ -92,7 +95,7 @@ def run_agent_simulation(decision_id: str, request: AgentSimulationRequest, user
         context=request.context,
         user_input=f"I need help with this decision. Current options: {decision.options}",
         memories=memories,
-        preferences=preferences,
+        router=get_router(preferences, preferences_now),
     )
     
     # Parse the clean JSON string into a dict for DB storage

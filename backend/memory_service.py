@@ -19,13 +19,15 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable
 
 import server_settings
 from addresses import usable_address
 from http_clients import client_staying_at
-from llm_router import NO_KEY, OPENAI_BASE_URL, is_openai, refusal, resolve_route, without_keys
+from llm_router import NO_KEY, OPENAI_BASE_URL, ChoiceChanged, is_openai, refusal, resolve_route, without_keys
 
 # mem0 reads this when it is imported, and sends usage statistics to its makers unless it is off.
 os.environ.setdefault("MEM0_TELEMETRY", "false")
@@ -138,8 +140,10 @@ def open_memory(preferences: dict | None = None) -> OpenMemory | None:
         os.environ.pop("OPENROUTER_API_KEY", None)
         try:
             client = Memory.from_config(config)
-            for part in (client.llm, client.embedding_model):  # mem0 makes these itself, and they would follow every redirect
-                part.client = part.client.with_options(http_client=client_staying_at(str(part.client.base_url)))
+            # mem0 makes these itself. They would follow every redirect, and try again whatever was chosen meanwhile.
+            for part, kind, check in ((client.llm, "llm", _check_model), (client.embedding_model, "embedder", _check_embedder)):
+                made_for = config[kind]["config"]["openai_base_url"]
+                part.client = part.client.with_options(http_client=client_staying_at(made_for, before_each=partial(check, made_for)))
             _memory_clients[key] = client
         except Exception as e:  # noqa: BLE001
             print(f"[MemoryService] Failed to initialize mem0: {_without_our_keys(e)}", flush=True)
@@ -175,6 +179,52 @@ def not_sent(preferences: dict | None = None, searching: bool = False) -> str | 
     if (is_openai(address) and not key) or (refusal(route) and not searching):
         return "no cloud model is configured on this server."
     return None
+
+
+# ── Before every request ────────────────────────────────────────────────────
+
+_preferences_now: ContextVar[Callable[[], dict | None] | None] = ContextVar("preferences_now", default=None)  # of whose entry is being sent
+
+
+@contextmanager
+def asking(preferences_now: Callable[[], dict | None]):
+    """What this thread sends in the block is somebody's entry. `preferences_now` is asked before every request, and the request is
+    not sent if it returns None or fails."""
+    token = _preferences_now.set(preferences_now)
+    try:
+        yield
+    finally:
+        _preferences_now.reset(token)
+
+
+def _asked() -> dict | None:
+    """The preferences of the person whose entry is being sent, as they are now, or None if no entry is."""
+    ask = _preferences_now.get()
+    if ask is None:
+        return None
+    try:
+        preferences = ask()
+    except Exception as e:  # noqa: BLE001 - a rebuild says with one why it has to stop
+        raise ChoiceChanged(f"it is not known whether this may still be sent ({type(e).__name__})") from e
+    if preferences is None:
+        raise ChoiceChanged("the AI was paused or the account was deleted meanwhile")
+    return preferences
+
+
+def _check_model(address: str) -> None:
+    preferences = _asked()
+    if preferences is None:  # a test of the model, without any text of the diary
+        return
+    route = resolve_route(preferences)
+    if refusal(route) or (route.base_url or OPENAI_BASE_URL) != address:
+        raise ChoiceChanged("another model was chosen meanwhile")
+
+
+def _check_embedder(address: str) -> None:
+    _asked()
+    in_force, key = server_settings.current().embedder_endpoint()  # the server's, whatever a person chose
+    if (in_force or OPENAI_BASE_URL) != address or (is_openai(address) and not key):
+        raise ChoiceChanged("another embedding model was chosen meanwhile")
 
 
 class _LossFilter(logging.Filter):
@@ -225,6 +275,7 @@ class Turn:
     day: str
     preferences: dict | None
     embedder: tuple | None = None  # the only one it may be stored for
+    preferences_now: Callable[[], dict | None] | None = None  # asked again before every request; without it `preferences` holds on
 
 
 class EmbedderChanged(Exception):
@@ -243,7 +294,7 @@ def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferenc
     """
     def read() -> Turn | None:
         latest = preferences_now() if preferences_now else preferences or {}
-        return None if latest is None else Turn(entry_text, entry_date, latest)
+        return None if latest is None else Turn(entry_text, entry_date, latest, preferences_now=preferences_now)
 
     return bool(store_entry(user_id, read))
 
@@ -284,7 +335,7 @@ def _ingest(user_id: str, turn: Turn, already: set | None) -> bool:
 
     try:
         messages = [{"role": "user", "content": turn.text}]
-        with _loss_filter.noted() as losses:
+        with _loss_filter.noted() as losses, asking(turn.preferences_now or (lambda: turn.preferences or {})):
             result = memory.mem0.add(messages, user_id=user_id, metadata={"date": turn.day})
         if losses:
             print(f"[MemoryService] Failed to ingest entry: {_without_our_keys('; '.join(losses))}", flush=True)
@@ -343,10 +394,12 @@ def _resize(store, size: int) -> bool:
     return True
 
 
-def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict | None = None) -> str:
+def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict | None = None,
+                    preferences_now: Callable[[], dict | None] | None = None) -> str:
     """
     Searches the memory store for facts relevant to a decision topic.
     Returns a formatted string ready to inject into the agent prompt.
+    `preferences_now` is asked before every request, as in Turn.
     """
     if is_off():
         return ""
@@ -360,12 +413,13 @@ def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict 
     
     try:
         # mem0 changed its API: older releases take user_id=, newer ones want filters={"user_id": ...}.
-        try:
-            results = memory.search(query, user_id=user_id, limit=limit)
-        except (ValueError, TypeError) as api_change:
-            if "filters" not in str(api_change):
-                raise
-            results = memory.search(query, filters={"user_id": user_id}, limit=limit)
+        with asking(preferences_now or (lambda: preferences or {})):
+            try:
+                results = memory.search(query, user_id=user_id, limit=limit)
+            except (ValueError, TypeError) as api_change:
+                if "filters" not in str(api_change):
+                    raise
+                results = memory.search(query, filters={"user_id": user_id}, limit=limit)
         memories = results.get("results", [])
         
         if not memories:

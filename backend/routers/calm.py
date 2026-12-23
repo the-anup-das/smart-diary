@@ -131,6 +131,7 @@ SYSTEM_PROMPT = (
 )
 
 from llm_router import LLMRouter, get_router
+from preferences_store import reader
 
 
 def _strip_html(html: str) -> str:
@@ -187,11 +188,11 @@ def build_reset_plan(entry_text: str, energy: Optional[dict] = None, memories: s
     return plan, dict(result.usage)
 
 
-def _safe_memories(user_id: str, text: str, preferences: dict) -> str:
+def _safe_memories(user_id: str, text: str, preferences: dict, preferences_now) -> str:
     """Long-term memories relevant to the entry, or an empty string if the memory store is unavailable."""
     try:
         from memory_service import search_memories
-        return search_memories(user_id=user_id, query=text[:400], limit=5, preferences=preferences)
+        return search_memories(user_id=user_id, query=text[:400], limit=5, preferences=preferences, preferences_now=preferences_now)
     except Exception as e:
         print(f"[Calm] Memory lookup skipped: {e}", flush=True)
         return ""
@@ -307,9 +308,10 @@ def create_calm_session(data: SessionCreate, user_id: str = Depends(verify_sessi
             if prior and prior.plan:
                 plan, personalized = dict(prior.plan), True
             else:
-                memories = _safe_memories(user_id, raw_text, prefs)
+                preferences_now = reader(db, user_id, unless_paused=True)
+                memories = _safe_memories(user_id, raw_text, prefs, preferences_now)
                 try:
-                    plan, usage = build_reset_plan(raw_text, energy, memories, prefs)
+                    plan, usage = build_reset_plan(raw_text, energy, memories, prefs, get_router(prefs, preferences_now))
                     personalized = True
                 except Exception as e:
                     print(f"[Calm] Plan generation failed, using the generic script: {e}", flush=True)

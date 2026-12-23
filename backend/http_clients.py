@@ -18,12 +18,19 @@ def same_name(start: httpx.URL, target: httpx.URL) -> bool:
     return target.host == start.host and (target.scheme == "https" or start.scheme != "https")
 
 
-def client_staying_at(address: str, may_follow: Callable[[httpx.URL, httpx.URL], bool] = same_name, **options) -> httpx.Client:
-    """A client as the OpenAI library makes it, for requests to one address. `may_follow` decides about every redirect."""
+def client_staying_at(address: str, may_follow: Callable[[httpx.URL, httpx.URL], bool] = same_name,
+                      before_each: Callable[[], None] | None = None, **options) -> httpx.Client:
+    """A client as the OpenAI library makes it, for requests to one address. `may_follow` decides about every redirect.
+
+    `before_each` is called before anything is sent, also when the OpenAI library tries again by itself. It raises to stop that;
+    an OpenAIError is not tried again.
+    """
     start, reported = httpx.URL(address), set()
 
     def stay(request: httpx.Request) -> None:  # runs before each request, also before one that follows a redirect
         if may_follow(start, request.url):
+            if before_each:
+                before_each()
             return
         target = _origin(request.url)
         if target not in reported:

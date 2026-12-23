@@ -154,7 +154,7 @@ def test_chat_knows_the_viewers_day_and_the_week_before_it(client, db_session, m
         prompts.append(messages[0]["content"])
         yield "ok"
 
-    monkeypatch.setattr(chat, "get_router", lambda prefs=None: SimpleNamespace(stream=stream))
+    monkeypatch.setattr(chat, "get_router", lambda *args: SimpleNamespace(stream=stream))
     monkeypatch.setattr(chat, "search_memories", lambda **kwargs: "")
 
     def ask(**body):
@@ -174,7 +174,7 @@ def test_chat_shows_and_prompts_with_the_entry_day(client, db_session, monkeypat
         prompts.append(messages[0]["content"])
         yield "ok"
 
-    monkeypatch.setattr(chat, "get_router", lambda prefs=None: SimpleNamespace(stream=stream))
+    monkeypatch.setattr(chat, "get_router", lambda *args: SimpleNamespace(stream=stream))
     monkeypatch.setattr(chat, "search_memories", lambda **kwargs: "")
     response = client.post("/api/chat", json={"question": "How was my walk?"})
     source = json.loads(response.text.split("\n", 1)[0])["sources"][0]
@@ -185,7 +185,7 @@ def test_chat_shows_and_prompts_with_the_entry_day(client, db_session, monkeypat
 @pytest.mark.parametrize("body, day", [({"date": LOCAL_DAY}, LOCAL_DAY), ({}, UTC_DAY)])
 def test_calm_session_attaches_to_the_entry_of_the_sent_day(client, db_session, monkeypatch, body, day):
     written = {d: _entry(db_session, d).id for d in (UTC_DAY, LOCAL_DAY)}
-    monkeypatch.setattr(calm, "_safe_memories", lambda user_id, text, preferences: "")
+    monkeypatch.setattr(calm, "_safe_memories", lambda *args: "")
     monkeypatch.setattr(calm, "build_reset_plan", lambda *args: (dict(calm.GENERIC_PLAN), {}))
     session = client.post("/api/calm/sessions", json=body).json()["session"]
     assert session["entryId"] == written[day]
@@ -219,7 +219,7 @@ def test_weekly_review_names_entry_days_and_keeps_preferences_changed_meanwhile(
     _moved_entry(db_session)
     _entry(db_session, "2026-12-22")
     router = _ReviewRouter(db_session)
-    monkeypatch.setattr(insights, "get_router", lambda prefs=None: router)
+    monkeypatch.setattr(insights, "get_router", lambda *args: router)
 
     assert client.get("/api/insights/weekly-review").status_code == 200
 
@@ -237,7 +237,7 @@ def test_weekly_review_without_a_model_shows_a_calm_message(client, db_session, 
     def structured(*args, **kwargs):
         raise LLMUnavailable("connection refused")
 
-    monkeypatch.setattr(insights, "get_router", lambda prefs=None: SimpleNamespace(structured=structured))
+    monkeypatch.setattr(insights, "get_router", lambda *args: SimpleNamespace(structured=structured))
     response = client.get("/api/insights/weekly-review")
     assert response.status_code == 503
     assert response.json()["detail"] == "The AI model is not available right now. Try again in a moment."
@@ -274,7 +274,7 @@ def test_timeline_and_weekly_review_run_in_entry_day_order(client, db_session, m
     _entry(db_session, "2026-12-22", date=datetime(2026, 12, 18, 12))   # the later day has the earlier timestamp
     _entry(db_session, "2026-12-20", date=datetime(2026, 12, 21, 12))
     router = _ReviewRouter(db_session)
-    monkeypatch.setattr(insights, "get_router", lambda prefs=None: router)
+    monkeypatch.setattr(insights, "get_router", lambda *args: router)
 
     timeline = client.get("/api/insights?range=week").json()["timeline"]
     assert [t["date"] for t in timeline] == ["2026-12-20", "2026-12-22"]

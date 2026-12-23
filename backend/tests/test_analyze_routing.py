@@ -64,7 +64,7 @@ def client(db_session, monkeypatch):
 
 
 def _use(monkeypatch, router: FakeRouter):
-    monkeypatch.setattr(analyze, "get_router", lambda prefs=None: router)
+    monkeypatch.setattr(analyze, "get_router", lambda *args: router)
     monkeypatch.setattr(analyze, "resolve_route", lambda prefs=None: router.route)
     return router
 

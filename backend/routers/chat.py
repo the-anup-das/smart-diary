@@ -24,6 +24,7 @@ import json
 import os
 import re
 from llm_router import LLMUnavailable, get_router
+from preferences_store import reader
 
 router = APIRouter()
 
@@ -156,10 +157,11 @@ def chat_with_diary(payload: ChatRequest, user_id: str = Depends(verify_session)
 
     user = db.query(models.User).filter(models.User.id == user_id).first()
     preferences = (user.preferences if user else None) or {}
-    llm = get_router(preferences)
+    preferences_now = reader(db, user_id)
+    llm = get_router(preferences, preferences_now)
 
     # 1. Long-term semantic memories (empty string if Qdrant is unavailable)
-    memory_context = search_memories(user_id=user_id, query=question, limit=8, preferences=preferences)
+    memory_context = search_memories(user_id=user_id, query=question, limit=8, preferences=preferences, preferences_now=preferences_now)
 
     # 2. Grounding excerpts from actual entries
     entries = _retrieve_entries(question, user_id, db, day if payload.date else None)
