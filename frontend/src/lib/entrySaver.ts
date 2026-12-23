@@ -17,6 +17,8 @@ export type SaverEvent =
   | { status: "conflict"; kind: "theirs" | "both" }
   /** Someone else has signed in and the text is stored for its writer: the page has to go. */
   | { status: "replaced" }
+  /** The server is older than the page, so nothing is sent to it. */
+  | { status: "outdated" }
 
 /** An open editor. The saver reads its text and changes it when another version has to be added. */
 export type Page = {
@@ -25,7 +27,8 @@ export type Page = {
   onEvent: (event: SaverEvent) => void
 }
 
-export type ServerEntry = { id: string | null; version: number; content: string }
+/** `version` is null when the server does not know versions. */
+export type ServerEntry = { id: string | null; version: number | null; content: string }
 export type EntrySaver = ReturnType<typeof createEntrySaver>
 
 const SAVE_DELAY_MS = 1500
@@ -38,18 +41,19 @@ const MAX_PENDING = 5
 const lastCommon = (earlier: string[], theirs: string) => earlier.findLast((sent) => includesText(theirs, sent))
 
 /** True when the draft was written on a newer version than this answer, which was slow to arrive. */
-const isAhead = (draft: Draft, server: { version: number }) => (draft.baseVersion ?? 0) > server.version
+const isAhead = (draft: Draft, server: { version: number | null }) =>
+  server.version !== null && (draft.baseVersion ?? 0) > server.version
 
 /** The text to open a day with, given the draft this device kept for it. */
 export function openingText(
   draft: Draft | undefined,
-  server: { content: string; version: number },
+  server: { content: string; version: number | null },
 ): { content: string; restored: boolean } {
   if (!draft || draft.content === server.content) return { content: server.content, restored: false }
   if (isAhead(draft, server)) return { content: draft.content, restored: true }
   // The server holds the text the draft was written on, or one sent on the way to it, so the draft is simply newer.
   const isNewer =
-    draft.baseVersion === server.version ||
+    (draft.baseVersion !== null && draft.baseVersion === server.version) ||
     draft.base === server.content ||
     draft.pending?.includes(server.content)
   if (isNewer) return { content: draft.content, restored: true }
@@ -251,7 +255,9 @@ export function createEntrySaver(opts: {
 
       lastFailed = true
       if (result.status === "failed" && result.reason === "http_422") refusedText = sent
-      emit({ status: result.status === "unauthorized" ? "unauthorized" : "failed", stored: keep() })
+      const stored = keep()
+      if (result.status === "unauthorized") emit({ status: "unauthorized", stored })
+      else emit({ status: "failed", stored })
       return result
     }
   }
@@ -291,7 +297,8 @@ export function createEntrySaver(opts: {
       const draft = readDrafts(store)[day]
       let restored = false
       if (server) {
-        loaded = true
+        // Without a version, the day is loaded again until it has one.
+        loaded = server.version !== null
         page.showText(server.content)
         const opening = openingText(draft, server)
         restored = opening.restored
@@ -305,7 +312,7 @@ export function createEntrySaver(opts: {
         }
         entryId = server.id
         if (!draft || !isAhead(draft, server)) {
-          version = server.version
+          version = server.version ?? 0
           baseText = server.content
         }
       } else {
@@ -377,6 +384,8 @@ export function createEntrySaver(opts: {
     /** True for an untouched page whose day could not be loaded. */
     needsLoad: () => page !== null && !loaded && !running && !lastFailed && !isDirty(),
     version: () => version,
+    /** True when this is the server's text as last seen. */
+    isServerText: (content: string) => content === baseText,
 
     /** The day turned out to be another person's: their server text is not what ours was written on. */
     forgetServer() {

@@ -51,6 +51,10 @@ describe("saveEntry", () => {
     expect(signal).toBeInstanceOf(AbortSignal)
   })
 
+  it("recognises a server from before entries had versions", async () => {
+    expect(await saveEntry(input, respond(200, { success: true, id: "e1" }))).toEqual({ status: "failed", reason: "outdated_server" })
+  })
+
   it("reports failed for a server error and for a network error", async () => {
     expect(await saveEntry(input, respond(502, {}))).toEqual({ status: "failed", reason: "http_502" })
     const down = (async () => {

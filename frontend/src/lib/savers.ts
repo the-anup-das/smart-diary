@@ -1,6 +1,6 @@
 import { identifyUser, rememberedUser, USER_KEY } from "./currentUser"
 import { adoptUnownedDrafts, draftsOf, readDrafts, type KeyValueStore } from "./drafts"
-import { createEntrySaver, type EntrySaver, type Page } from "./entrySaver"
+import { createEntrySaver, type EntrySaver, type Page, type ServerEntry } from "./entrySaver"
 import { loadEntry, type LoadResult } from "./loadEntry"
 import { saveEntry, type SaveInput, type SaveResult } from "./saveEntry"
 
@@ -31,7 +31,7 @@ export function createSavers(opts: {
   remembered?: () => string | null
   store?: KeyValueStore
 } = {}) {
-  const { save = saveEntry, load = loadEntry, store } = opts
+  const { save = saveEntry, store } = opts
   const remembered = opts.remembered ?? (() => rememberedUser(store))
   const askServer = opts.identify ?? (() => identifyUser(undefined, store))
 
@@ -42,6 +42,31 @@ export function createSavers(opts: {
   let identifying: Promise<string | null> | null = null
   let running: Promise<void> | null = null
   let started = false
+  // A server from before entries had versions replaces a day with whatever it is sent. So nothing
+  // is sent until an answer has shown a version, and again after anything that could mean that
+  // the server was replaced meanwhile.
+  let server: "unknown" | "current" | "outdated" = "unknown"
+
+  async function load(day: string): Promise<LoadResult> {
+    const result = await (opts.load ?? loadEntry)(day)
+    if (result.status === "loaded") server = "current"
+    else if (result.status === "outdated") tellOutdated()
+    else if (result.status === "failed") doubtServer()
+    return result
+  }
+
+  function doubtServer() {
+    if (server === "current") server = "unknown"
+  }
+
+  function tellOutdated() {
+    if (server === "outdated") return
+    server = "outdated"
+    for (const { page, entry } of pages) if (entry) page.onEvent({ status: "outdated" })
+  }
+
+  const asEntry = (result: LoadResult): ServerEntry | null =>
+    result.status === "loaded" ? result : result.status === "outdated" ? { ...result, version: null } : null
 
   const find = (owner: string | null, day: string) => entries.find((e) => e.owner === owner && e.day === day)
 
@@ -57,7 +82,18 @@ export function createSavers(opts: {
         save: async (input) => {
           if (entry.owner === null) return { status: "failed", reason: "unknown_user" }
           if (entry.owner !== remembered()) return { status: "unauthorized" }
+          if (server !== "current") {
+            const { status } = await load(entry.day)
+            if (status === "unauthorized") void identify()
+            if (status === "outdated") return { status: "failed", reason: "outdated_server" }
+            if (status !== "loaded") return status === "failed" ? { status, reason: "network" } : { status }
+          }
           const result = await save({ ...input, userId: entry.owner })
+          if (result.status === "saved" || result.status === "conflict") server = "current"
+          if (result.status === "failed") {
+            if (result.reason === "outdated_server") tellOutdated()
+            else doubtServer()
+          }
           // The session ended, or someone else has signed in.
           if (result.status === "unauthorized") void identify()
           return result
@@ -152,9 +188,14 @@ export function createSavers(opts: {
         settle(entry)
       } else if (saver.needsLoad()) {
         if (owner === null) return
-        const server = await load(entry.day)
+        const answer = asEntry(await load(entry.day))
         const open = [...pages].find((p) => p.entry === entry)
-        if (server.status === "loaded" && open && saver.needsLoad()) saver.open(open.page, server)
+        if (!answer || !open || !saver.needsLoad()) return
+        if (answer.version !== null) saver.open(open.page, answer)
+        else if (!saver.isServerText(answer.content)) {
+          saver.open(open.page, answer)
+          open.page.onEvent({ status: "outdated" })
+        }
       } else if (saver.needsRetry()) {
         await saver.flush({ quiet: true })
       }
@@ -197,6 +238,7 @@ export function createSavers(opts: {
       const attach = (entry: Entry) => {
         view.entry = entry
         entry.saver.attach(page)
+        if (server === "outdated") page.onEvent({ status: "outdated" })
         tellPages()
       }
       const existing = find(remembered(), day)
@@ -205,7 +247,7 @@ export function createSavers(opts: {
         const before = remembered()
         void Promise.all([identify(), load(day)]).then(async ([owner, answer]) => {
           // The day may have been loaded for the person who was signed in before.
-          const server = before === null || before === owner ? answer : await load(day)
+          const result = before === null || before === owner ? answer : await load(day)
           if (closed) return
           const waiting = find(owner, day)
           if (waiting) return attach(waiting)
@@ -213,8 +255,9 @@ export function createSavers(opts: {
           const seen = mergedAway.findIndex((m) => m.owner === owner && m.day === day)
           if (seen >= 0) mergedAway.splice(seen, 1)
           // Text is not shown before it is known whose it is. The page is loaded again once it is.
-          view.entry.saver.open(page, server.status === "loaded" && owner !== null ? server : null, seen >= 0)
-          if (server.status === "unauthorized" && !view.entry.saver.isDirty()) {
+          view.entry.saver.open(page, owner !== null ? asEntry(result) : null, seen >= 0)
+          if (result.status === "outdated") page.onEvent({ status: "outdated" })
+          if (result.status === "unauthorized" && !view.entry.saver.isDirty()) {
             page.onEvent({ status: "unauthorized", stored: true })
           }
           tellPages()
@@ -242,7 +285,10 @@ export function createSavers(opts: {
       started = true
       void retry()
       setInterval(retry, RETRY_EVERY_MS)
-      window.addEventListener("online", retry)
+      window.addEventListener("online", () => {
+        doubtServer()
+        void retry()
+      })
       window.addEventListener("pagehide", leave)
       // Another tab signed somebody in.
       window.addEventListener("storage", (event) => {
@@ -250,7 +296,10 @@ export function createSavers(opts: {
       })
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") leave()
-        else void retry()
+        else {
+          doubtServer()
+          void retry()
+        }
       })
     },
   }

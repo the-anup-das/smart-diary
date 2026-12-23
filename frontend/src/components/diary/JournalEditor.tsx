@@ -64,8 +64,12 @@ const REFLECTING_MESSAGES = [
 const NOTICES = {
   conflict: "This day was also edited on another device. Both versions are on the page, the other one first.",
   restored: "Unsaved text from this device was restored.",
+  outdated: "This page is newer than the server. Reload it. What you write is kept on this device.",
   loadFailed: "Could not load this day from the server. Anything you write is kept on this device.",
 }
+
+type Notice = keyof typeof NOTICES
+const withoutServerNotice = (notice: Notice | null) => (notice === "loadFailed" || notice === "outdated" ? null : notice)
 
 export function JournalEditor({ entryDate = null }: { entryDate?: string | null }) {
   const isOnline = useNetworkStatus()
@@ -76,7 +80,7 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
   const [isBackdate] = React.useState(() => day !== localDay())
   const [loading, setLoading] = React.useState(true)
   const [saveState, setSaveState] = React.useState<SaveState | null>(null)
-  const [notice, setNotice] = React.useState<keyof typeof NOTICES | null>(null)
+  const [notice, setNotice] = React.useState<Notice | null>(null)
   const [otherDays, setOtherDays] = React.useState<OtherDays>({ count: 0, unstored: false })
   const openDayRef = React.useRef<OpenDay | null>(null)
   const textKeptRef = React.useRef(true)
@@ -266,15 +270,19 @@ export function JournalEditor({ entryDate = null }: { entryDate?: string | null 
         window.location.assign("/")
         return
       }
+      if (event.status === "outdated") {
+        setNotice("outdated")
+        return
+      }
       if ("stored" in event) {
         textKeptRef.current = event.stored
-        // It says that the text is kept on this device.
-        if (!event.stored) setNotice(current => (current === "loadFailed" ? null : current))
+        // They say that the text is kept on this device.
+        if (!event.stored) setNotice(withoutServerNotice)
       }
       if (event.status === "saving") completionIndexRef.current?.learn(editor.getText())
       if (event.status === "saved") {
         setCurrentEntryId(event.id)
-        setNotice(current => (current === "loadFailed" ? null : current))
+        setNotice(withoutServerNotice)
         // Text typed during the save has its own save coming.
         if (openDayRef.current?.saver()?.isDirty()) return
       }

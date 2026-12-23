@@ -1,5 +1,7 @@
 export type LoadResult =
   | { status: "loaded"; id: string | null; version: number; content: string }
+  /** The server is from before entries had versions, so it would replace a day without asking. */
+  | { status: "outdated"; id: string | null; content: string }
   | { status: "unauthorized" }
   | { status: "failed" }
 
@@ -13,8 +15,9 @@ export async function loadEntry(day: string, fetchImpl: typeof fetch = fetch): P
     })
     if (res.status === 401) return { status: "unauthorized" }
     const body = await res.json()
-    if (!res.ok || typeof body?.content !== "string" || typeof body.version !== "number") return { status: "failed" }
-    return { status: "loaded", id: body.id ?? null, version: body.version, content: body.content }
+    if (!res.ok || typeof body?.content !== "string") return { status: "failed" }
+    const { id = null, content, version } = body
+    return typeof version === "number" ? { status: "loaded", id, version, content } : { status: "outdated", id, content }
   } catch {
     return { status: "failed" }
   }

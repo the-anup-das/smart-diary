@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { draftsOf, putDraft, readDrafts } from "./drafts"
 import type { SaverEvent } from "./entrySaver"
-import type { LoadResult } from "./loadEntry"
-import type { SaveInput, SaveResult } from "./saveEntry"
+import { loadEntry, type LoadResult } from "./loadEntry"
+import { saveEntry, type SaveInput, type SaveResult } from "./saveEntry"
 import { createSavers, type OtherDays } from "./savers"
 
 const DAY = "2026-12-23"
@@ -70,7 +70,7 @@ function createServer() {
 }
 
 /** One window of the app. Windows of the same browser share the store. */
-function createWindow(server: ReturnType<typeof createServer>, store = memoryStore(), { identify = server.identify } = {}) {
+function createWindow(server: Pick<ReturnType<typeof createServer>, "save" | "load" | "identify">, store = memoryStore(), { identify = server.identify } = {}) {
   let known: string | null = null
   const savers = createSavers({
     save: server.save,
@@ -446,6 +446,7 @@ describe("drafts from before", () => {
     let requests = 0
     const savers = createSavers({
       save: async () => (requests++, { status: "failed", reason: "http_422" }),
+      load: async () => ({ status: "loaded", id: null, version: 0, content: "" }),
       identify: async () => "A",
       remembered: () => "A",
       store,
@@ -484,5 +485,113 @@ describe("a day that could not be loaded", () => {
     await app.savers.retry()
     expect(page.text).toBe("<p>already here</p><hr><p>typed</p>")
     expect(server.text(DAY)).toBe(page.text)
+  })
+})
+
+describe("a server that is older than the page", () => {
+  const TEXT = "<p>written on another device</p>"
+
+  /** Before versions: a save replaces the day, whatever it was written on, and no answer has a version. */
+  function createHttpServer() {
+    const server = {
+      old: true,
+      up: true,
+      rows: new Map<string, { content: string; version: number }>([[DAY, { content: TEXT, version: 4 }], [OTHER, { content: TEXT, version: 2 }]]),
+      saves: 0,
+      fetch: (async (url: string, init: RequestInit = {}) => {
+        if (!server.up) throw new TypeError("fetch failed")
+        const reply = (status: number, body: object) => new Response(JSON.stringify(body), { status })
+        const versioned = (version: number) => (server.old ? {} : { version })
+        if (init.method !== "POST") {
+          const row = server.rows.get(new URL(url, "http://x").searchParams.get("date")!)
+          return reply(200, { content: row?.content ?? "", id: row ? "e" : null, ...versioned(row?.version ?? 0) })
+        }
+        server.saves++
+        const { date, content, base_version } = JSON.parse(init.body as string)
+        const row = server.rows.get(date) ?? { content: "", version: 0 }
+        if (!server.old && row.version !== base_version) return reply(409, { detail: { code: "stale_entry", id: "e", ...row } })
+        const version = row.version + 1
+        server.rows.set(date, { content, version })
+        return reply(200, { success: true, id: "e", ...versioned(version) })
+      }) as typeof fetch,
+    }
+    return server
+  }
+  const windowOn = (server: ReturnType<typeof createHttpServer>, store = memoryStore()) =>
+    createWindow({ save: (i) => saveEntry(i, server.fetch), load: (d) => loadEntry(d, server.fetch), identify: async () => "A" }, store)
+
+  it("shows its text and never changes it, however much is typed, retried and left", async () => {
+    const server = createHttpServer()
+    const app = windowOn(server)
+    putDraft(OTHER, { content: "<p>a stored draft</p>", baseVersion: 2, savedAt: 1 }, draftsOf(() => "A", app.store))
+    const page = await app.open(DAY)
+    expect(page.text).toBe(TEXT)
+    expect(page.events.at(-1)).toEqual({ status: "outdated" })
+    page.text = "<p>written on another device, and here</p>"
+    await page.saver().flush()
+    expect(page.events.at(-1)).toEqual({ status: "failed", stored: true })
+    await app.savers.retry()
+    page.close()
+    await tick()
+    await app.savers.retry()
+    const again = await windowOn(server, app.store).open(DAY)
+    expect(again.text).toBe("<p>written on another device, and here</p>")
+    expect(server.saves).toBe(0)
+    expect(drafts(app.store)[DAY].content).toBe("<p>written on another device, and here</p>")
+
+    server.old = false
+    await app.savers.retry()
+    await tick()
+    expect(server.rows.get(DAY)!.content).toBe("<p>written on another device, and here</p>")
+    expect(server.rows.get(OTHER)!.content).toBe("<p>a stored draft</p>")
+    expect(drafts(app.store)).toEqual({})
+  })
+
+  it("sends nothing after the server was replaced while the page was open", async () => {
+    const server = createHttpServer()
+    server.old = false
+    const page = await windowOn(server).open(DAY)
+    server.up = false
+    page.text = "<p>written on another device, too</p>"
+    await page.saver().flush()
+    server.up = true
+    server.old = true
+    server.rows.set(DAY, { content: "<p>newer text</p>", version: 5 })
+    await page.saver().flush()
+    expect(server.saves).toBe(0)
+    expect(server.rows.get(DAY)!.content).toBe("<p>newer text</p>")
+    expect(page.events.some((e) => e.status === "outdated")).toBe(true)
+  })
+
+  it("stops after one save whose answer has no version", async () => {
+    const server = createHttpServer()
+    server.old = false
+    const page = await windowOn(server).open(DAY)
+    server.old = true // unnoticed: nothing failed in between
+    page.text = "<p>written on another device. One</p>"
+    await page.saver().flush()
+    page.text = "<p>written on another device. One two</p>"
+    await page.saver().flush()
+    expect(server.saves).toBe(1)
+    expect(page.events.some((e) => e.status === "outdated")).toBe(true)
+  })
+
+  it("fills a page that could not be loaded, and goes on once the server has versions", async () => {
+    const server = createHttpServer()
+    server.up = false
+    const app = windowOn(server)
+    const page = await app.open(DAY)
+    server.up = true
+    await app.savers.retry()
+    expect(page.text).toBe(TEXT)
+    const shown = page.events.length
+    await app.savers.retry()
+    expect(page.events).toHaveLength(shown)
+    server.old = false
+    await app.savers.retry()
+    expect(page.events.at(-1)).toMatchObject({ status: "opened", loaded: true })
+    page.text = "<p>written on another device. More</p>"
+    await page.saver().flush()
+    expect(server.rows.get(DAY)!.content).toBe("<p>written on another device. More</p>")
   })
 })

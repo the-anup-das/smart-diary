@@ -35,7 +35,8 @@ export async function saveEntry(
     if (typeof body?.id === "string" && typeof body.version === "number") {
       return { status: "saved", id: body.id, version: body.version }
     }
-    return { status: "failed", reason: "bad_response" }
+    // Servers from before entries had versions answer like this, and have replaced the day.
+    return { status: "failed", reason: typeof body?.id === "string" ? "outdated_server" : "bad_response" }
   }
 
   const detail = body?.detail

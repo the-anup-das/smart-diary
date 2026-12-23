@@ -21,8 +21,15 @@ describe("loadEntry", () => {
       .toEqual({ status: "loaded", id: null, version: 0, content: "" })
   })
 
+  it("recognises a server from before entries had versions, and keeps its text", async () => {
+    expect(await loadEntry("2026-12-24", respond(200, { content: "<p>a</p>", id: "e1" })))
+      .toEqual({ status: "outdated", id: "e1", content: "<p>a</p>" })
+    expect(await loadEntry("2026-12-24", respond(200, { content: "", id: null })))
+      .toEqual({ status: "outdated", id: null, content: "" })
+  })
+
   it("never takes an unreadable answer for an empty day", async () => {
-    for (const body of [null, {}, { content: "<p>a</p>" }, { version: 1 }]) {
+    for (const body of [null, {}, { version: 1 }]) {
       expect(await loadEntry("2026-12-24", respond(200, body))).toEqual({ status: "failed" })
     }
   })
