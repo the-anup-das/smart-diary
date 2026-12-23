@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 from database import get_db
 from rate_limit import rate_limit
+import days
 import models
 from .auth import verify_session
 from memory_service import search_memories
@@ -158,13 +159,13 @@ def chat_with_diary(payload: ChatRequest, user_id: str = Depends(verify_session)
     entries = _retrieve_entries(question, user_id, db)
     excerpts, sources = [], []
     for entry in entries:
-        date_str = entry.date.strftime("%B %d, %Y")
+        date_str = days.day_anchor(entry.entry_day).strftime("%B %d, %Y")
         text = _strip_html(entry.content)[:700]
         mood = f" (mood {entry.feedback.mood_score}/10)" if entry.feedback and entry.feedback.mood_score else ""
         excerpts.append(f"[{date_str}{mood}]\n{text}")
         sources.append({
             "id": entry.id,
-            "date": entry.date.strftime("%Y-%m-%d"),
+            "date": entry.entry_day,
             "displayDate": date_str,
             "snippet": text[:160].strip() + "…",
         })

@@ -2,9 +2,10 @@ from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func
 from sqlalchemy.orm.attributes import flag_modified
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pydantic import BaseModel, Field
 from database import get_db
+import days
 import models
 from .auth import verify_session
 import openai
@@ -130,14 +131,14 @@ def get_insights(
         
         if fb.repetitive_wording and fb.repetitive_wording.get("words"):
             writing_style_highlights.append({
-                "date": entry.date.strftime("%Y-%m-%d"),
+                "date": entry.entry_day,
                 "words": fb.repetitive_wording["words"],
                 "feedback": fb.repetitive_wording.get("feedback", ""),
                 "self_focus_feedback": fb.self_focus_feedback
             })
         
         timeline.append({
-            "date": entry.date.strftime("%Y-%m-%d"),
+            "date": entry.entry_day,
             "moodScore": fb.mood_score,
             "grammarScore": fb.grammar_score,
             "sentiment": fb.sentiment,
@@ -158,8 +159,8 @@ def get_insights(
     ).all()
     if all_user_entries:
         check_date = local_today
-        entry_dates = set((e.date + offset).date() for e in all_user_entries)
-        while check_date in entry_dates:
+        entry_dates = {e.entry_day for e in all_user_entries}
+        while check_date.isoformat() in entry_dates:
             streak += 1
             check_date -= timedelta(days=1)
     
@@ -275,7 +276,7 @@ def get_insights(
     # --- Patterns: 28-day heatmap, weekday rhythm and overthinking trend, in the viewer's local days ---
     by_local_day: dict = {}
     for e in all_user_entries:
-        d = (e.date + offset).date()
+        d = date.fromisoformat(e.entry_day)
         info = by_local_day.setdefault(d, {"mood": None, "battery": None, "rumination": None})
         fb = e.feedback
         if fb:
@@ -401,7 +402,7 @@ def get_insights(
             "totalResolved": total_resolved,
         },
         "targets": {
-            "daily_words": { "current": sum(e["wordCount"] for e in timeline if e["date"] == datetime.utcnow().strftime("%Y-%m-%d")), "target": targets["daily_words"] },
+            "daily_words": { "current": sum(e["wordCount"] for e in timeline if e["date"] == local_today.isoformat()), "target": targets["daily_words"] },
             "target_mood": { "current": round(total_mood / analyzed_count, 1) if analyzed_count else 0, "target": targets["target_mood"] },
             "weekly_vocab": { "current": len(set(all_new_words)), "target": targets["weekly_vocab"] },
             "consistency_streak": { "current": streak, "target": targets["consistency_streak"] },
@@ -463,7 +464,7 @@ def get_weekly_review(
     digest_lines = []
     for entry in entries:
         fb = entry.feedback
-        day = entry.date.strftime("%A %b %d")
+        day = days.day_anchor(entry.entry_day).strftime("%A %b %d")
         mood = f"mood {fb.mood_score}/10, {fb.sentiment}" if fb and fb.mood_score else "not analyzed"
         topics = ", ".join(sorted(fb.topics, key=fb.topics.get, reverse=True)[:3]) if fb and fb.topics else ""
         text = re.sub(r"<[^>]*>?", "", entry.content or "")[:400]
@@ -488,6 +489,9 @@ def get_weekly_review(
     review = result.parsed.model_dump()
     review["model"] = result.provenance
 
+    # The model call can take minutes: reread so that changes made meanwhile are kept.
+    db.refresh(user, with_for_update=True)
+    prefs = dict(user.preferences or {})
     prefs["weekly_review_cache"] = {"key": cache_key, "data": review}
     user.preferences = prefs
     flag_modified(user, "preferences")

@@ -63,34 +63,30 @@ EMPTY_DAY = {
 def _signal_days(user_id: str, db: Session, tz_offset: int) -> list[dict]:
     """Per local day in the four-week window: the signal record of that day's entry, if any."""
     today = _local_today(tz_offset)
-    return _days_between(user_id, db, tz_offset, today - timedelta(days=WINDOW_DAYS - 1), today)
+    return _days_between(user_id, db, today - timedelta(days=WINDOW_DAYS - 1), today)
 
 
-def _days_between(user_id: str, db: Session, tz_offset: int, start_day: date_type, end_day: date_type) -> list[dict]:
+def _days_between(user_id: str, db: Session, start_day: date_type, end_day: date_type) -> list[dict]:
     """Per local day from start_day to end_day inclusive: the stimulation and cognition record of that day's entry."""
-    offset = timedelta(minutes=tz_offset)
-    window_start_utc = datetime.combine(start_day, datetime.min.time()) - offset
-    window_end_utc = datetime.combine(end_day + timedelta(days=1), datetime.min.time()) - offset
     entries = (
         db.query(models.JournalEntry)
         .options(joinedload(models.JournalEntry.feedback))
         .filter(
             models.JournalEntry.user_id == user_id,
             models.JournalEntry.is_deleted == False,
-            models.JournalEntry.date >= window_start_utc,
-            models.JournalEntry.date < window_end_utc,
+            models.JournalEntry.entry_day >= start_day.isoformat(),
+            models.JournalEntry.entry_day <= end_day.isoformat(),
         )
         .all()
     )
     by_day: dict = {}
     for e in entries:
         fb = e.feedback
-        if not fb or not e.date:
+        if not fb:
             continue
-        d = (e.date + offset).date()
         s = fb.stimulation_data or {}
         c = fb.cognition_data or {}
-        by_day[d] = {
+        by_day[e.entry_day] = {
             "analysed": True,
             "load": int(s.get("load") or 0),
             "behaviours": s.get("behaviours") or [],
@@ -110,7 +106,7 @@ def _days_between(user_id: str, db: Session, tz_offset: int, start_day: date_typ
     days = []
     d = start_day
     while d <= end_day:
-        days.append({"date": d.isoformat(), **(by_day.get(d) or EMPTY_DAY)})
+        days.append({"date": d.isoformat(), **(by_day.get(d.isoformat()) or EMPTY_DAY)})
         d += timedelta(days=1)
     return days
 
@@ -233,7 +229,7 @@ def _guide_state(user_id: str, db: Session, prefs: dict, tz_offset: int) -> Opti
     end_day = min(today, start_day + timedelta(days=GUIDE_DAYS - 1))
     weeks: list[dict] = []
     if end_day >= start_day:
-        guide_days = _days_between(user_id, db, tz_offset, start_day, end_day)
+        guide_days = _days_between(user_id, db, start_day, end_day)
         weeks = _week_blocks(_merge_days(guide_days, _mind_logs(user_id, db, start_day.isoformat(), end_day.isoformat())))
     return {
         "startDate": start,
@@ -308,7 +304,7 @@ def toggle_builder(
     today = _local_today(tz_offset)
     if day > today or day < today - timedelta(days=WINDOW_DAYS - 1):
         raise HTTPException(status_code=422, detail="date must be within the last four weeks and not in the future")
-    entry_day = _days_between(user_id, db, tz_offset, day, day)[0]
+    entry_day = _days_between(user_id, db, day, day)[0]
     from_entry = data.builder in entry_day["builders"]
     rows = db.query(models.MindLog).filter(
         models.MindLog.user_id == user_id, models.MindLog.date == data.date, models.MindLog.builder == data.builder
@@ -340,6 +336,8 @@ def set_guide(
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    # Reread under a lock so that preferences saved by other requests are kept.
+    db.refresh(user, with_for_update=True)
     prefs = dict(user.preferences or {})
     if data.action == "start":
         prefs["mind_guide"] = {"startDate": _local_today(tz_offset).isoformat()}

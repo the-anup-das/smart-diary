@@ -160,3 +160,23 @@ def test_checkin_without_a_date_records_the_utc_day(client, db_session):
 ])
 def test_a_malformed_day_is_rejected(client, fake_llm, method, url, body):
     assert client.request(method, url, json=body).status_code == 422
+
+
+def test_a_micro_action_completed_during_analysis_stays_completed(client, fake_llm, db_session):
+    _write(client, "plain words today")
+    key = f"energy_micro_actions_{UTC_DAY}"
+    _set_preferences(db_session, {key: {"actions": [{"id": "1", "text": "Stretch", "completed": False}]}})
+    answer = fake_llm.structured
+
+    def structured(*args, **kwargs):
+        other = sessionmaker(bind=db_session.get_bind())()
+        user = other.get(models.User, TEST_USER)
+        user.preferences = {**user.preferences, key: {"actions": [{"id": "1", "text": "Stretch", "completed": True}]}}
+        other.commit()
+        other.close()
+        return answer(*args, **kwargs)
+
+    fake_llm.structured = structured
+    assert client.post("/api/analyze").status_code == 200
+    actions = _preferences(db_session)[key]["actions"]
+    assert [a["completed"] for a in actions if a["id"] == "1"] == [True]
