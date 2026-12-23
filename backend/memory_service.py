@@ -257,19 +257,15 @@ def store_entry(user_id: str, read: Callable[[], Turn | None]) -> bool | None:
         turn = read()
         if turn is None:
             return None
-        entry = turn.day, hashlib.sha256(turn.text.strip().encode()).digest()
-        if person.stored and entry in person.stored:  # an entry analysed during a rebuild comes twice
-            return True
-        stored = _ingest(user_id, turn)
+        stored = _ingest(user_id, turn, person.stored)
         if user_id in _forgotten:  # the account was deleted while mem0 was at work, perhaps before it stored the facts
             _delete_from_every_collection(user_id)
             return False
-        if stored and person.stored is not None:
-            person.stored.add(entry)
         return stored
 
 
-def _ingest(user_id: str, turn: Turn) -> bool:
+def _ingest(user_id: str, turn: Turn, already: set | None) -> bool:
+    """`already` holds what was stored during a rebuild, because an entry analysed meanwhile comes twice."""
     if is_off():
         return False
     problem = not_sent(turn.preferences)
@@ -281,7 +277,10 @@ def _ingest(user_id: str, turn: Turn) -> bool:
         return False
     if turn.embedder and memory.embedder != turn.embedder:
         raise EmbedderChanged
-    
+    entry = memory.embedder, turn.day, hashlib.sha256(turn.text.strip().encode()).digest()  # each embedder has a memory of its own
+    if already and entry in already:
+        return True
+
     try:
         messages = [{"role": "user", "content": turn.text}]
         with _loss_filter.noted() as losses:
@@ -291,6 +290,8 @@ def _ingest(user_id: str, turn: Turn) -> bool:
             return False
         added = len(result.get("results", []))
         print(f"[MemoryService] Ingested entry for {user_id}: {added} memories extracted.", flush=True)
+        if already is not None:
+            already.add(entry)
         return True
     except Exception as e:
         print(f"[MemoryService] Failed to ingest entry: {_without_our_keys(e)}", flush=True)

@@ -167,7 +167,7 @@ def test_a_failing_entry_does_not_stop_the_rest(db_session, new_session, fakes, 
 def test_when_every_entry_fails_the_rebuild_failed(db_session, new_session, fakes):
     fakes.during = lambda text: False
     rebuild(new_session)
-    assert status(ME) == {"state": "failed", "done": 2, "total": 2, "error": "none of your entries could be stored.", "failed_entries": 2}
+    assert status(ME) == {"state": "failed", "done": 2, "total": 2, "error": "none of your entries could be stored." + INCOMPLETE, "failed_entries": 2}
 
 
 def test_a_memory_that_could_not_be_filled_again_is_not_emptied(db_session, new_session, fakes):
@@ -178,14 +178,15 @@ def test_a_memory_that_could_not_be_filled_again_is_not_emptied(db_session, new_
                           "error": "the embedder did not answer. Your memory was left as it is."}
 
 
-HALFWAY = "some of your old memories may already be gone. Start the rebuild again."
+INCOMPLETE = " Your memory is incomplete now. Start the rebuild again."
+HALFWAY = "some of your old memories may already be gone." + INCOMPLETE
 WRONG_SIZE = "the memory was made with another vector size. Correct it under Server, Memory indexing."
 
 
-def test_a_wrong_vector_size_is_said_as_it_is(db_session, new_session, fakes):
+def test_a_wrong_vector_size_is_said(db_session, new_session, fakes):
     fakes.problem = WRONG_SIZE
     rebuild(new_session)
-    assert fakes.kinds() == ["probe"] and status(ME)["error"] == WRONG_SIZE
+    assert fakes.kinds() == ["probe"] and status(ME)["error"] == WRONG_SIZE + " Your memory was left as it is."
 
 
 def test_nothing_is_added_to_memories_that_could_not_be_removed(db_session, new_session, fakes):
@@ -201,7 +202,7 @@ def test_an_unexpected_error_ends_the_rebuild_and_is_not_shown(db_session, new_s
 
     monkeypatch.setattr(memory_service, "storing_problem", broken)
     rebuild(new_session)
-    assert status(ME)["state"] == "failed" and status(ME)["error"] == "something went wrong. The server's log says more."
+    assert status(ME)["state"] == "failed" and status(ME)["error"] == "something went wrong. The server's log says more. Your memory was left as it is."
     out = capsys.readouterr().out
     assert "RuntimeError" in out and "sk-secret" not in out
     assert rebuild(new_session) is True  # it can be started again
@@ -258,7 +259,7 @@ def test_pausing_the_ai_stops_the_rebuild(db_session, new_session, fakes):
     fakes.during = lambda text: change(new_session, lambda db: setattr(db.get(models.User, ME), "preferences", {"pause_ai": True})) or True
     rebuild(new_session)
     assert fakes.ingested() == ["2026-12-01"]
-    assert status(ME)["state"] == "failed" and status(ME)["error"] == "AI analysis is paused in your settings."
+    assert status(ME)["state"] == "failed" and status(ME)["error"] == "AI analysis is paused in your settings." + INCOMPLETE
 
 
 def test_another_embedder_stops_the_rebuild(db_session, new_session, fakes):
@@ -271,7 +272,7 @@ def test_another_embedder_stops_the_rebuild(db_session, new_session, fakes):
     fakes.during = other_embedder
     rebuild(new_session)
     assert fakes.ingested() == ["2026-12-01"]
-    assert status(ME)["state"] == "failed" and status(ME)["error"] == "the embedding model was changed. Start again."
+    assert status(ME)["state"] == "failed" and status(ME)["error"] == "the embedding model was changed." + INCOMPLETE
 
 
 # ── The endpoints ───────────────────────────────────────────────────────────

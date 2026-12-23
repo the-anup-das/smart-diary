@@ -13,7 +13,8 @@ import server_settings
 from tests.in_process_memory import facts, fill, install, size
 
 ME = "user-1"
-CHANGED = "the embedding model was changed. Start again."
+INCOMPLETE = " Your memory is incomplete now. Start the rebuild again."
+CHANGED = "the embedding model was changed." + INCOMPLETE
 LEFT = " Your memory was left as it is."
 
 
@@ -185,7 +186,7 @@ def test_a_change_after_the_delete_stops_the_rest(mem0, diary, monkeypatch, chan
     mem0.model.during = once(lambda: make(diary, monkeypatch), lambda text: not is_probe(text))
     diary.rebuild()
     assert facts(mem0.store) == [("Fact: first", "2026-12-01")]
-    assert memory_rebuild.status(ME)["error"] == reason + (" Start again." if change == "another embedder" else "")
+    assert memory_rebuild.status(ME)["error"] == reason + INCOMPLETE
 
 
 def test_an_entry_of_the_rebuild_is_read_after_the_wait(mem0, diary):
@@ -214,6 +215,76 @@ def test_an_entry_of_the_rebuild_is_read_after_the_wait(mem0, diary):
         patch.setattr(memory_service, "store_entry", store_entry)
         diary.rebuild()
     assert facts(mem0.store) == [("Fact: first", "2026-12-01"), ("Fact: new", "2026-12-02")]
+
+
+# ── What the person is told ─────────────────────────────────────────────────
+
+def refuse(*args, **options):
+    raise ConnectionError("refused, key sk-secret")
+
+
+def fail_at(call):
+    """The database answers until the `call`-th time a session is asked for."""
+    calls = []
+
+    def fails(session):
+        calls.append(True)
+        if len(calls) >= call:
+            refuse()
+        return session()
+    return fails
+
+
+# Each makes the rebuild stop before the delete, or after it. The changes of settings are in the table above.
+BEFORE = {
+    "the embedding model did not answer.": lambda mem0, patch: setattr(mem0.embedder, "failing", ("first",)),
+    "the model did not answer.": lambda mem0, patch: setattr(mem0.model, "answer", RuntimeError("down")),
+    "the memory store cannot be reached.": lambda mem0, patch: patch.setattr(memory_service, "open_memory", lambda preferences: None),
+    "the memory was made with another vector size. Correct it under Server, Memory indexing.": lambda mem0, patch: setattr(mem0.embedder, "dims", 5),
+    "something went wrong. The server's log says more.": lambda mem0, patch: patch.setattr(memory_service, "storing_problem", refuse),
+}
+AFTER = {
+    "none of your entries could be stored.": lambda mem0, patch: patch.setattr(mem0.store, "upsert", refuse),
+    "some of your old memories may already be gone.": lambda mem0, patch: patch.setattr(mem0.store, "delete", refuse),
+    "something went wrong. The server's log says more.": lambda mem0, patch: patch.setattr(memory_rebuild, "_entry_ids", refuse),
+}
+
+
+@pytest.mark.parametrize("reason", BEFORE)
+def test_every_reason_before_the_delete_says_that_the_memory_is_as_it_was(mem0, diary, monkeypatch, capfd, reason):
+    diary.analyse("2026-12-01", "first")
+    fill(mem0.store, "diary_memories", 3, ME, count=4)
+    BEFORE[reason](mem0, monkeypatch)
+    diary.rebuild()
+    status = memory_rebuild.status(ME)
+    assert (status["state"], status["error"]) == ("failed", reason + LEFT) and len(facts(mem0.store)) == 4
+
+
+@pytest.mark.parametrize("reason", AFTER)
+def test_every_reason_after_the_delete_says_that_the_memory_is_incomplete(mem0, diary, monkeypatch, capfd, reason):
+    diary.analyse("2026-12-01", "first")
+    fill(mem0.store, "diary_memories", 3, ME, count=4)
+    mem0.model.during = once(lambda: AFTER[reason](mem0, monkeypatch), is_probe)
+    diary.rebuild()
+    status = memory_rebuild.status(ME)
+    assert (status["state"], status["error"]) == ("failed", reason + INCOMPLETE)
+    assert "sk-secret" not in "".join(capfd.readouterr())
+
+
+@pytest.mark.parametrize("call", range(1, 12))
+def test_a_database_that_stops_answering_is_said_rightly_at_every_point(mem0, diary, monkeypatch, capfd, call):
+    """Whenever it happens, the sentence agrees with what is left of the memory."""
+    for day in ("2026-12-01", "2026-12-02"):
+        diary.analyse(day, f"text of {day}")
+    fill(mem0.store, "diary_memories", 3, ME, count=4)
+    session, fails = diary.new_session, fail_at(call + 1)  # the request itself asks once
+    memory_rebuild.start_rebuild(ME, lambda: fails(session), runner=lambda work: work())
+    status, left = memory_rebuild.status(ME), facts(mem0.store)
+    untouched = left == [("old fact", None)] * 4
+    if status["state"] == "done":
+        assert not untouched and status["failed_entries"] == 2 - len(left)
+    else:
+        assert status["state"] == "failed" and status["error"].endswith(LEFT if untouched else INCOMPLETE)
 
 
 # ── An entry stored after an analysis ───────────────────────────────────────
@@ -338,6 +409,31 @@ def test_an_entry_analysed_after_the_delete_is_stored_once(mem0, diary, monkeypa
     assert again() is True and mem0.model.asked == 4  # after the rebuild an entry is stored as always
 
 
+def test_an_entry_stored_for_another_embedder_meanwhile_is_still_stored_for_this_one(mem0, diary):
+    """The owner tries another embedder and goes back, all while the first entry is being stored."""
+    diary.analyse("2026-12-01", "first")
+    diary.analyse("2026-12-02", "second")
+    store_entry = memory_service.store_entry
+    turns = []
+
+    def there_and_back(user_id, read):
+        turns.append(True)
+        if len(turns) == 2:
+            save(diary, embedding_model="nomic")
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(memory_service, "store_entry", store_entry)
+                assert memory_service.ingest_diary_entry(ME, "second", "2026-12-02") is True
+            save(diary, embedding_model="text-embedding-3-small")
+        return store_entry(user_id, read)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(memory_service, "store_entry", there_and_back)
+        diary.rebuild()
+    assert memory_rebuild.status(ME)["state"] == "done"
+    assert facts(mem0.store) == [("Fact: first", "2026-12-01"), ("Fact: second", "2026-12-02")]
+    assert facts(mem0.store, ME, "diary_memories_nomic") == [("Fact: second", "2026-12-02")]
+
+
 # ── The store ───────────────────────────────────────────────────────────────
 
 def test_a_collection_made_with_the_wrong_size_is_repaired(mem0, diary, monkeypatch, capfd):
@@ -362,7 +458,7 @@ def test_a_delete_that_fails_halfway_is_said(mem0, diary, monkeypatch, capfd):
 
     monkeypatch.setattr(mem0.store, "delete", fails_on_the_second)
     diary.rebuild()
-    assert memory_rebuild.status(ME)["error"] == "some of your old memories may already be gone. Start the rebuild again."
+    assert memory_rebuild.status(ME)["error"] == "some of your old memories may already be gone." + INCOMPLETE
 
 
 def test_without_entries_and_without_a_store_nothing_is_claimed(mem0, diary, monkeypatch, capfd):

@@ -13,10 +13,11 @@ import models
 
 _rebuilds: dict[str, dict] = {}  # by person: the running or last rebuild
 _starting = threading.Lock()
+_CHANGED = "the embedding model was changed."
 
 
 class _Stopped(Exception):
-    """Why a rebuild cannot go on, for the person to read after "The rebuild stopped:"."""
+    """Why a rebuild cannot go on, for the person to read after "The rebuild stopped:". What became of the memory is added."""
 
 
 class _AccountGone(Exception):
@@ -68,7 +69,7 @@ class _Rebuild:
         self.user_id, self.entry_ids, self.session_factory, self.progress = user_id, entry_ids, session_factory, progress
         self.embedder: tuple | None = None  # whose memory is emptied and filled
         self.made_for: str | None = None    # what was tried, if anything has to be stored
-        self.deleting = False
+        self.deleting = False               # or already deleted: from here on the old memories can be gone
 
     def run(self) -> None:
         try:
@@ -77,11 +78,14 @@ class _Rebuild:
         except _AccountGone:
             _rebuilds.pop(self.user_id, None)
         except _Stopped as reason:
-            untouched = not self.deleting and str(reason) != memory_service.WRONG_SIZE  # that one says what to do instead
-            self.progress.update(state="failed", error=f"{reason} Your memory was left as it is." if untouched else str(reason))
+            self._fail(str(reason))
         except Exception as e:  # noqa: BLE001
             print(f"[MemoryService] A rebuild ended with {type(e).__name__}.", flush=True)  # its text can hold a key or the diary
-            self.progress.update(state="failed", error="something went wrong. The server's log says more.")
+            self._fail("something went wrong. The server's log says more.")
+
+    def _fail(self, reason: str) -> None:
+        memory = "Your memory is incomplete now. Start the rebuild again." if self.deleting else "Your memory was left as it is."
+        self.progress.update(state="failed", error=f"{reason} {memory}")
 
     def _may_go_on(self) -> dict:
         """The one check of whether the rebuild can go on: at the start, right before the delete and for every entry.
@@ -94,16 +98,13 @@ class _Rebuild:
         if preferences.get("pause_ai"):
             raise _Stopped("AI analysis is paused in your settings.")
         if self.embedder and memory_service.embedder_in_use() != self.embedder:  # each has a memory of its own
-            raise self._embedder_changed()
+            raise _Stopped(_CHANGED)
         problem = memory_service.not_sent(preferences)
         if problem and (self.made_for or memory_service.is_off()):
             raise _Stopped(problem)
         if self.made_for and not self.deleting and memory_service.build_mem0_config(preferences)[1] != self.made_for:
             raise _Stopped("the model was changed.")  # after the delete it may: the memories stay of use
         return preferences
-
-    def _embedder_changed(self) -> _Stopped:
-        return _Stopped("the embedding model was changed." + (" Start again." if self.deleting else ""))
 
     def _work(self) -> None:
         self._try()
@@ -118,9 +119,9 @@ class _Rebuild:
                     self.progress["failed_entries"] += stored is False
                     self.progress["done"] += 1
         except memory_service.NotEmptied:
-            raise _Stopped("some of your old memories may already be gone. Start the rebuild again.")
+            raise _Stopped("some of your old memories may already be gone.")
         if memory_service.embedder_in_use() != self.embedder:  # during the last entry
-            raise self._embedder_changed()
+            raise _Stopped(_CHANGED)
         if self.progress["failed_entries"] and not any_stored:
             raise _Stopped("none of your entries could be stored.")
 
@@ -161,7 +162,7 @@ class _Rebuild:
         except (_Stopped, _AccountGone):
             raise
         except memory_service.EmbedderChanged:
-            raise self._embedder_changed()
+            raise _Stopped(_CHANGED)
         except Exception as e:  # noqa: BLE001
             print(f"[MemoryService] An entry could not be stored: {type(e).__name__}", flush=True)
             return False
