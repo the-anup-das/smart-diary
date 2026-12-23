@@ -9,7 +9,7 @@ Strategy:
 
 migrate_on_startup() prints why a migration failed and carries on. Then
 ensure_schema_or_exit() decides whether the app may start: without the changes it
-checks for, saving an entry fails, and a stopped app is easier to notice than a
+checks for, signing in or saving an entry fails, and a stopped app is easier to notice than a
 diary that no longer saves.
 """
 import time
@@ -105,14 +105,18 @@ def schema_problems(engine) -> list[str]:
     has_entries = inspector.has_table("journal_entries")
     columns = {c["name"] for c in inspector.get_columns("journal_entries")} if has_entries else set()
     indexes = {i["name"] for i in inspector.get_indexes("journal_entries")} if has_entries else set()
+    user_columns = {c["name"] for c in inspector.get_columns("users")} if inspector.has_table("users") else set()
 
     problems = []
     if "entry_day" not in columns:
         problems.append("the column journal_entries.entry_day is missing")
     if "uq_journal_entries_user_day_live" not in indexes:
         problems.append("the index uq_journal_entries_user_day_live is missing")
-    if not inspector.has_table("entry_revisions"):
-        problems.append("the table entry_revisions is missing")
+    if "role" not in user_columns:
+        problems.append("the column users.role is missing")
+    for table in ("entry_revisions", "server_settings", "server_secrets"):
+        if not inspector.has_table(table):
+            problems.append(f"the table {table} is missing")
     return problems
 
 

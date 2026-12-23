@@ -86,6 +86,12 @@ def migrate(monkeypatch):
     return run
 
 
+def alembic_config():
+    config = Config(BACKEND_DIR / "alembic.ini")
+    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    return config
+
+
 def load(engine, fixture):
     with engine.begin() as c:
         c.exec_driver_sql((FIXTURES / fixture).read_text(encoding="utf-8"))
@@ -245,17 +251,67 @@ def test_migrating_again_changes_nothing(old_database, migrate):
     assert everything(old_database) == before
 
     # And when the revision itself runs a second time.
-    config = Config(BACKEND_DIR / "alembic.ini")
-    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    command.stamp(config, "0009")
+    command.stamp(alembic_config(), "0009")
     migrate(old_database)
     assert everything(old_database) == before
+
+
+@pytest.fixture()
+def database_at_0010(new_database, migrate, monkeypatch):
+    """A database that the previous version of the app left behind, with two accounts."""
+    engine = new_database()
+    load(engine, "schema_0009.sql")
+    monkeypatch.setattr(database, "engine", engine)
+    command.stamp(alembic_config(), "0009")
+    command.upgrade(alembic_config(), "0010")
+    with engine.begin() as c:
+        add_user(c, "user-1", name="पहला")
+        add_user(c, "user-2")
+        add_entry(c, "evening", TEXTS["evening"], entry_day=DAY, version=3)
+    return engine
+
+
+ACCOUNTS = "select id, email, password, name, role, session_epoch, created_at from users order by id"
+
+
+def test_accounts_from_the_previous_version_become_members(database_at_0010, new_database, migrate):
+    assert len(run_migrations.schema_problems(database_at_0010)) == 3
+    migrate(database_at_0010)
+    assert run_migrations.schema_problems(database_at_0010) == []
+    assert rows(database_at_0010, ACCOUNTS) == [
+        ("user-1", "user-1@example.com", "x", "पहला", "member", 0, None), ("user-2", "user-2@example.com", "x", None, "member", 0, None)]
+    assert rows(database_at_0010, "select id, content, version from journal_entries") == [("evening", TEXTS["evening"], 3)]
+    fresh = new_database()
+    migrate(fresh)
+    assert schema(database_at_0010) == schema(fresh)
+
+
+def test_the_owner_revision_twice_and_down_and_up_again(database_at_0010, migrate):
+    before = everything(database_at_0010)
+    migrate(database_at_0010)
+    migrated = everything(database_at_0010)
+    command.stamp(alembic_config(), "0010")
+    migrate(database_at_0010)
+    assert everything(database_at_0010) == migrated
+
+    command.downgrade(alembic_config(), "0010")
+    assert everything(database_at_0010) == before
+    migrate(database_at_0010)
+    assert everything(database_at_0010) == migrated
+
+
+def test_the_previous_version_can_still_create_accounts(database_at_0010, migrate):
+    """Its inserts leave out the new columns."""
+    migrate(database_at_0010)
+    with database_at_0010.begin() as c:
+        add_user(c, "user-3")
+    assert rows(database_at_0010, ACCOUNTS)[2] == ("user-3", "user-3@example.com", "x", None, "member", 0, None)
 
 
 def test_a_fresh_database_is_ready_to_use(new_database, migrate):
     engine = new_database()
     migrate(engine)
-    assert rows(engine, "select version_num from alembic_version") == [("0010",)]
+    assert rows(engine, "select version_num from alembic_version") == [("0011",)]
     assert run_migrations.schema_problems(engine) == []
     with engine.begin() as c:
         add_user(c, "user-1")
@@ -274,7 +330,7 @@ def test_a_database_older_than_alembic(new_database, migrate):
                       {"id": id, "content": TEXTS[id], "date": at(hour)})
     migrate(engine)
 
-    assert rows(engine, "select version_num from alembic_version") == [("0010",)]
+    assert rows(engine, "select version_num from alembic_version") == [("0011",)]
     assert run_migrations.schema_problems(engine) == []
     assert rows(engine, "select id, content from journal_entries where is_deleted = false") == [("evening", TEXTS["evening"])]
     assert rows(engine, "select content from entry_revisions") == [(TEXTS["morning"],)]
@@ -303,7 +359,7 @@ def test_tables_without_a_revision_reach_the_current_schema(new_database, migrat
         c.execute(text("insert into feedback_reports (id, journal_entry_id, mood_score) values ('report', 'evening', 8)"))
     migrate(engine)
 
-    assert rows(engine, "select version_num from alembic_version") == [("0010",)]
+    assert rows(engine, "select version_num from alembic_version") == [("0011",)]
     assert run_migrations.schema_problems(engine) == []
     assert rows(engine, "select id, content, entry_day from journal_entries where is_deleted = false") == [
         ("evening", TEXTS["evening"], DAY)]
@@ -324,7 +380,7 @@ def test_a_migration_that_fails_halfway_leaves_the_database_as_it_was(old_databa
         with pytest.raises(IntegrityError, match="uq_journal_entries_user_day_live"):
             migrate(old_database)
     assert everything(old_database) == before
-    assert len(run_migrations.schema_problems(old_database)) == 3
+    assert len(run_migrations.schema_problems(old_database)) == 6
 
     migrate(old_database)
     assert run_migrations.schema_problems(old_database) == []

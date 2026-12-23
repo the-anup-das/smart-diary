@@ -1,4 +1,5 @@
-"""Tests for bringing an existing database to one live entry per writer per day, and for refusing a stale schema."""
+"""Tests for bringing an existing database to the current schema, above all to one live entry per writer per day, and for
+refusing a stale one."""
 import logging.config
 import os
 import subprocess
@@ -24,6 +25,8 @@ DAY = "2026-12-20"
 MORNING = datetime(2026, 12, 20, 9)
 EVENING = datetime(2026, 12, 20, 21)
 UNIQUE_INDEX = "uq_journal_entries_user_day_live"
+USER_COLUMNS = ("role", "session_epoch", "created_at")
+SETTINGS_TABLES = ("server_settings", "server_secrets")
 
 
 # ── Building databases ──────────────────────────────────────────────────────
@@ -53,6 +56,10 @@ def make_old_schema(conn):
     conn.execute(text("alter table journal_entries drop column entry_day"))
     conn.execute(text("alter table journal_entries drop column version"))
     conn.execute(text("drop table entry_revisions"))
+    for column in USER_COLUMNS:
+        conn.execute(text(f"alter table users drop column {column}"))
+    for table in SETTINGS_TABLES:
+        conn.execute(text(f"drop table {table}"))
 
 
 def rows(conn, sql):
@@ -75,6 +82,21 @@ def engine():
 def engine_without_index(engine):
     with engine.begin() as c:
         c.execute(text(f"drop index {UNIQUE_INDEX}"))
+    return engine
+
+
+@pytest.fixture()
+def engine_without_role(engine):
+    with engine.begin() as c:
+        c.execute(text("alter table users drop column role"))
+    return engine
+
+
+@pytest.fixture()
+def engine_without_settings_tables(engine):
+    with engine.begin() as c:
+        for table in SETTINGS_TABLES:
+            c.execute(text(f"drop table {table}"))
     return engine
 
 
@@ -321,21 +343,21 @@ def describe(engine):
             "foreign_keys": [(k["constrained_columns"], k["referred_table"], k["referred_columns"], k["options"])
                              for k in inspector.get_foreign_keys(table)],
         }
-        for table in ("journal_entries", "entry_revisions")
+        for table in ("journal_entries", "entry_revisions", "users", *SETTINGS_TABLES)
     }
 
 
 def contents(engine):
     with engine.connect() as c:
         return {table: rows(c, f"select * from {table} order by 1")
-                for table in ("journal_entries", "entry_revisions", "feedback_reports", "alembic_version")}
+                for table in ("journal_entries", "entry_revisions", "feedback_reports", "users", *SETTINGS_TABLES, "alembic_version")}
 
 
 def test_migrating_an_old_database(old_database):
-    assert len(schema_problems(old_database)) == 3
+    assert len(schema_problems(old_database)) == 6
     run_migrations.run_migrations()
     with old_database.connect() as c:
-        assert rows(c, "select version_num from alembic_version") == [("0010",)]
+        assert rows(c, "select version_num from alembic_version") == [("0011",)]
         assert rows(c, "select content, entry_day, version from journal_entries where is_deleted = 0") == [
             ("new text", DAY, 1),
         ]
@@ -449,10 +471,18 @@ def test_tables_without_a_revision_reach_the_current_schema(empty_database, make
         assert {c["name"] for c in inspector.get_columns(table.name)} == set(table.c.keys())
         assert {i.name for i in table.indexes} <= {i["name"] for i in inspector.get_indexes(table.name)}
     with empty_database.connect() as c:
-        assert rows(c, "select version_num from alembic_version") == [("0010",)]
+        assert rows(c, "select version_num from alembic_version") == [("0011",)]
         assert rows(c, "select id, content, entry_day, version, is_deleted from journal_entries order by id") == [
             ("a", "text of a", "2026-12-19", 1, 0), ("b", "text of b", "2026-12-20", 1, 0)]
         assert rows(c, "select id, journal_entry_id, mood_score from feedback_reports") == [("report", "a", 8)]
+
+
+def test_accounts_become_members_until_an_owner_is_chosen(old_database):
+    run_migrations.run_migrations()
+    with old_database.begin() as c:
+        add_user(c, "from-the-previous-version")  # it does not know the new columns
+        assert rows(c, "select id, role, session_epoch, created_at from users order by id") == [
+            ("from-the-previous-version", "member", 0, None), ("user-1", "member", 0, None)]
 
 
 def test_the_previous_version_can_still_save(old_database):
@@ -472,11 +502,13 @@ def test_downgrade_restores_the_old_schema(old_database):
     command.downgrade(alembic_config(), "0009")
     assert describe_old(old_database) == before
     assert not sa.inspect(old_database).has_table("entry_revisions")
+    assert not {*SETTINGS_TABLES} & {*sa.inspect(old_database).get_table_names()}
 
 
 def describe_old(engine):
     inspector = sa.inspect(engine)
-    return ({c["name"] for c in inspector.get_columns("journal_entries")},
+    return ({c["name"] for c in inspector.get_columns("users")},
+            {c["name"] for c in inspector.get_columns("journal_entries")},
             {i["name"] for i in inspector.get_indexes("journal_entries")})
 
 
@@ -491,18 +523,30 @@ def test_schema_problems_names_the_missing_index(engine_without_index):
     assert len(problems) == 1 and UNIQUE_INDEX in problems[0]
 
 
+def test_schema_problems_names_a_missing_role_column(engine_without_role):
+    [problem] = schema_problems(engine_without_role)
+    assert "users.role" in problem
+
+
+def test_schema_problems_names_missing_settings_tables(engine_without_settings_tables):
+    problems = schema_problems(engine_without_settings_tables)
+    assert len(problems) == 2
+    for table in SETTINGS_TABLES:
+        assert any(table in problem for problem in problems)
+
+
 def test_schema_problems_names_everything_missing(engine):
     with engine.begin() as c:
         make_old_schema(c)
     problems = schema_problems(engine)
-    assert len(problems) == 3
-    for name in ("journal_entries.entry_day", UNIQUE_INDEX, "entry_revisions"):
+    assert len(problems) == 6
+    for name in ("journal_entries.entry_day", UNIQUE_INDEX, "entry_revisions", "users.role", *SETTINGS_TABLES):
         assert any(name in problem for problem in problems)
 
 
 def test_schema_problems_on_an_empty_database():
     engine = sa.create_engine("sqlite://", poolclass=StaticPool)
-    assert len(schema_problems(engine)) == 3
+    assert len(schema_problems(engine)) == 6
     engine.dispose()
 
 
