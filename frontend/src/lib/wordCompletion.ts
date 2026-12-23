@@ -8,12 +8,13 @@
  * Nothing leaves the browser while suggesting; the vocabulary is fetched once and cached.
  */
 
+import { VOCABULARY_KEY } from "./offlineCache"
+
 export interface VocabWord {
   w: string
   n: number
 }
 
-const CACHE_KEY = "vocab_cache_v1"
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000
 const MIN_WORD = 4
 const MIN_REMAINDER = 2
@@ -96,7 +97,7 @@ export class CompletionIndex {
 /** Fetch the writer's vocabulary, using a half-day localStorage cache so the editor opens instantly. */
 export async function loadVocabulary(): Promise<CompletionIndex> {
   try {
-    const raw = localStorage.getItem(CACHE_KEY)
+    const raw = localStorage.getItem(VOCABULARY_KEY)
     if (raw) {
       const cached = JSON.parse(raw)
       if (Date.now() - cached.ts < CACHE_TTL_MS && Array.isArray(cached.words)) return new CompletionIndex(cached.words)
@@ -107,7 +108,7 @@ export async function loadVocabulary(): Promise<CompletionIndex> {
     if (res.ok) {
       const data = await res.json()
       const words: VocabWord[] = Array.isArray(data.words) ? data.words : []
-      try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), words })) } catch {}
+      try { localStorage.setItem(VOCABULARY_KEY, JSON.stringify({ ts: Date.now(), words })) } catch {}
       return new CompletionIndex(words)
     }
   } catch {}

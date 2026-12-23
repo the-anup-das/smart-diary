@@ -24,6 +24,8 @@ const CASES: Case[] = [
   { name: "two devices with two tabs, on new days", setup: { devices: 2, tabsPerDevice: 2, empty: true } },
   { name: "two accounts", setup: { accounts: true }, neverRepeats: true },
   { name: "two accounts, two tabs", setup: { accounts: true, tabsPerDevice: 2 } },
+  { name: "two accounts and signing out", setup: { accounts: true, signOut: true }, neverRepeats: true },
+  { name: "two accounts and signing out, two tabs", setup: { accounts: true, signOut: true, tabsPerDevice: 2 } },
   { name: "refused storage", setup: { refuse: true, middle: true } },
   { name: "refused storage, two tabs", setup: { refuse: true, tabsPerDevice: 2 } },
   { name: "an older server", setup: { devices: 2, olderServer: "always" } },

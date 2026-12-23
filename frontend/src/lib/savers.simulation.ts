@@ -5,11 +5,12 @@
  * Time is simulated, so minutes pass in milliseconds. The same seed always plays the same
  * sequence, as long as the code asks for the same things in the same order.
  */
-import { identifyUser, rememberedUser, rememberUser } from "./currentUser"
+import { identifyUser, rememberedUser, rememberUser, USER_KEY } from "./currentUser"
 import { draftsOf, readDrafts } from "./drafts"
 import { loadEntry } from "./loadEntry"
 import { saveEntry } from "./saveEntry"
 import { createSavers, type DayPage, type OpenDay } from "./savers"
+import { signOut } from "./signOut"
 
 export type Setup = {
   devices?: number
@@ -20,6 +21,8 @@ export type Setup = {
   refuse?: boolean
   /** Two people sign in and out on the same device. */
   accounts?: boolean
+  /** They also use the sign-out button. */
+  signOut?: boolean
   /** The days have no entry yet. */
   empty?: boolean
   /** The server is from before entries had versions until everything works again, or changes places with one. */
@@ -69,8 +72,10 @@ type Tab = {
   savers: ReturnType<typeof createSavers>
   /** What the login page does. */
   signIn: (user: string) => void
+  /** What the sign-out button does. */
+  signOut: () => Promise<unknown>
   /** Calls the listeners the app added to the window and the document. */
-  fire: (event: string) => void
+  fire: (event: string, details?: object) => void
 }
 
 /** Runs timers in order without waiting for them. */
@@ -204,8 +209,9 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
   const written: { word: string; user: string; day: string }[] = []
   let tabCount = 0
 
-  const listeners: { current: Map<string, () => void> } = { current: new Map() }
-  const target = { addEventListener: (name: string, run: () => void) => void listeners.current.set(name, run) }
+  type Listener = (details?: object) => void
+  const listeners: { current: Map<string, Listener> } = { current: new Map() }
+  const target = { addEventListener: (name: string, run: Listener) => void listeners.current.set(name, run) }
   const page = { ...target, visibilityState: "visible" }
   const replaced = { ...clock.globals, window: target, document: page }
   const originals = Object.fromEntries(Object.keys(replaced).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
@@ -276,7 +282,18 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
       alive: true,
       page: null,
       signIn: (user) => rememberUser(user, store),
-      fire: (event) => own.get(event)?.(),
+      signOut: () => signOut({
+        everywhere: false,
+        confirm: () => true,
+        store,
+        sendUnsaved: () => tab.savers.sendAll(3000),
+        fetchImpl: (async () => {
+          if (!(await request(tab, () => true, false, 20_000))) throw new TypeError("fetch failed")
+          device.signedIn = null // the answer removes the cookie
+          return { ok: true }
+        }) as unknown as typeof fetch,
+      }),
+      fire: (event, details) => own.get(event)?.(details),
       savers: createSavers({
         store,
         remembered: () => rememberedUser(store),
@@ -361,6 +378,21 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
     tab.device.network = network
   }
 
+  /** Someone presses sign out on the settings page. Every tab then shows the login page. */
+  async function pressSignOut(tab: Tab) {
+    leaveDay(tab)
+    log(`${tab.name}: ${tab.device.person} signs out`)
+    const done = tab.signOut()
+    await clock.advance(25_000)
+    if ((await done) !== "signed_out") return
+    for (const other of tabs.filter((t) => t.device === tab.device)) {
+      if (other !== tab) other.fire("storage", { key: USER_KEY, newValue: null })
+      hide(other, "pagehide")
+      other.alive = false
+      tabs[tabs.indexOf(other)] = openTab(other.device)
+    }
+  }
+
   /** A page from before saves a day it has just loaded, so the older server only gets words added. */
   function writeOnOlderPage() {
     const word = `w${written.length + 1}x`
@@ -390,6 +422,9 @@ export async function simulate(seed: number, setup: Setup = {}): Promise<Outcome
     if (setup.olderPage && server.old && random() < 0.25) writeOnOlderPage()
     const tab = pick(tabs)
     const { device } = tab
+    // Without a session the diary does not open.
+    if (setup.signOut && !device.storage.has(USER_KEY)) return signIn(tab, pick(people))
+    if (setup.signOut && random() < 0.1) return pressSignOut(tab)
     const action = random()
     if (action < 0.45) {
       if (!tab.page) openDay(tab, anyDay())

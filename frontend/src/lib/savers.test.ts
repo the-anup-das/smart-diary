@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { USER_KEY } from "./currentUser"
 import { draftsOf, putDraft, readDrafts } from "./drafts"
 import type { SaverEvent } from "./entrySaver"
 import { loadEntry, type LoadResult } from "./loadEntry"
@@ -412,6 +413,137 @@ describe("two people on one device", () => {
     server.signedIn = "A"
     app.forget()
     expect((await app.open(DAY)).text).toBe("<p>x. Private.</p>")
+  })
+})
+
+describe("sending everything before somebody signs out", () => {
+  const LIMIT = 50
+
+  it("waits for a save that is running and sends what was written since", async () => {
+    const server = createServer()
+    server.write(DAY, START)
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    server.hold = true
+    page.text = "<p>I slept badly.</p>"
+    void page.saver().flush()
+    await tick()
+    page.text = "<p>I slept badly. Tired.</p>"
+    page.close()
+    const unsaved = app.savers.sendAll(1000)
+    server.hold = false
+    server.release()
+    expect(await unsaved).toBe(false)
+    expect(server.text(DAY)).toBe("<p>I slept badly. Tired.</p>")
+    expect(drafts(app.store)).toEqual({})
+  })
+
+  it("sends drafts that no page has opened", async () => {
+    const server = createServer()
+    const app = createWindow(server)
+    app.signIn("A")
+    putDraft(OTHER, { content: "<p>offline</p>", baseVersion: 0, savedAt: 1 }, draftsOf(() => "A", app.store))
+    expect(await app.savers.sendAll(LIMIT)).toBe(false)
+    expect(server.text(OTHER)).toBe("<p>offline</p>")
+  })
+
+  it("does not wait for a server that does not answer, and says that text is left", async () => {
+    const server = createServer()
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    server.hold = true
+    page.text = "<p>a</p>"
+    page.close()
+    expect(await app.savers.sendAll(LIMIT)).toBe(true)
+    expect(drafts(app.store)[DAY].content).toBe("<p>a</p>")
+  })
+
+  it("says that text is left when it cannot be sent", async () => {
+    const server = createServer()
+    const app = createWindow(server)
+    const page = await app.open(DAY)
+    server.up = false
+    page.text = "<p>a</p>"
+    page.close()
+    expect(await app.savers.sendAll(LIMIT)).toBe(true)
+  })
+
+  it("does not count what another person left on this device", async () => {
+    const server = createServer()
+    const app = createWindow(server)
+    app.signIn("A")
+    putDraft(DAY, { content: "<p>b</p>", baseVersion: 0, savedAt: 1 }, draftsOf(() => "B", app.store))
+    expect(await app.savers.sendAll(LIMIT)).toBe(false)
+    expect(Object.keys(drafts(app.store, "B"))).toEqual([DAY])
+  })
+
+  it("gives the next person nothing of a save that was still being prepared", async () => {
+    const server = createServer()
+    server.write(DAY, "<p>x</p>")
+    let answer = () => {}
+    let slow: Promise<void> | null = null
+    const load = async (day: string) => {
+      const result = await server.load(day)
+      await slow
+      return result
+    }
+    const app = createWindow({ ...server, load, identify: server.identify })
+    const page = await app.open(DAY)
+    server.up = false
+    page.text = "<p>x. Private.</p>"
+    await page.saver().flush() // the next save first compares the day with the server
+    server.up = true
+    slow = new Promise<void>((done) => (answer = done))
+    expect(await app.savers.sendAll(LIMIT)).toBe(true)
+    server.signedIn = "B"
+    app.forget()
+    app.signIn("B")
+    answer()
+    await tick()
+    expect(server.text(DAY, "B")).toBeUndefined()
+    expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
+    expect(drafts(app.store, "B")).toEqual({})
+  })
+})
+
+describe("when somebody signs out in another tab", () => {
+  const listeners = new Map<string, (event: unknown) => void>()
+  const target = { addEventListener: (name: string, run: (event: unknown) => void) => void listeners.set(name, run) }
+  const signedOutElsewhere = () => listeners.get("storage")!({ key: USER_KEY, newValue: null })
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    vi.stubGlobal("window", target)
+    vi.stubGlobal("document", { ...target, visibilityState: "visible" })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  async function writing() {
+    const server = createServer()
+    server.write(DAY, "<p>x</p>")
+    const app = createWindow(server)
+    app.savers.start()
+    const page = await app.open(DAY)
+    page.text = "<p>x. Private.</p>"
+    server.signedIn = null
+    return { server, app, page }
+  }
+
+  it("sends the page away once its text is stored for its writer", async () => {
+    const { app, page } = await writing()
+    signedOutElsewhere() // this window still remembers who it was
+    expect(page.events.at(-1)).toEqual({ status: "replaced" })
+    expect(drafts(app.store, "A")[DAY].content).toBe("<p>x. Private.</p>")
+  })
+
+  it("keeps the page while its text cannot be stored", async () => {
+    const { app, page } = await writing()
+    app.store.full = true
+    signedOutElsewhere()
+    expect(page.events.at(-1)).toEqual({ status: "unauthorized", stored: false })
   })
 })
 

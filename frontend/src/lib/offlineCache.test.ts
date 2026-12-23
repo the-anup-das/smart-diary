@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { clearOfflineCache, dropFreshCopies, OFFLINE_CACHE } from "./offlineCache"
+import { clearOfflineCache, dropFreshCopies, OFFLINE_CACHE, VOCABULARY_KEY } from "./offlineCache"
 
 type UrlPattern = (args: { url: URL; request: { method: string } }) => boolean
 
@@ -54,6 +54,13 @@ describe("clearOfflineCache", () => {
     await clearOfflineCache()
     expect(deleted).toEqual([OFFLINE_CACHE])
     expect(config).toContain(`cacheName: "${OFFLINE_CACHE}"`)
+  })
+
+  it("also deletes the words the editor suggests, which are the writer's own", async () => {
+    const removed: string[] = []
+    vi.stubGlobal("localStorage", { removeItem: (key: string) => void removed.push(key) })
+    await clearOfflineCache()
+    expect(removed).toEqual([VOCABULARY_KEY])
   })
 
   it("does nothing where the browser has no cache or refuses access to it", async () => {

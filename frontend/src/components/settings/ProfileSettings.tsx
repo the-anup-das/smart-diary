@@ -1,11 +1,66 @@
 "use client"
 import * as React from "react"
+import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/Button"
 import { Input } from "@/components/ui/Input"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
 import { diffPreferences, patchPreferences } from "@/lib/preferences"
+import { savers } from "@/lib/savers"
+import { signOut } from "@/lib/signOut"
+
+const SIGN_OUT_ERRORS = {
+  session_ended: "Your session has ended. Sign in again to sign out everywhere.",
+  failed: "Could not sign out. Please try again.",
+  unreachable: "Could not reach the server. Please try again.",
+}
+
+function SignOut() {
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState("")
+  const router = useRouter()
+
+  const handleSignOut = async (everywhere: boolean) => {
+    setBusy(true)
+    setError("")
+    const result = await signOut({
+      everywhere,
+      confirm: () => window.confirm(
+        "You have unsaved text on this device. It stays here and will be saved when you sign in again. Sign out?"
+      ),
+    })
+    if (result === "signed_out") {
+      // Loading a new page would lose text that the browser refused to store.
+      if (savers.hasUnstored()) router.push("/login")
+      else window.location.assign("/login")
+      return
+    }
+    if (result !== "cancelled") setError(SIGN_OUT_ERRORS[result])
+    setBusy(false)
+  }
+
+  return (
+    <Card className="glass-panel">
+      <CardContent className="pt-6 space-y-4">
+        <div className="flex flex-wrap gap-3">
+          <Button variant="secondary" onClick={() => handleSignOut(false)} disabled={busy}>Sign out</Button>
+          <Button variant="secondary" onClick={() => handleSignOut(true)} disabled={busy}>Sign out everywhere</Button>
+        </div>
+        {error && <p className="text-danger text-sm font-medium" role="alert">{error}</p>}
+      </CardContent>
+    </Card>
+  )
+}
 
 export function ProfileSettings() {
+  return (
+    <div className="space-y-6">
+      <ProfileDetails />
+      <SignOut />
+    </div>
+  )
+}
+
+function ProfileDetails() {
   const [profile, setProfile] = React.useState({ name: "", email: "" })
   const [prefs, setPrefs] = React.useState<any>({})
   // As the server last had them from this page, so that a save sends only what was changed here.

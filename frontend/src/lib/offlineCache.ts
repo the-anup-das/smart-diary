@@ -1,11 +1,20 @@
 /** Named in next.config.ts. */
 export const OFFLINE_CACHE = "api-cache"
 
+/** The writer's own words, kept so that the editor can suggest them at once. */
+export const VOCABULARY_KEY = "vocab_cache_v1"
+
 /**
- * Deletes the pages kept for reading offline. The cache knows them by address only, not whose
- * they are, so they have to go when another person signs in or an account is deleted.
+ * Deletes the pages kept for reading offline and the words the editor suggests. They are kept
+ * without a name, so they have to go when a person signs out, another one signs in or an account
+ * is deleted.
  */
 export async function clearOfflineCache(): Promise<void> {
+  try {
+    localStorage.removeItem(VOCABULARY_KEY)
+  } catch {
+    // The browser refuses access to its storage.
+  }
   try {
     // Missing where the page is not served securely; nothing is kept there either.
     await globalThis.caches?.delete(OFFLINE_CACHE)

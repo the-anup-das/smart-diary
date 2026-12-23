@@ -167,9 +167,9 @@ export function createSavers(opts: {
   }
 
   /** Closes the pages of a person who is no longer the one signed in, once their text is stored for them. */
-  function sendAway() {
-    const user = remembered()
-    if (user === null) return
+  function sendAway({ signedOut = false } = {}) {
+    const user = signedOut ? null : remembered()
+    if (user === null && !signedOut) return
     for (const view of pages) {
       const { entry, page } = view
       if (!entry || entry.owner === null || entry.owner === user || view.sentAway) continue
@@ -257,6 +257,14 @@ export function createSavers(opts: {
     return running
   }
 
+  function hasUnsaved() {
+    const owner = remembered()
+    return (
+      entries.some((e) => (e.owner === null || e.owner === owner) && e.saver.isDirty()) ||
+      Object.keys({ ...readDrafts(store), ...readDrafts(draftsOf(() => owner, store)) }).length > 0
+    )
+  }
+
   /** Runs `send`, which stores and saves the day's text, without anything that could hold the save back. */
   function sendAtOnce(entry: Entry, send: () => void) {
     entry.leaving = true
@@ -331,6 +339,20 @@ export function createSavers(opts: {
 
     retry,
 
+    /** Sends everything unsaved, for at most `limit` ms. Returns whether some of it is still unsaved. */
+    async sendAll(limit: number): Promise<boolean> {
+      const owner = remembered()
+      const mine = entries.filter((e) => e.owner === owner && e.saver.isDirty())
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        // `retry` takes the drafts without a saver, but does not wait for a save that is already running.
+        Promise.all([...mine.map((e) => e.saver.flush({ quiet: true })), retry()]),
+        new Promise((done) => (timer = setTimeout(done, limit))),
+      ])
+      clearTimeout(timer)
+      return hasUnsaved()
+    },
+
     /** True while some text exists only in this window. */
     hasUnstored: () => entries.some((e) => e.saver.isUnstored()),
 
@@ -349,9 +371,9 @@ export function createSavers(opts: {
         void retry()
       })
       window.addEventListener("pagehide", leave)
-      // Another tab signed somebody in.
+      // Another tab signed somebody in or out.
       window.addEventListener("storage", (event) => {
-        if (event.key === USER_KEY) sendAway()
+        if (event.key === USER_KEY) sendAway({ signedOut: event.newValue === null })
       })
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") leave()

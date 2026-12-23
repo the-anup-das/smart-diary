@@ -15,7 +15,16 @@ export default function LoginPage() {
   const [isForgotMode, setIsForgotMode] = React.useState(false)
   const [error, setError] = React.useState("")
   const [notice, setNotice] = React.useState("")
+  // Null until the server has said whether an account can be created.
+  const [registrationOpen, setRegistrationOpen] = React.useState<boolean | null>(null)
   const router = useRouter()
+
+  React.useEffect(() => {
+    fetch('/api/auth/options', { cache: 'no-store' })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => setRegistrationOpen(data?.registration_open !== false))
+      .catch(() => setRegistrationOpen(true))
+  }, [])
 
   async function handleForgotPassword(e: React.FormEvent) {
     e.preventDefault()
@@ -74,7 +83,7 @@ export default function LoginPage() {
     } else {
       try {
         const data = await res.json()
-        setError(data.error || "Authentication failed")
+        setError(typeof data?.detail === "string" ? data.detail : "Authentication failed")
       } catch (err) {
         setError("Server failed to respond correctly (Status: " + res.status + ")")
       }
@@ -157,15 +166,17 @@ export default function LoginPage() {
               </button>
             </p>
           )}
-          <p className="mt-8 text-center text-sm text-gray-500">
-            {isRegistering ? "Already have an account? " : "Don't have an account? "}
-            <button
-              onClick={() => setIsRegistering(!isRegistering)}
-              className="text-primary hover:text-primary-hover hover:underline transition-colors font-medium"
-            >
-              {isRegistering ? "Login here" : "Create one"}
-            </button>
-          </p>
+          {(isRegistering || registrationOpen) && (
+            <p className="mt-8 text-center text-sm text-gray-500">
+              {isRegistering ? "Already have an account? " : "Don't have an account? "}
+              <button
+                onClick={() => setIsRegistering(!isRegistering)}
+                className="text-primary hover:text-primary-hover hover:underline transition-colors font-medium"
+              >
+                {isRegistering ? "Login here" : "Create one"}
+              </button>
+            </p>
+          )}
           </>
           )}
         </CardContent>
