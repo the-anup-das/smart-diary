@@ -45,6 +45,16 @@ class JournalEntry(Base):
     user = relationship("User", back_populates="entries")
     feedback = relationship("FeedbackReport", back_populates="entry", uselist=False, cascade="all, delete-orphan")
 
+class EntryRevision(Base):
+    """Text an entry held before, or text that arrived for a day that already had an entry (see revisions.py)."""
+    __tablename__ = "entry_revisions"
+    id = Column(String, primary_key=True, default=generate_uuid)
+    entry_id = Column(String, ForeignKey("journal_entries.id", ondelete="CASCADE"), nullable=False, index=True)
+    content = Column(Text, nullable=False)
+    version = Column(Integer, nullable=False)  # the entry's version when it held this text; 0 if it never did
+    reason = Column(String, nullable=False)    # autosave | shrink | conflict | restore | merge | import
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
 class FeedbackReport(Base):
     __tablename__ = "feedback_reports"
     id = Column(String, primary_key=True, default=generate_uuid)

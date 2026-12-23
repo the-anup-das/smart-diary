@@ -387,5 +387,12 @@ def test_export_and_import_round_trip_calm_sessions(db_session, monkeypatch):
     assert len(rows) == 2
     imported = [r for r in rows if r.id != sid][0]
     assert imported.note == "clear" and imported.completed_at is not None and imported.mind_after == 1
-    assert imported.entry_id is not None and imported.entry_id != exported["entry_id"]  # remapped to the imported entry
+    assert imported.entry_id == exported["entry_id"]  # that day already has this entry, so the session joins it
     assert imported.plan["loopThought"] == FAKE_PLAN["loopThought"]
+
+    # In another account the day is empty: the session points to the entry created there, never to the exported id.
+    app.dependency_overrides[verify_session] = lambda: OTHER_USER
+    assert api.post("/api/users/import", json=export).status_code == 200
+    other_entry = db_session.query(models.JournalEntry).filter(models.JournalEntry.user_id == OTHER_USER).one()
+    other_session = db_session.query(models.CalmSession).filter(models.CalmSession.user_id == OTHER_USER).one()
+    assert other_session.entry_id == other_entry.id and other_entry.id != exported["entry_id"]

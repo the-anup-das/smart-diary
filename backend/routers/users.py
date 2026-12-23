@@ -4,7 +4,9 @@ from sqlalchemy.orm.attributes import flag_modified
 from database import get_db
 import models
 from preferences_store import apply_preference_patch, merge_client_preferences
+from revisions import keep_imported_text
 from .auth import verify_session
+from .entries import _entry_for_day
 from pydantic import BaseModel
 from typing import Dict, Any, Optional, List
 
@@ -30,6 +32,7 @@ class EntryImport(BaseModel):
     id: str
     date: Optional[str] = None
     content: str
+    isDeleted: Optional[bool] = None
     feedback: Optional[FeedbackImport] = None
 
 class OpenLoopImport(BaseModel):
@@ -189,6 +192,8 @@ def export_data(user_id: str = Depends(verify_session), db: Session = Depends(ge
             "content": entry.content,
             "feedback": None
         }
+        if entry.is_deleted:
+            entry_data["isDeleted"] = True
         if fb:
             entry_data["feedback"] = {
                 "moodScore": fb.mood_score,
@@ -258,36 +263,43 @@ def export_data(user_id: str = Depends(verify_session), db: Session = Depends(ge
 def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     # Map old IDs to new objects to maintain relations
     entry_id_map = {}
+    entries_imported = 0
     
     from datetime import datetime
 
     for entry_data in payload.entries:
-        # Check if entry already exists (by content and date roughly, or skip for now)
-        # For simplicity, we just create new ones.
-        
         try:
             entry_date = datetime.fromisoformat(entry_data.date) if entry_data.date else datetime.utcnow()
         except Exception:
             entry_date = datetime.utcnow()
             
-        new_entry = models.JournalEntry(
-            user_id=user_id,
-            content=entry_data.content,
-            date=entry_date
-        )
-        # Imported text for a day that already has an entry is stored but not shown.
-        if db.query(models.JournalEntry.id).filter(models.JournalEntry.user_id == user_id, models.JournalEntry.entry_day == entry_date.strftime("%Y-%m-%d"), models.JournalEntry.is_deleted == False).first():
-            new_entry.is_deleted = True
-            new_entry.deleted_at = datetime.utcnow()
-        db.add(new_entry)
-        db.flush() # Get the new ID
+        entry_day = entry_date.strftime("%Y-%m-%d")
+        # A day holds one live entry. If it has one, the imported text is kept as an earlier version of it.
+        # An entry that was deleted when it was exported stays deleted and has no say in who holds the day.
+        entry = None if entry_data.isDeleted else _entry_for_day(db, user_id, entry_day, lock=True)
+        if entry:
+            stored = keep_imported_text(db, entry, entry_data.content)
+        else:
+            entry = models.JournalEntry(
+                user_id=user_id,
+                content=entry_data.content,
+                date=entry_date,
+                entry_day=entry_day,
+                is_deleted=bool(entry_data.isDeleted),
+                deleted_at=datetime.utcnow() if entry_data.isDeleted else None,
+            )
+            db.add(entry)
+            stored = True
+        db.flush() # Get the new ID, and let later rows for this day find what this one added
         
-        entry_id_map[entry_data.id] = new_entry.id
+        entry_id_map[entry_data.id] = entry.id
+        entries_imported += stored
         
-        if entry_data.feedback:
+        has_feedback = db.query(models.FeedbackReport.id).filter(models.FeedbackReport.journal_entry_id == entry.id).first()
+        if entry_data.feedback and not has_feedback:
             fb = entry_data.feedback
             new_fb = models.FeedbackReport(
-                journal_entry_id=new_entry.id,
+                journal_entry_id=entry.id,
                 mood_score=fb.moodScore,
                 sentiment=fb.sentiment,
                 topics=fb.topics,
@@ -394,7 +406,7 @@ def import_data(payload: ImportPayload, user_id: str = Depends(verify_session), 
     db.commit()
     return {
         "success": True,
-        "entries_imported": len(payload.entries),
+        "entries_imported": entries_imported,
         "loops_imported": len(payload.openLoops),
         "calm_sessions_imported": len(payload.calmSessions or []),
         "focus_plans_imported": len(payload.focusPlans or []),

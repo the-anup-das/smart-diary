@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from database import get_db
 import days
 import models
+from revisions import newest_first, plain_text, snapshot_if_needed
 from .auth import verify_session
 import os
 import re as _re
@@ -17,14 +18,45 @@ MAX_ENTRY_CHARS = int(os.getenv("MAX_ENTRY_CHARS", "500000"))
 class EntryUpdate(BaseModel):
     content: str
     date: str | None = None  # the writer's local day, YYYY-MM-DD; omitted = today in UTC
+    base_version: int | None = None  # the version this text was written on (0 = no entry yet); omitted = overwrite
 
 
-def _entry_for_day(db: Session, user_id: str, day: str):
-    return db.query(models.JournalEntry).filter(
+def _locked(query):
+    """Lock the rows until commit, and reread them even if the session has already loaded them."""
+    return query.with_for_update().populate_existing()
+
+
+def _entry_for_day(db: Session, user_id: str, day: str, lock: bool = False):
+    query = db.query(models.JournalEntry).filter(
         models.JournalEntry.user_id == user_id,
         models.JournalEntry.entry_day == day,
         models.JournalEntry.is_deleted == False
-    ).first()
+    )
+    return (_locked(query) if lock else query).first()
+
+
+def _own_entry(db: Session, user_id: str, entry_id: str, lock: bool = False):
+    query = db.query(models.JournalEntry).filter(
+        models.JournalEntry.id == entry_id,
+        models.JournalEntry.user_id == user_id,
+        models.JournalEntry.is_deleted == False
+    )
+    entry = (_locked(query) if lock else query).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    return entry
+
+
+def _replace_content(entry: models.JournalEntry, content: str) -> None:
+    entry.content = content
+    entry.version += 1
+    entry.updated_at = datetime.utcnow()
+
+
+def _stale_entry(entry: models.JournalEntry) -> HTTPException:
+    return HTTPException(status_code=409, detail={
+        "code": "stale_entry", "id": entry.id, "version": entry.version, "content": entry.content,
+    })
 
 
 def _day_response(db: Session, user_id: str, day: str) -> dict:
@@ -49,14 +81,14 @@ def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: 
         raise HTTPException(status_code=422, detail="Entry is too long to save.")
     day = days.resolve_day(data.date)
 
-    entry = _entry_for_day(db, user_id, day)
+    # Locked, so two saves at once cannot both start from the same version.
+    entry = _entry_for_day(db, user_id, day, lock=True)
     if entry:
-        # Lock and reread the row so two saves at once cannot both start from the same version.
-        db.refresh(entry, with_for_update=True)
+        if data.base_version is not None and data.base_version != entry.version:
+            raise _stale_entry(entry)
         if entry.content != data.content:
-            entry.content = data.content
-            entry.version += 1
-            entry.updated_at = datetime.utcnow()
+            snapshot_if_needed(db, entry, data.content)
+            _replace_content(entry, data.content)
         db.commit()
     else:
         entry = models.JournalEntry(
@@ -70,9 +102,7 @@ def upsert_entry(data: EntryUpdate, user_id: str = Depends(verify_session), db: 
             winner = _entry_for_day(db, user_id, day)
             if not winner:
                 raise
-            raise HTTPException(status_code=409, detail={
-                "code": "stale_entry", "id": winner.id, "version": winner.version, "content": winner.content,
-            })
+            raise _stale_entry(winner)
 
     return {"success": True, "id": entry.id, "version": entry.version, "day": day}
 
@@ -306,6 +336,39 @@ def get_on_this_day(user_id: str = Depends(verify_session), db: Session = Depend
             })
 
     return {"memories": memories}
+
+@router.get("/api/entries/{entry_id}/revisions")
+def list_revisions(entry_id: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    """Earlier versions of an entry, newest first."""
+    entry = _own_entry(db, user_id, entry_id)
+    revisions = []
+    for revision in newest_first(db, entry).all():
+        text = plain_text(revision.content)
+        revisions.append({
+            "id": revision.id,
+            "version": revision.version,
+            "reason": revision.reason,
+            "created_at": revision.created_at.isoformat(),
+            "words": len(_re.findall(r"[a-zA-Z]{2,}", text)),  # counted as in the history list
+            "preview": text[:160].strip(),
+        })
+    return {"revisions": revisions}
+
+@router.post("/api/entries/{entry_id}/revisions/{revision_id}/restore")
+def restore_revision(entry_id: str, revision_id: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    """Make an earlier version the current text. The text it replaces becomes a revision itself."""
+    entry = _own_entry(db, user_id, entry_id, lock=True)
+    revision = db.query(models.EntryRevision).filter(
+        models.EntryRevision.id == revision_id, models.EntryRevision.entry_id == entry.id
+    ).first()
+    if not revision:
+        raise HTTPException(status_code=404, detail="Version not found")
+    content = revision.content  # read first: keeping the current text can trim this revision
+    if entry.content != content:
+        snapshot_if_needed(db, entry, content, force_reason="restore")
+        _replace_content(entry, content)
+    db.commit()
+    return {"success": True, "id": entry.id, "version": entry.version, "content": entry.content}
 
 @router.delete("/api/entries/{id}")
 def soft_delete_entry(id: str, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):

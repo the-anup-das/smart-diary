@@ -109,12 +109,12 @@ def test_lost_insert_race_is_a_conflict_not_a_crash(client, db_session, monkeypa
     # Simulate the other tab winning between the lookup and the insert.
     real = entries._entry_for_day
     calls = {"n": 0}
-    def flaky(db, user_id, day):
+    def flaky(db, user_id, day, lock=False):
         calls["n"] += 1
         if calls["n"] == 1:
             db.add(models.JournalEntry(user_id=user_id, content="<p>other tab</p>", entry_day=day)); db.commit()
             return None
-        return real(db, user_id, day)
+        return real(db, user_id, day, lock)
     monkeypatch.setattr(entries, "_entry_for_day", flaky)
     r = client.post("/api/entries", json={"content": "<p>mine</p>", "date": "2026-12-20"})
     assert r.status_code == 409
