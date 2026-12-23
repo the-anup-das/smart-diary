@@ -1,6 +1,7 @@
 "use client"
 import * as React from "react"
 import { RefreshCw } from "lucide-react"
+import { followUpdates, type UpdateState } from "@/lib/appUpdate"
 import { savers } from "@/lib/savers"
 
 /**
@@ -13,35 +14,20 @@ import { savers } from "@/lib/savers"
  * of some text.
  */
 export function UpdatePrompt() {
-  const [updateReady, setUpdateReady] = React.useState(false)
-  const [reloading, setReloading] = React.useState(false)
-  const [waiting, setWaiting] = React.useState(false)
+  const [state, setState] = React.useState<UpdateState>("none")
+  const updatesRef = React.useRef<ReturnType<typeof followUpdates> | null>(null)
 
   React.useEffect(() => {
-    const wb = (window as any).workbox
-    if (!wb) return
-
-    const onWaiting = () => setUpdateReady(true)
-    const onControlling = () => void savers.whenSafe(() => window.location.reload())
-
-    wb.addEventListener("waiting", onWaiting)
-    wb.addEventListener("controlling", onControlling)
-    return () => {
-      wb.removeEventListener("waiting", onWaiting)
-      wb.removeEventListener("controlling", onControlling)
-    }
+    const worker = (window as any).workbox
+    if (!worker) return
+    const updates = followUpdates({ worker, whenSafe: savers.whenSafe, reload: () => window.location.reload(), onState: setState })
+    updatesRef.current = updates
+    return updates.stop
   }, [])
 
-  const update = async () => {
-    setReloading(true)
-    const atOnce = await savers.whenSafe(() => {
-      setWaiting(false)
-      ;(window as any).workbox?.messageSkipWaiting()
-    })
-    setWaiting(!atOnce)
-  }
-
-  if (!updateReady) return null
+  if (state === "none") return null
+  const waiting = state === "waiting"
+  const updating = state === "updating"
 
   return (
     <div
@@ -53,16 +39,16 @@ export function UpdatePrompt() {
       </span>
       {!waiting && (
         <button
-          onClick={update}
-          disabled={reloading}
+          onClick={() => void updatesRef.current?.start()}
+          disabled={updating}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${reloading ? "animate-spin" : ""}`} />
-          {reloading ? "Updating…" : "Refresh"}
+          <RefreshCw className={`w-3.5 h-3.5 ${updating ? "animate-spin" : ""}`} />
+          {updating ? "Updating…" : "Refresh"}
         </button>
       )}
       <button
-        onClick={() => setUpdateReady(false)}
+        onClick={() => setState("none")}
         aria-label="Dismiss update notice"
         className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-lg leading-none cursor-pointer"
       >
