@@ -78,8 +78,10 @@ def test_save_uses_the_sent_local_day(client, monkeypatch):
     r = client.post("/api/entries", json={"content": "<p>after midnight</p>", "date": "2026-12-24"})
     assert r.status_code == 200 and r.json()["day"] == "2026-12-24" and r.json()["version"] == 1
     got = client.get("/api/entries/today", params={"date": "2026-12-24"}).json()
+    assert got["user_id"] == TEST_USER
     assert got["content"] == "<p>after midnight</p>" and got["version"] == 1
-    assert client.get("/api/entries/today", params={"date": "2026-12-23"}).json() == {"content": "", "id": None, "version": 0, "day": "2026-12-23"}
+    assert client.get("/api/entries/today", params={"date": "2026-12-23"}).json() == {
+        "content": "", "id": None, "version": 0, "day": "2026-12-23", "user_id": TEST_USER}
 
 
 def test_second_save_updates_the_same_entry(client):

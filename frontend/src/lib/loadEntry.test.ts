@@ -16,6 +16,11 @@ describe("loadEntry", () => {
     expect(urls).toEqual(["/api/entries/by-date?date=2026-12-24"])
   })
 
+  it("says whose day it is when the server does", async () => {
+    expect(await loadEntry("2026-12-24", respond(200, { content: "", id: null, version: 0, user_id: "A" })))
+      .toEqual({ status: "loaded", id: null, version: 0, content: "", owner: "A" })
+  })
+
   it("returns an empty day as loaded", async () => {
     expect(await loadEntry("2026-12-24", respond(200, { content: "", id: null, version: 0 })))
       .toEqual({ status: "loaded", id: null, version: 0, content: "" })

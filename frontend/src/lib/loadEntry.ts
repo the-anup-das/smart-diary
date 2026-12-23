@@ -1,7 +1,8 @@
+/** `owner`: whose entry it is. Older servers do not say. */
 export type LoadResult =
-  | { status: "loaded"; id: string | null; version: number; content: string }
+  | { status: "loaded"; id: string | null; version: number; content: string; owner?: string }
   /** The server is from before entries had versions, so it would replace a day without asking. */
-  | { status: "outdated"; id: string | null; content: string }
+  | { status: "outdated"; id: string | null; content: string; owner?: string }
   | { status: "unauthorized" }
   | { status: "failed" }
 
@@ -17,7 +18,10 @@ export async function loadEntry(day: string, fetchImpl: typeof fetch = fetch): P
     const body = await res.json()
     if (!res.ok || typeof body?.content !== "string") return { status: "failed" }
     const { id = null, content, version } = body
-    return typeof version === "number" ? { status: "loaded", id, version, content } : { status: "outdated", id, content }
+    const owner = typeof body.user_id === "string" ? { owner: body.user_id } : {}
+    return typeof version === "number"
+      ? { status: "loaded", id, version, content, ...owner }
+      : { status: "outdated", id, content, ...owner }
   } catch {
     return { status: "failed" }
   }

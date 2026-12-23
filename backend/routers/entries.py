@@ -42,10 +42,11 @@ def _stale_entry(entry: models.JournalEntry) -> HTTPException:
 
 
 def _day_response(db: Session, user_id: str, day: str) -> dict:
+    # user_id: a page opened for one person can be answered for somebody who has just signed in over them.
     entry = entry_for_day(db, user_id, day)
     if not entry:
-        return {"content": "", "id": None, "version": 0, "day": day}
-    return {"content": entry.content, "id": entry.id, "version": entry.version, "day": day}
+        return {"content": "", "id": None, "version": 0, "day": day, "user_id": user_id}
+    return {"content": entry.content, "id": entry.id, "version": entry.version, "day": day, "user_id": user_id}
 
 
 @router.get("/api/entries/today")
