@@ -1,4 +1,5 @@
 import os
+import socket
 import sys
 import tempfile
 
@@ -8,12 +9,14 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 os.chdir(BACKEND_DIR)  # database.py loads ../.env relative to the working directory
-os.environ.setdefault("MEM0_TELEMETRY", "false")  # a test may import mem0 before memory_service, which turns this off
+for switch in ("MEM0_TELEMETRY", "LANGSMITH_TRACING_V2", "LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING"):
+    os.environ[switch] = "false"  # usage statistics and traces, also in the processes that tests start
 _mem0_dir = tempfile.TemporaryDirectory(prefix="mem0-tests-", ignore_cleanup_errors=True)
 os.environ["MEM0_DIR"] = _mem0_dir.name  # mem0's own files, which are otherwise in the home folder of whoever runs the tests
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402
+import requests  # noqa: E402
 
 import memory_service  # noqa: E402
 import server_settings  # noqa: E402
@@ -34,6 +37,19 @@ def no_network(monkeypatch):
     async def refuse_async(transport, request):
         refuse(transport, request)
 
+    def refuse_requests(adapter, request, **options):
+        raise requests.ConnectionError("no network in tests", request=request)
+
+    def only_here(connect):
+        def checked(connection, address):
+            if isinstance(address, tuple) and address[0] not in ("127.0.0.1", "::1", "localhost"):
+                raise ConnectionError("no network in tests")
+            return connect(connection, address)
+        return checked
+
+    for method in ("connect", "connect_ex"):
+        monkeypatch.setattr(socket.socket, method, only_here(getattr(socket.socket, method)))
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", refuse_requests)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", refuse_async)
 
