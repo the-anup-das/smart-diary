@@ -18,6 +18,24 @@ describe("presetFor", () => {
     for (const l of [CLOUD_PRESETS, LOCAL_PRESETS]) expect(l.filter(p => p.id === "custom")).toHaveLength(1)
   })
 
+  it("sends each provider's key and text to exactly this address", () => {
+    const addresses = (presets: typeof CLOUD_PRESETS) => Object.fromEntries(presets.map((p) => [p.id, p.baseUrl]))
+    expect(OPENAI_ADDRESS).toBe("https://api.openai.com/v1")
+    expect(addresses(CLOUD_PRESETS)).toEqual({
+      openai: null,
+      openrouter: "https://openrouter.ai/api/v1",
+      groq: "https://api.groq.com/openai/v1",
+      gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+      custom: null,
+    })
+    expect(addresses(LOCAL_PRESETS)).toEqual({
+      bundled: "http://llm-server:8080/v1",
+      ollama: "http://host.docker.internal:11434/v1",
+      lmstudio: "http://host.docker.internal:1234/v1",
+      custom: null,
+    })
+  })
+
   it("finds every preset by its own address", () => {
     for (const l of [CLOUD_PRESETS, LOCAL_PRESETS])
       for (const p of l) if (p.baseUrl) expect(presetFor(l, p.baseUrl).id).toBe(p.id)

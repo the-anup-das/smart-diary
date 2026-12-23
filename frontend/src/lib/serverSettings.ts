@@ -198,18 +198,20 @@ export function keyField(view: ServerView, name: SecretName, edits: Edits, edit:
   const fromFile = usable && view.sources[name] === "environment"
   const fromCloud = usable && view.sources[name] === "cloud"
   const saved = usable && !fromFile && !fromCloud
+  // Without an address no key can be typed, so none is asked for. An own memory server needs its address first.
+  const wait = name === "embedding_api_key" && memoryChoice(view, edits).incomplete ? null : "Save first, then enter the key."
   const inUse = (message: string, canRemove: boolean): KeyField =>
-    edit.replacing ? { ...base, message, canCancel: true } : { ...KEY_FIELD, message, input: false, canReplace: host !== null, canRemove }
+    edit.replacing ? { ...base, message: host === null ? wait ?? message : message, canCancel: true } : { ...KEY_FIELD, message, input: false, canReplace: host !== null, canRemove }
 
   if (fromFile && !movesHost) return inUse("A key from the environment file is used.", false)
   if (fromCloud && !movesHost) return inUse("The cloud provider's key is used here.", false)
+  if (host === null && (view.unreadable.includes(name) || view.other_host.includes(name))) return { ...base, message: wait, canRemove: wait !== null }
   if (view.unreadable.includes(name))
     return { ...base, message: "The saved key can no longer be read. Enter it again.", warning: true, canRemove: true }
   if (view.other_host.includes(name) || (saved && movesHost))
     return { ...base, message: "The saved key belongs to another address. Enter the key for this one.", warning: true, canRemove: true }
   if (saved) return inUse("A key is saved.", true)
-  // An own memory server without an address cannot be saved: there the address comes first.
-  if (host === null) return { ...base, message: name === "embedding_api_key" && memoryChoice(view, edits).incomplete ? null : "Save first, then enter the key." }
+  if (host === null) return { ...base, message: wait }
   if (edit.typed && !keyToSend(view, name, edits, edit).typed)
     return { ...base, message: "The key you typed is for another address. Enter the key for this one.", warning: true }
   return base
@@ -368,7 +370,16 @@ export async function loadServerSettings(fetchImpl: typeof fetch = fetch): Promi
 }
 
 const LOST = "No answer from the server."
-export const LOST_AND_LOADED = `${LOST} These are the settings it has now.`
+
+/**
+ * What a card says once the settings were loaded again after a lost answer. `key` is the key edit from before that:
+ * whether a key that was dropped had been stored is not known.
+ */
+export function lostAnswer(view: ServerView, keys: readonly SettingKey[], edits: Edits, key?: { name: SecretName; edit: KeyEdit }): string {
+  const kept = key && { name: key.name, edit: keyAfterReload(view, key.name, edits, key.edit) }
+  if (key?.edit.typed && !kept?.edit.typed) return `${LOST} Enter the key again if it is missing.`
+  return hasChange(cardChange(view, keys, edits, kept)) ? `${LOST} Your changes are not saved yet.` : `${LOST} These are the settings it has now.`
+}
 
 /**
  * "lost" when the save may have taken effect: no answer, or one from something in between. "changed" when the

@@ -25,7 +25,7 @@ import {
   keyField,
   keyToSend,
   loadServerSettings,
-  LOST_AND_LOADED,
+  lostAnswer,
   memoryChoice,
   memorySaved,
   NO_KEY_EDIT,
@@ -72,16 +72,14 @@ export function ServerSettings() {
       setReloads((n) => n + 1)
     }
     setOutdated(!loaded)
-    return loaded !== null
   }
   const save: Save = async (change) => {
     setSaving(true)
     const answer = await saveServerSettings(change)
     if (answer.view) setView(answer.view)
-    const lost = answer.outcome === "lost"
-    const loaded = (lost || answer.outcome === "changed") && (await reload())
+    if (answer.outcome === "lost" || answer.outcome === "changed") await reload()
     setSaving(false)
-    return { view: answer.view, error: lost && loaded ? LOST_AND_LOADED : answer.error, lost }
+    return { view: answer.view, error: answer.error, lost: answer.outcome === "lost" }
   }
   const loadAgain = async () => {
     setSaving(true)
@@ -109,6 +107,8 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
   const [edits, setEdits] = React.useState<Edits>({})
   const [key, setKeyEdit] = React.useState<KeyEdit>(NO_KEY_EDIT)
   const [message, setMessage] = React.useState<{ ok: boolean; text: string; lost?: boolean } | null>(null)
+  // What to say about a lost answer, once the settings were loaded again.
+  const [afterLost, setAfterLost] = React.useState<string | null>(null)
   const [testing, setTesting] = React.useState(false)
   const [result, setResult] = React.useState<TestResult | null>(null)
   // Raised by every edit and reload: the answer to a test of older values is dropped.
@@ -118,7 +118,7 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
   if (seenReloads !== reloads) {
     setSeenReloads(reloads)
     setResult(null)
-    if (message?.lost) setMessage({ ...message, text: LOST_AND_LOADED })
+    setAfterLost(lostAnswer(view, keys, edits, secret && { name: secret, edit: key }))
     if (secret) setKeyEdit(keyAfterReload(view, secret, edits, key))
   }
   React.useLayoutEffect(() => {
@@ -147,6 +147,7 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
 
   const submit = async (describe: (after: ServerView) => { ok: boolean; text: string } = () => ({ ok: true, text: "Saved." })) => {
     setMessage(null)
+    setAfterLost(null)
     const { view: after, error, lost } = await save(change)
     if (after) {
       setEdits((now) => withoutSent(now, edits))
@@ -175,7 +176,8 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
     }
   }
 
-  return { view, edits, edit, replaceEdits, key, editKey, change, submit, message, testing, result, test, blocked, loadAgain }
+  const shownMessage = message?.lost && afterLost ? { ...message, text: afterLost } : message
+  return { view, edits, edit, replaceEdits, key, editKey, change, submit, message: shownMessage, testing, result, test, blocked, loadAgain }
 }
 type CardState = ReturnType<typeof useCard>
 

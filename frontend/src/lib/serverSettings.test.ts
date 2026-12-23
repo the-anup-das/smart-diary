@@ -14,7 +14,7 @@ import {
   keyField,
   keyToSend,
   loadServerSettings,
-  LOST_AND_LOADED,
+  lostAnswer,
   memoryChoice,
   memorySaved,
   NO_KEY_EDIT,
@@ -369,10 +369,13 @@ describe("a typed key, for every address, change and order", () => {
       expect(test?.api_key === undefined || belongs, label).toBe(true)
       expect(host((test?.api_key && test.base_url) || null), label).toBe(test?.api_key ? host(typedFor) : null)
 
-      // Where it can differ from the host in force after the change, the server refuses the key.
-      const refusable = action.label === "cloud provider" || action.label === "handed back"
+      // The server refuses a key unless its address is on the host in force after the change.
       const after = change.set[card.address] ?? (change.unset.length ? file : v.settings[card.address]) ?? card.fallback ?? CLOUD
-      if (belongs && !refusable) expect(host(String(after)), label).toBe(host(typedFor))
+      const lands = belongs && host(change.secret_addresses![name]!) === host(String(after))
+      if (lands) expect(host(String(after)), label).toBe(host(typedFor))
+      // Only one choice does not take effect: the cloud provider, while the environment file sets an embedder address.
+      const overruled = card.target === "embedding" && file !== null && action.shown === CLOUD
+      expect(lands, label).toBe(belongs && !overruled)
     }
   })
 
@@ -438,6 +441,16 @@ describe("keyField", () => {
     expect(field(kept, "", { ...NO_KEY_EDIT, replacing: true })).toMatchObject({ input: true, disabled: true })
     // An own memory server without an address: the address comes first, and there is nothing to save yet.
     expect(keyField(view(), "embedding_api_key", { embedding_base_url: "" }, NO_KEY_EDIT)).toMatchObject({ message: null, disabled: true })
+  })
+
+  it("does not ask for a key while the field is off, and still lets a saved one be removed", () => {
+    const back = view({ sources: { cloud_base_url: "saved" }, environment: ["cloud_base_url"] })
+    const wait = { message: "Save first, then enter the key.", warning: false, input: true, disabled: true }
+    expect(field({ ...back, unreadable: ["cloud_api_key"] }, "")).toMatchObject({ ...wait, canRemove: true })
+    expect(field({ ...back, other_host: ["cloud_api_key"] }, "")).toMatchObject({ ...wait, canRemove: true })
+    expect(field({ ...back, secrets }, "", { ...NO_KEY_EDIT, replacing: true })).toMatchObject({ ...wait, canCancel: true })
+    const noAddress = { ...view(), other_host: ["embedding_api_key"] }
+    expect(keyField(noAddress, "embedding_api_key", { embedding_base_url: "" }, NO_KEY_EDIT)).toMatchObject({ message: null, disabled: true })
   })
 
   it("says that a removed key goes when the card is saved", () =>
@@ -612,6 +625,34 @@ describe("memory indexing", () => {
   })
 })
 
+describe("lostAnswer", () => {
+  const cloud = ["cloud_base_url", "cloud_model"] as const
+  const groq = "https://api.groq.com/openai/v1"
+  const stored = withSettings({ cloud_base_url: groq, cloud_model: "m" }, { sources: { cloud_base_url: "saved", cloud_model: "saved" } })
+  const say = (after: ServerView, edits: Edits, edit = NO_KEY_EDIT) => lostAnswer(after, cloud, edits, { name: "cloud_api_key", edit })
+
+  it("says that the page shows what the server has, once nothing is left to save", () => {
+    const text = "No answer from the server. These are the settings it has now."
+    expect(say(stored, { cloud_base_url: groq, cloud_model: "m" })).toBe(text)
+    expect(lostAnswer(view(), ["allow_registration"], { allow_registration: true })).toBe(text)
+  })
+
+  it("says that changes are not saved while the card still shows some", () => {
+    const text = "No answer from the server. Your changes are not saved yet."
+    expect(say(view(), { cloud_model: "m" })).toBe(text)
+    expect(say(stored, { cloud_base_url: groq, cloud_model: "typed meanwhile" })).toBe(text)
+    expect(say(view(), {}, typeKey(view(), "cloud_api_key", {}, NO_KEY_EDIT, "k"))).toBe(text)
+    expect(lostAnswer(view(), ["allow_registration"], { allow_registration: false })).toBe(text)
+  })
+
+  it("says to enter the key again when loading again dropped it", () => {
+    const text = "No answer from the server. Enter the key again if it is missing."
+    const key = typeKey(view(), "cloud_api_key", {}, NO_KEY_EDIT, "k")
+    expect(say(stored, {}, key)).toBe(text)
+    expect(say(stored, { cloud_model: "other" }, key)).toBe(text)
+  })
+})
+
 describe("testBody", () => {
   it("sends only the target when nothing is changed", () => expect(testBody("cloud", view(), {}, NO_KEY_EDIT)).toEqual({ target: "cloud" }))
 
@@ -704,7 +745,6 @@ describe("requests", () => {
     expect(await saveServerSettings(nothing, answering({ detail: "Internal error" }, 503).impl)).toEqual(lost)
     for (const status of [200, 403, 413]) expect(await saveServerSettings(nothing, answering("<html>proxy</html>", status).impl)).toEqual(lost)
     expect(await saveServerSettings(nothing, answering({ ok: true }).impl)).toEqual(lost)
-    expect(LOST_AND_LOADED).toBe("No answer from the server. These are the settings it has now.")
   })
 
   it("passes on that the address was changed somewhere else", async () => {
