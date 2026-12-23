@@ -3,10 +3,14 @@ import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Input } from "@/components/ui/Input"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
+import { diffPreferences, patchPreferences } from "@/lib/preferences"
 
 export function ProfileSettings() {
   const [profile, setProfile] = React.useState({ name: "", email: "" })
   const [prefs, setPrefs] = React.useState<any>({})
+  // As the server last had them from this page, so that a save sends only what was changed here.
+  const loadedProfileRef = React.useRef(profile)
+  const loadedPrefsRef = React.useRef<Record<string, unknown>>({})
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [saveMessage, setSaveMessage] = React.useState("")
@@ -16,8 +20,10 @@ export function ProfileSettings() {
       .then(res => res.json())
       .then(data => {
         if (!data.detail) {
-           setProfile({ name: data.name || "", email: data.email || "" })
-           setPrefs(data.preferences || {})
+           loadedProfileRef.current = { name: data.name || "", email: data.email || "" }
+           loadedPrefsRef.current = data.preferences || {}
+           setProfile(loadedProfileRef.current)
+           setPrefs(loadedPrefsRef.current)
         }
         setLoading(false)
       })
@@ -27,21 +33,43 @@ export function ProfileSettings() {
       })
   }, [])
 
+  /** Sends the name or email if edited. True when there was nothing to send or the server accepted it. */
+  const saveProfile = async () => {
+    const edited = profile
+    const loaded = loadedProfileRef.current
+    const changed = {
+      ...(edited.name !== loaded.name && { name: edited.name }),
+      ...(edited.email !== loaded.email && { email: edited.email }),
+    }
+    if (Object.keys(changed).length === 0) return true
+    try {
+      const res = await fetch("/api/users/me", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(changed)
+      })
+      if (res.ok) loadedProfileRef.current = edited
+      return res.ok
+    } catch {
+      return false
+    }
+  }
+
+  const savePrefs = async () => {
+    const edited = prefs
+    const change = diffPreferences(loadedPrefsRef.current, edited)
+    if (Object.keys(change.set).length === 0 && change.unset.length === 0) return true
+    const ok = await patchPreferences(change)
+    if (ok) loadedPrefsRef.current = edited
+    return ok
+  }
+
   const handleSave = async () => {
     setSaving(true)
     setSaveMessage("")
-    try {
-      await fetch("/api/users/me", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...profile, preferences: prefs })
-      })
-      setSaveMessage("Profile updated successfully!")
-      setTimeout(() => setSaveMessage(""), 3000)
-    } catch (e) {
-      setSaveMessage("Failed to update profile.")
-      setTimeout(() => setSaveMessage(""), 3000)
-    }
+    const [profileSaved, prefsSaved] = await Promise.all([saveProfile(), savePrefs()])
+    setSaveMessage(profileSaved && prefsSaved ? "Profile updated successfully!" : "Failed to update profile.")
+    setTimeout(() => setSaveMessage(""), 3000)
     setSaving(false)
   }
 
