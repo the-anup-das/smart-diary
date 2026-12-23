@@ -2,7 +2,9 @@
 import * as React from "react"
 import { Button } from "@/components/ui/Button"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card"
-import { type MemoryStatus, canRebuild, isSwitchedOff, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, REBUILD_SILENT, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
+import type { EgressReport } from "@/lib/egress"
+import { fetchFresh } from "@/lib/fetcher"
+import { type MemoryStatus, canRebuild, hasNoModel, isSwitchedOff, loadMemoryStatus, memoryLine, pollRebuild, REBUILD_QUESTION, REBUILD_SILENT, rebuildLine, startRebuild, withRebuild } from "@/lib/memoryRebuild"
 import { usePersonFetch } from "@/lib/usePersonFetch"
 
 /** What the long-term memory holds, and a button to build it again, for example after its model was changed. */
@@ -14,9 +16,12 @@ export function MemorySettings() {
   const [error, setError] = React.useState("")
   const [silent, setSilent] = React.useState(false)
 
+  const [report, setReport] = React.useState<EgressReport | null>(null)
+
   React.useEffect(() => {
-    void loadMemoryStatus().then((loaded) => {
+    void Promise.all([loadMemoryStatus(), fetchFresh<EgressReport>("/api/ai/egress")]).then(([loaded, report]) => {
       setStatus(loaded)
+      setReport(report)
       setLoading(false)
     })
   }, [])
@@ -49,18 +54,19 @@ export function MemorySettings() {
     setStarting(false)
   }
 
+  const noModel = !!status && hasNoModel(status, report)
   const progress = silent ? { ok: false, text: REBUILD_SILENT } : status && rebuildLine(status.rebuild)
   return (
     <Card className="glass-panel">
       <CardHeader>
         <CardTitle className="text-xl">Memory</CardTitle>
         <p className="text-sm text-gray-500 break-words">
-          {status ? memoryLine(status) : loading ? "Loading…" : "The state of your long-term memory could not be loaded."}
+          {status ? memoryLine(status, noModel) : loading ? "Loading…" : "The state of your long-term memory could not be loaded."}
         </p>
       </CardHeader>
       {status && !isSwitchedOff(status) && (
         <CardContent className="space-y-3">
-          <Button variant="secondary" onClick={handleRebuild} disabled={!canRebuild(status) || starting}>Rebuild memory</Button>
+          <Button variant="secondary" onClick={handleRebuild} disabled={!canRebuild(status, noModel) || starting}>Rebuild memory</Button>
           <div className="space-y-1 text-sm break-words" role="status">
             {error && <p className="text-danger">{error}</p>}
             {progress && !starting && <p className={progress.ok ? "text-gray-500" : "text-danger"}>{progress.text}</p>}

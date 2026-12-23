@@ -147,6 +147,14 @@ function keyAddress(view: ServerView, name: SecretName, edits: Edits): string | 
   return name === "cloud_api_key" && !environmentSets(view, address) ? OPENAI_ADDRESS : null
 }
 
+/** What the card says when the server refused a key because its address is another one by now. `view` is what it has now. */
+export function addressChanged(view: ServerView, name: SecretName, edits: Edits): string | null {
+  const address = keyAddress(view, name, edits)
+  if (address === null || hostOf(address) === null) return null
+  const { host } = new URL(address)
+  return `The address was changed somewhere else and is now ${host}. Enter the key for ${host}.`
+}
+
 /** The host a key would go to if the card were tested or saved now. Text that names no host stands for itself. */
 function keyHost(view: ServerView, name: SecretName, edits: Edits): string | null {
   const address = keyAddress(view, name, edits)
@@ -281,10 +289,19 @@ export function memoryChoice(view: ServerView, edits: Edits) {
   return { own, incomplete: own && !environmentWins && !fieldText(view, "embedding_base_url", edits).trim(), environmentWins }
 }
 
-/** The edits after choosing between the cloud provider and an own server, whose address is empty until it is typed. */
+/**
+ * The edits after choosing between the cloud provider and an own server, whose address is empty until it is typed.
+ * The model and its vector size belong to one of the two, so they do not follow to the other.
+ */
 export function chooseEmbedder(view: ServerView, edits: Edits, own: boolean): Edits {
   const next = { ...edits }
   const inUse = view.settings.embedding_base_url
+  if (!own || inUse) {
+    for (const key of ["embedding_model", "embedding_dims"] as const) {
+      delete next[key]
+      if (!own && inUse && view.sources[key] === "saved") next[key] = null
+    }
+  }
   if (own === !!inUse) delete next.embedding_base_url
   else next.embedding_base_url = own ? "" : null
   return next
@@ -330,6 +347,7 @@ export function testBody(target: Target, view: ServerView, edits: Edits, key: Ke
 
 export type TestResult = {
   ok?: boolean
+  host?: string | null
   error?: string | null
   latency_ms?: number | null
   model?: string
@@ -345,15 +363,14 @@ export type TestResult = {
 export function testLine(result: TestResult): string {
   if (!result.ok) return `✗ ${result.error || "no answer"}`
   return (
-    `✓ ${result.served_model || result.model || "The server"} answered in ${result.latency_ms}ms` +
-    (result.json_schema === true ? " · JSON schema supported" : result.json_schema === false ? " · JSON schema not supported, JSON mode with repair will be used" : "") +
-    (result.model_found === false ? " · the model name is not in the server's list" : "") +
-    (result.dims ? ` · vector size ${result.dims}` : "")
+    `✓ ${result.host || "The server"} answered in ${result.latency_ms} ms.` +
+    (result.model_found === false ? " The model name is not in the server's list." : "") +
+    (result.json_schema === false ? " Answers may need a second try with this model." : "")
   )
 }
 
-/** What else the server says about the test. The error of a failed one may already begin with it. */
-export const testNote = ({ note, ok, error }: TestResult): string | null => (note && (ok || !error?.includes(note)) ? note : null)
+/** What else the server says about a failed test, unless the error has it too. It is about a missing key, which a server that answered does not need. */
+export const testNote = ({ note, ok, error }: TestResult): string | null => (note && !ok && !error?.includes(note) ? note : null)
 
 const UNREACHABLE = "Could not reach the backend."
 

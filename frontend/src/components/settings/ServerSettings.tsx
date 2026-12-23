@@ -14,6 +14,7 @@ import {
   type SettingKey,
   type Target,
   type TestResult,
+  addressChanged,
   cardChange,
   chooseEmbedder,
   chooseProvider,
@@ -46,7 +47,7 @@ const inputClass = "w-full rounded-xl border border-black/10 dark:border-white/1
 const linkClass = "text-xs font-medium text-primary hover:underline cursor-pointer"
 const noteClass = "text-xs text-gray-500"
 
-type Save = (change: Change) => Promise<{ view: ServerView | null; error: string | null; lost: boolean }>
+type Save = (change: Change) => Promise<{ view: ServerView | null; error: string | null; outcome: "saved" | "refused" | "changed" | "lost" }>
 /** `blocked` while nothing may be sent. `reloads` counts how often the settings were loaded again, `lost` says that the last time was after a lost answer. */
 type CardProps = { view: ServerView; save: Save; blocked: boolean; reloads: { count: number; lost: boolean }; loadAgain: (() => void) | null }
 
@@ -82,7 +83,7 @@ export function ServerSettings() {
     if (answer.view) setView(answer.view)
     if (answer.outcome === "lost" || answer.outcome === "changed") await reload(answer.outcome)
     setSaving(false)
-    return { view: answer.view, error: answer.error, lost: answer.outcome === "lost" }
+    return answer
   }
   const loadAgain = async () => {
     if (!outdated) return
@@ -115,7 +116,7 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
   const [sentKey, setSentKey] = React.useState<KeyEdit | null>(null)
   // Whether a key was already saved before the last save.
   const [hadKey, setHadKey] = React.useState(false)
-  const [message, setMessage] = React.useState<{ ok: boolean; text: string; lost?: boolean } | null>(null)
+  const [message, setMessage] = React.useState<{ ok: boolean; text: string; lost?: boolean; changed?: boolean } | null>(null)
   // What to say about a lost answer, once the settings were loaded again.
   const [afterLost, setAfterLost] = React.useState<string | null>(null)
   const [testing, setTesting] = React.useState(false)
@@ -159,18 +160,21 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
   const change = cardChange(view, keys, edits, secret && { name: secret, edit: key })
 
   const submit = async (describe: (after: ServerView) => { ok: boolean; text: string } = () => ({ ok: true, text: "Saved." })) => {
+    // A test of what the card showed before says nothing about what is saved.
+    versionRef.current += 1
+    setResult(null)
     setMessage(null)
     setAfterLost(null)
     setSentKey(secret && change.secrets[secret] ? key : null)
     setHadKey(!!secret && hasSavedKey(view, secret))
-    const { view: after, error, lost } = await save(change)
-    if (!lost) setSentKey(null)
+    const { view: after, error, outcome } = await save(change)
+    if (outcome !== "lost") setSentKey(null)
     if (after) {
       setEdits((now) => withoutSent(now, edits))
       setKeyEdit((now) => (now === key ? NO_KEY_EDIT : now))
       setMessage(describe(after))
     } else {
-      setMessage({ ok: false, text: error ?? "", lost })
+      setMessage({ ok: false, text: error ?? "", lost: outcome === "lost", changed: outcome === "changed" })
     }
   }
 
@@ -192,7 +196,9 @@ function useCard({ view, save, blocked, reloads, loadAgain }: CardProps, keys: r
     }
   }
 
-  const shownMessage = message?.lost && afterLost ? { ...message, text: afterLost } : message
+  // The settings were loaded again by then, so the card shows the new address.
+  const changedText = message?.changed && !blocked && secret ? addressChanged(view, secret, edits) : null
+  const shownMessage = message?.lost && afterLost ? { ...message, text: afterLost } : message && changedText ? { ...message, text: changedText } : message
   return { view, edits, edit, replaceEdits, key, editKey, change, submit, message: shownMessage, testing, result, test, blocked, loadAgain }
 }
 type CardState = ReturnType<typeof useCard>

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { type MemoryStatus, type Rebuild, canRebuild, isSwitchedOff, loadMemoryStatus, memoryLine, pollRebuild, rebuildLine, startRebuild, withRebuild } from "./memoryRebuild"
+import type { EgressReport, Flow } from "./egress"
+import { type MemoryStatus, type Rebuild, canRebuild, hasNoModel, isSwitchedOff, loadMemoryStatus, memoryLine, pollRebuild, rebuildLine, startRebuild, withRebuild } from "./memoryRebuild"
 
 const rebuild = (over: Partial<Rebuild> = {}): Rebuild => ({ state: "idle", done: 0, total: 0, error: null, failed_entries: 0, ...over })
 const status = (over: Partial<Rebuild> = {}): MemoryStatus => ({
@@ -40,6 +41,21 @@ describe("the memory card's text", () => {
     expect([isSwitchedOff(away), isSwitchedOff(status())]).toEqual([false, false])
   })
 
+  it("says when nothing is indexed because there is no model for it", () => {
+    const flow = (id: string): Flow => ({ id, label: "x", host: "h", leaves: false })
+    const none: EgressReport = { all_local: true, flows: [flow("reflection")] }
+    const empty = { ...status(), memories: 0 }
+    expect(hasNoModel(empty, none)).toBe(true)
+    expect(memoryLine(empty, true)).toBe("Nothing is indexed, because no model for it is set up.")
+    expect(canRebuild(empty, true)).toBe(false)
+    // It holds something from before, the model is there, or it is not known.
+    expect(hasNoModel(status(), none)).toBe(false)
+    expect(hasNoModel(empty, { ...none, flows: [flow("memory_embeddings")] })).toBe(false)
+    expect(hasNoModel(empty, null)).toBe(false)
+    const away = { ...empty, available: false }
+    expect(memoryLine(away, hasNoModel(away, none))).toBe("Your long-term memory cannot be reached right now.")
+  })
+
   it("offers a rebuild when none is running, also on a server that does not say whether the memory can be reached", () => {
     for (const reachable of [status(), { ...status(), available: true }]) {
       expect(memoryLine(reachable)).toMatch(/^Long-term memory: 42 facts/)
@@ -53,7 +69,8 @@ describe("the memory card's text", () => {
     expect(rebuildLine(rebuild())).toBeNull()
     expect(rebuildLine(rebuild({ state: "running", done: 3, total: 12 }))).toEqual({ ok: true, text: "Rebuilding: 3 of 12" })
     expect(rebuildLine(rebuild({ state: "done", done: 12, total: 12 }))).toEqual({ ok: true, text: "Rebuilt." })
-    expect(rebuildLine(rebuild({ state: "done", failed_entries: 2 }))).toEqual({ ok: false, text: "Rebuilt. 2 entries could not be read; try again later." })
+    expect(rebuildLine(rebuild({ state: "done", failed_entries: 2 }))).toEqual({ ok: false, text: "Rebuilt, but 2 entries could not be stored. Start the rebuild again." })
+    expect(rebuildLine(rebuild({ state: "done", failed_entries: 1 }))?.text).toBe("Rebuilt, but 1 entry could not be stored. Start the rebuild again.")
     expect(rebuildLine(rebuild({ state: "failed", error: "the embedder did not answer" }))).toEqual({
       ok: false,
       text: "The rebuild stopped: the embedder did not answer",

@@ -1,3 +1,4 @@
+import type { EgressReport } from "./egress"
 import { fetchFresh } from "./fetcher"
 import { detailOf } from "./serverSettings"
 
@@ -21,19 +22,24 @@ export const REBUILD_QUESTION =
 
 export const isSwitchedOff = (status: MemoryStatus) => status.enabled === false
 
-export const memoryLine = (status: MemoryStatus) =>
+/** The list of what goes where names the server that indexes. It is missing when there is no model for it. Null is a list that did not come. */
+export const hasNoModel = (status: MemoryStatus, report: EgressReport | null) =>
+  status.memories === 0 && !!report?.flows && !report.flows.some((flow) => flow.id === "memory_embeddings")
+
+export const memoryLine = (status: MemoryStatus, noModel = false) =>
   isSwitchedOff(status) ? "Long-term memory is switched off on this server."
     : status.available === false ? "Your long-term memory cannot be reached right now."
+    : noModel ? "Nothing is indexed, because no model for it is set up."
     : `Long-term memory: ${status.memories} facts from ${status.analysed_entries} analysed entries, indexed with ${status.embedding_model}.`
 
-export const canRebuild = (status: MemoryStatus) => status.available !== false && status.rebuild.state !== "running"
+export const canRebuild = (status: MemoryStatus, noModel = false) => !noModel && status.available !== false && status.rebuild.state !== "running"
 
 /** How the rebuild is going or went, or null when there was none. */
 export function rebuildLine({ state, done, total, error, failed_entries }: Rebuild): { ok: boolean; text: string } | null {
   if (state === "running") return { ok: true, text: `Rebuilding: ${done} of ${total}` }
   if (state === "failed") return { ok: false, text: `The rebuild stopped: ${error || "no reason given"}` }
   if (state !== "done") return null
-  return failed_entries ? { ok: false, text: `Rebuilt. ${failed_entries} entries could not be read; try again later.` } : { ok: true, text: "Rebuilt." }
+  return failed_entries ? { ok: false, text: `Rebuilt, but ${failed_entries} ${failed_entries === 1 ? "entry" : "entries"} could not be stored. Start the rebuild again.` } : { ok: true, text: "Rebuilt." }
 }
 
 /** Null when the server cannot be reached or is too old to have a status. */

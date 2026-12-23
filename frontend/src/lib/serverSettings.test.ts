@@ -5,6 +5,7 @@ import {
   type KeyEdit,
   type SecretName,
   type ServerView,
+  addressChanged,
   cardChange,
   chooseEmbedder,
   chooseProvider,
@@ -601,7 +602,7 @@ describe("memory indexing", () => {
 
   it("goes back to the cloud provider where the environment file sets no address", () => {
     const edits: Edits = { embedding_model: "m", embedding_base_url: "http://other/v1" }
-    expect(handBackEmbedder(own, edits)).toEqual({ embedding_model: "m", embedding_base_url: null })
+    expect(handBackEmbedder(own, edits)).toEqual({ embedding_base_url: null })
     expect(handBackEmbedder({ ...own, environment: ["embedding_base_url"] }, edits)).toEqual({ embedding_model: "m", embedding_base_url: "" })
     // An emptied address is not on its way back: the button stays.
     const emptied = cardChange(own, ["embedding_base_url"], { embedding_base_url: "" })
@@ -615,9 +616,9 @@ describe("memory indexing", () => {
 
   it("chooses by unsetting the address, and keeps the other fields", () => {
     const edits: Edits = { embedding_model: "m", embedding_base_url: "http://other/v1" }
-    expect(chooseEmbedder(own, edits, false)).toEqual({ embedding_model: "m", embedding_base_url: null })
-    expect(chooseEmbedder(own, { embedding_model: "m", embedding_base_url: null }, true)).toEqual({ embedding_model: "m" })
-    expect(chooseEmbedder(view(), edits, false)).toEqual({ embedding_model: "m" })
+    expect(chooseEmbedder(own, edits, false)).toEqual({ embedding_base_url: null })
+    expect(chooseEmbedder(own, { embedding_model: null, embedding_base_url: null }, true)).toEqual({})
+    expect(chooseEmbedder(view(), edits, false)).toEqual({})
     expect(chooseEmbedder(view(), { embedding_model: "m" }, true)).toEqual({ embedding_model: "m", embedding_base_url: "" })
   })
 
@@ -755,24 +756,50 @@ describe("testBody", () => {
     expect(testBody("embedding", view(), { embedding_base_url: null, embedding_model: "m" }, NO_KEY_EDIT)).toEqual({ target: "embedding", model: "m" }))
 })
 
+describe("choosing the cloud provider for the memory", () => {
+  const keys = ["embedding_base_url", "embedding_model", "embedding_dims"] as const
+  const settings = { embedding_base_url: "http://nas:8081/v1", embedding_model: "bge", embedding_dims: 768 }
+
+  it("leaves nothing of the own server behind", () => {
+    const own = withSettings(settings, { sources: { embedding_base_url: "saved", embedding_model: "saved", embedding_dims: "saved" } })
+    const edits = chooseEmbedder(own, { embedding_model: "typed" }, false)
+    expect(cardChange(own, keys, edits)).toEqual({ ...nothing, unset: [...keys] })
+    expect(chooseEmbedder(own, edits, true)).toEqual({})
+  })
+
+  it("leaves what the environment file sets to it", () => {
+    const own = withSettings(settings, { sources: { embedding_base_url: "saved", embedding_model: "environment", embedding_dims: "environment" } })
+    expect(chooseEmbedder(own, { embedding_dims: "9" }, false)).toEqual({ embedding_base_url: null })
+  })
+})
+
+describe("a key that was typed for an address that has changed since", () => {
+  it("is asked for again, for the address it goes to now", () => {
+    const text = (host: string) => `The address was changed somewhere else and is now ${host}. Enter the key for ${host}.`
+    expect(addressChanged(withSettings({ cloud_base_url: "https://api.groq.com/openai/v1" }), "cloud_api_key", {})).toBe(text("api.groq.com"))
+    expect(addressChanged(view(), "cloud_api_key", {})).toBe(text("api.openai.com"))
+    expect(addressChanged(view(), "local_api_key", {})).toBe(text("llm-server:8080"))
+    expect(addressChanged(view(), "embedding_api_key", { embedding_base_url: "" })).toBeNull()
+  })
+})
+
 describe("testLine", () => {
   it("describes an answer the way the AI Preferences tab does", () => {
-    expect(testLine({ ok: true, model: "m", served_model: "m-1", latency_ms: 40, json_schema: true })).toBe("✓ m-1 answered in 40ms · JSON schema supported")
-    expect(testLine({ ok: true, model: "m", latency_ms: 40, json_schema: false, model_found: false })).toBe(
-      "✓ m answered in 40ms · JSON schema not supported, JSON mode with repair will be used · the model name is not in the server's list",
-    )
+    const passed = { ok: true, host: "gpu.lan:8000", model: "m", latency_ms: 40 }
+    for (const json_schema of [true, null, undefined]) expect(testLine({ ...passed, json_schema })).toBe("✓ gpu.lan:8000 answered in 40 ms.")
+    expect(testLine({ ...passed, json_schema: false })).toBe("✓ gpu.lan:8000 answered in 40 ms. Answers may need a second try with this model.")
+    expect(testLine({ ...passed, model_found: false })).toBe("✓ gpu.lan:8000 answered in 40 ms. The model name is not in the server's list.")
     expect(testLine({ ok: false, error: "refused" })).toBe("✗ refused")
     expect(testLine({ ok: false })).toBe("✗ no answer")
   })
 
-  it("describes an embedder, which reports no model name", () =>
-    expect(testLine({ ok: true, latency_ms: 12, dims: 768 })).toBe("✓ The server answered in 12ms · vector size 768"))
+  it("names no host when an older server does not say it", () => expect(testLine({ ok: true, latency_ms: 12, dims: 768 })).toBe("✓ The server answered in 12 ms."))
 })
 
 describe("testNote", () => {
   const note = "The saved key belongs to another address."
-  it("is shown with a passed test", () => {
-    expect(testNote({ ok: true, note })).toBe(note)
+  it("is left out when the server answered: it needs no key then", () => {
+    expect(testNote({ ok: true, note })).toBeNull()
     expect(testNote({ ok: true })).toBeNull()
   })
   it("is not repeated under a failed one, whose error begins with it", () => {
