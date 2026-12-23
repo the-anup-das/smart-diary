@@ -316,6 +316,8 @@ export function createEntrySaver(opts: {
         }
         entryId = server.id
         if (!draft || !isAhead(draft, server)) {
+          // Sent on an older version, so it can no longer be carried out.
+          if (server.version !== null && draft?.baseVersion !== server.version) unanswered = []
           version = server.version ?? 0
           baseText = server.content
         }

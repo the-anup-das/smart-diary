@@ -28,7 +28,10 @@ const CASES: Case[] = [
   { name: "refused storage, two tabs", setup: { refuse: true, tabsPerDevice: 2 } },
 ]
 
-/** Sequences that lost, repeated or misplaced words at some point. */
+/**
+ * Sequences that lost, repeated or misplaced words at some point. A change in what the app asks
+ * the server for also changes what a seed plays, so some causes have a second, later seed.
+ */
 const FOUND_BEFORE: { seed: number; setup: Setup; cause: string; repeats?: boolean }[] = [
   { seed: 47886193, setup: { tabsPerDevice: 2 }, cause: "another tab's draft was put back and its text then taken for ours" },
   { seed: 89429267, setup: { tabsPerDevice: 2 }, cause: "a closed page followed a draft without its own text", repeats: true },
@@ -37,6 +40,10 @@ const FOUND_BEFORE: { seed: number; setup: Setup; cause: string; repeats?: boole
   { seed: 98338142, setup: { accounts: true }, cause: "a draft without an owner was put over someone else's day" },
   { seed: 530573, setup: { accounts: true }, cause: "a slow answer named the person who was signed in before" },
   { seed: 60699135, setup: { tabsPerDevice: 2 }, cause: "two tabs added the same words" },
+  { seed: 56628769, setup: { tabsPerDevice: 2 }, cause: "another tab's draft was put back and its text then taken for ours", repeats: true },
+  { seed: 301096218, setup: { tabsPerDevice: 2, middle: true }, cause: "a closed page followed a draft without its own text", repeats: true },
+  { seed: 452547093, setup: { accounts: true }, cause: "a slow answer named the person who was signed in before" },
+  { seed: 80655015, setup: { devices: 2 }, cause: "a later version was compared with too old a text" },
   { seed: 7689349, setup: { devices: 2 }, cause: "a later version was compared with too old a text" },
 ]
 

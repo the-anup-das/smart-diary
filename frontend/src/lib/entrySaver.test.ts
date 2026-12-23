@@ -202,6 +202,16 @@ describe("createEntrySaver", () => {
       expect(page.text).toBe("<p>Day. one</p><p>theirs, longer</p><p>new</p><hr><p>mine</p>")
     })
 
+    it("compares with the text the page was opened on, not with what was sent before it", async () => {
+      const store = memoryStore()
+      const draft = { content: "<p>Day. one</p><p>mine</p>", baseVersion: 1, savedAt: 1, base: "<p>Day.</p>", pending: ["<p>Day. one</p>"] }
+      putDraft(DAY, draft, store)
+      const { page, requests } = setup({ store, text: "<p>Day. one</p><p>theirs</p>", version: 2 })
+      expect(page.text).toBe("<p>Day. one</p><p>theirs</p><hr><p>mine</p>")
+      await requests[0].answer(conflict(3, "<p>Day. one</p><p>theirs, longer</p>"))
+      expect(page.text).toBe("<p>Day. one</p><p>theirs, longer</p><hr><p>mine</p>")
+    })
+
     it("recognises the stored draft the page was opened with", async () => {
       const { page, saver, requests, events } = setup({ draft: "<p>draft</p>" })
       page.text = "<p>my draft</p>"
