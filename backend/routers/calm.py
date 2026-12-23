@@ -200,12 +200,6 @@ def _safe_memories(user_id: str, text: str) -> str:
 # Helpers
 # --------------------------------------------------------------------------
 
-def _today_bounds():
-    """UTC day bounds."""
-    now = datetime.utcnow()
-    return now.replace(hour=0, minute=0, second=0, microsecond=0), now.replace(hour=23, minute=59, second=59, microsecond=999999)
-
-
 def _entry_and_feedback(user_id: str, day: str, db: Session):
     entry = db.query(models.JournalEntry).filter(
         models.JournalEntry.user_id == user_id,
@@ -218,14 +212,20 @@ def _entry_and_feedback(user_id: str, day: str, db: Session):
     return entry, feedback
 
 
-def completed_resets_today(user_id: str, db: Session) -> int:
-    """Number of resets completed today (UTC). Used by the Energy page to credit the battery."""
-    today_start, today_end = _today_bounds()
+def completed_resets_today(user_id: str, db: Session, day: Optional[str] = None, tz_offset: Optional[int] = None) -> int:
+    """Number of resets completed on the viewer's local day. Used by the Energy page to credit the battery.
+
+    Without the day and the offset from UTC in minutes, it is today in UTC.
+    """
+    if day is None or tz_offset is None:
+        start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    else:
+        start = datetime.strptime(day, "%Y-%m-%d") - timedelta(minutes=tz_offset)
     return db.query(func.count(models.CalmSession.id)).filter(
         models.CalmSession.user_id == user_id,
         models.CalmSession.completed_at.isnot(None),
-        models.CalmSession.started_at >= today_start,
-        models.CalmSession.started_at <= today_end,
+        models.CalmSession.started_at >= start,
+        models.CalmSession.started_at < start + timedelta(days=1),
     ).scalar() or 0
 
 

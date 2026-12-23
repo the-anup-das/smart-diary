@@ -116,6 +116,56 @@ def test_echo_is_labelled_with_the_entry_day(client, db_session):
     assert client.get("/api/entries/echoes").json()["echo"]["date"] == "November 30, 2026"
 
 
+# 17:00 on the 23rd for someone ten hours behind UTC, where it is already the 24th.
+WEST_NOW = datetime(2026, 12, 24, 3)
+
+
+@pytest.fixture()
+def west_of_utc(monkeypatch):
+    monkeypatch.setattr(FrozenDatetime, "utcnow", classmethod(lambda cls: WEST_NOW))
+    monkeypatch.setattr(days, "utc_today", lambda: "2026-12-24")
+
+
+def test_on_this_day_looks_back_from_the_viewers_day(client, db_session, west_of_utc):
+    _entry(db_session, "2026-12-16", text="a week before the 23rd")
+    _entry(db_session, "2026-12-17", text="a week before the 24th")
+
+    def previews(query=""):
+        return [m["preview"] for m in client.get(f"/api/entries/on-this-day{query}").json()["memories"]]
+
+    assert previews("?date=2026-12-23") == ["a week before the 23rd"]
+    assert previews() == ["a week before the 24th"]
+    assert client.get("/api/entries/on-this-day?date=today").status_code == 422
+
+
+def test_bright_spot_is_from_before_the_viewers_day(client, db_session, west_of_utc):
+    _entry(db_session, "2026-12-23")
+    assert client.get("/api/entries/bright-spot?date=2026-12-23").json() == {"found": False}
+    assert client.get("/api/entries/bright-spot").json()["date"] == "2026-12-23"
+    assert client.get("/api/entries/bright-spot?date=today").status_code == 422
+
+
+def test_chat_knows_the_viewers_day_and_the_week_before_it(client, db_session, monkeypatch, west_of_utc):
+    _entry(db_session, "2026-12-16")
+    _entry(db_session, "2026-12-15")
+    prompts = []
+
+    def stream(messages, **kwargs):
+        prompts.append(messages[0]["content"])
+        yield "ok"
+
+    monkeypatch.setattr(chat, "get_router", lambda prefs=None: SimpleNamespace(stream=stream))
+    monkeypatch.setattr(chat, "search_memories", lambda **kwargs: "")
+
+    def ask(**body):
+        response = client.post("/api/chat", json={"question": "Am I well?", **body})
+        return [s["date"] for s in json.loads(response.text.split("\n", 1)[0])["sources"]]
+
+    assert ask(date="2026-12-23") == ["2026-12-16"] and "Today is December 23, 2026." in prompts[-1]
+    assert ask() == [] and "Today is December 24, 2026." in prompts[-1]
+    assert client.post("/api/chat", json={"question": "Am I well?", "date": "today"}).status_code == 422
+
+
 def test_chat_shows_and_prompts_with_the_entry_day(client, db_session, monkeypatch):
     _moved_entry(db_session)
     prompts = []

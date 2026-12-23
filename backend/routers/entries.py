@@ -293,10 +293,10 @@ def search_entries(
     return {"results": results, "total": len(results)}
 
 @router.get("/api/entries/on-this-day")
-def get_on_this_day(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
-    """Resurface entries written exactly 1 week / 1 month / 6 months / 1 year ago."""
+def get_on_this_day(date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    """Resurface entries written exactly 1 week / 1 month / 6 months / 1 year before the viewer's day."""
     import re
-    today = datetime.utcnow().date()
+    today = days.day_anchor(days.resolve_day(date)).date()
     lookbacks = [
         ("1 week ago", today - timedelta(days=7)),
         ("1 month ago", today - timedelta(days=30)),
@@ -372,13 +372,13 @@ def soft_delete_entry(id: str, user_id: str = Depends(verify_session), db: Sessi
     return {"success": True}
 
 @router.get("/api/entries/bright-spot")
-def get_bright_spot(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+def get_bright_spot(date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     """A randomly chosen past high-mood entry — surfaced on heavy days as a
     savoring exercise ('a good day worth revisiting')."""
     from sqlalchemy import func as sa_func
     import re as _re
 
-    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    today = days.resolve_day(date)
     for threshold in (8, 7):
         row = (
             db.query(models.JournalEntry, models.FeedbackReport)
@@ -386,7 +386,7 @@ def get_bright_spot(user_id: str = Depends(verify_session), db: Session = Depend
             .filter(
                 models.JournalEntry.user_id == user_id,
                 models.JournalEntry.is_deleted == False,
-                models.JournalEntry.date < today_start,
+                models.JournalEntry.entry_day < today,
                 models.FeedbackReport.mood_score >= threshold,
             )
             .order_by(sa_func.random())

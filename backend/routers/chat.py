@@ -41,14 +41,15 @@ MAX_HISTORY_MESSAGES = 10
 class ChatRequest(BaseModel):
     question: str
     conversation_id: str | None = None
+    date: str | None = None  # the viewer's local day, YYYY-MM-DD; omitted = today in UTC
 
 
 def _strip_html(text: str) -> str:
     return re.sub(r"<[^>]*>?", "", text or "")
 
 
-def _retrieve_entries(question: str, user_id: str, db: Session) -> list[models.JournalEntry]:
-    """Pull entries that likely answer the question: keyword hits + recent days."""
+def _retrieve_entries(question: str, user_id: str, db: Session, day: str | None = None) -> list[models.JournalEntry]:
+    """Pull entries that likely answer the question: keyword hits + the week before the viewer's day, if known."""
     keywords = [
         w for w in re.findall(r"[a-zA-Z]{4,}", question.lower())
         if w not in STOPWORDS
@@ -64,12 +65,16 @@ def _retrieve_entries(question: str, user_id: str, db: Session) -> list[models.J
         query = query.filter(or_(*[models.JournalEntry.content.ilike(f"%{kw}%") for kw in keywords]))
         matched = query.order_by(models.JournalEntry.date.desc()).limit(6).all()
 
+    last_week = (
+        models.JournalEntry.entry_day >= (days.day_anchor(day) - timedelta(days=7)).strftime("%Y-%m-%d") if day
+        else models.JournalEntry.date >= datetime.utcnow() - timedelta(days=7)
+    )
     recent = (
         db.query(models.JournalEntry)
         .filter(
             models.JournalEntry.user_id == user_id,
             models.JournalEntry.is_deleted == False,
-            models.JournalEntry.date >= datetime.utcnow() - timedelta(days=7),
+            last_week,
         )
         .order_by(models.JournalEntry.date.desc())
         .limit(4)
@@ -135,6 +140,7 @@ def chat_with_diary(payload: ChatRequest, user_id: str = Depends(verify_session)
     question = payload.question.strip()[:2000]
     if not question:
         raise HTTPException(status_code=422, detail="Ask a question about your journal.")
+    day = days.resolve_day(payload.date)
 
     if payload.conversation_id:
         convo = _get_conversation(db, user_id, payload.conversation_id)
@@ -156,7 +162,7 @@ def chat_with_diary(payload: ChatRequest, user_id: str = Depends(verify_session)
     memory_context = search_memories(user_id=user_id, query=question, limit=8, preferences=preferences)
 
     # 2. Grounding excerpts from actual entries
-    entries = _retrieve_entries(question, user_id, db)
+    entries = _retrieve_entries(question, user_id, db, day if payload.date else None)
     excerpts, sources = [], []
     for entry in entries:
         date_str = days.day_anchor(entry.entry_day).strftime("%B %d, %Y")
@@ -170,7 +176,7 @@ def chat_with_diary(payload: ChatRequest, user_id: str = Depends(verify_session)
             "snippet": text[:160].strip() + "…",
         })
 
-    today = datetime.utcnow().strftime("%B %d, %Y")
+    today = days.day_anchor(day).strftime("%B %d, %Y")
     system_prompt = (
         "You are the reflective companion inside this user's private journal. "
         f"Today is {today}. Answer their question using ONLY the diary excerpts and "

@@ -1,5 +1,6 @@
 """Reflection, the energy page, daily prompts and the mood check-in use the writer's local day."""
 import threading
+from datetime import datetime
 
 import pytest
 from fastapi import FastAPI
@@ -9,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 import days
 import models
 from database import get_db
-from routers import analyze, entries, users
+from routers import analyze, calm, entries, users
 from routers.auth import verify_session
 from tests.test_analyze_routing import LOCAL, TEST_USER, FakeRouter, db_session  # noqa: F401  (fixture)
 
@@ -116,6 +117,33 @@ def test_energy_page_and_action_toggle_use_the_sent_day(client, fake_llm, db_ses
     assert toggled.status_code == 200
     energy = client.get(f"/api/energy/today?date={LOCAL_DAY}").json()["energy_data"]
     assert [a["id"] for a in energy["micro_actions"] if a["completed"]] == ["1"]
+
+
+@pytest.mark.parametrize("now, tz_offset, today, sessions, counted", [
+    # 09:00 on the 24th, 13 hours ahead: 08:00 that day counts, 22:00 the evening before does not.
+    (datetime(2026, 12, 23, 20), 780, LOCAL_DAY, [datetime(2026, 12, 23, 19), datetime(2026, 12, 23, 9)], 1),
+    # 17:00 on the 23rd, 10 hours behind: 02:00 and 16:00 that day count, 22:00 the evening before does not.
+    (datetime(2026, 12, 24, 3), -600, UTC_DAY,
+     [datetime(2026, 12, 23, 12), datetime(2026, 12, 24, 2), datetime(2026, 12, 23, 8)], 2),
+    # A page that does not send its offset: the UTC day, as before.
+    (datetime(2026, 12, 23, 20), None, LOCAL_DAY, [datetime(2026, 12, 23, 19), datetime(2026, 12, 23, 9)], 2),
+])
+def test_resets_are_counted_in_the_viewers_day(client, db_session, monkeypatch, now, tz_offset, today, sessions, counted):
+    class Clock(datetime):
+        utcnow = classmethod(lambda cls: now)
+
+    monkeypatch.setattr(calm, "datetime", Clock)
+    entry = models.JournalEntry(user_id=TEST_USER, content="x", entry_day=today)
+    db_session.add(entry)
+    db_session.flush()
+    db_session.add(models.FeedbackReport(journal_entry_id=entry.id, energy_data={"battery_level": 50}))
+    for started in sessions:
+        db_session.add(models.CalmSession(user_id=TEST_USER, started_at=started, completed_at=started))
+    db_session.commit()
+
+    offset = "" if tz_offset is None else f"&tz_offset={tz_offset}"
+    energy = client.get(f"/api/energy/today?date={today}{offset}").json()["energy_data"]
+    assert energy["calm_resets_today"] == counted
 
 
 def test_preferences_changed_during_analysis_are_kept(client, fake_llm, db_session):

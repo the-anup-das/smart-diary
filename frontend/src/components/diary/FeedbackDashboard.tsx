@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import { CheckCircle2, ShieldAlert, Sparkles, BrainCircuit, PenTool, Hash, GitMerge, ArrowRight, Wind, Timer, Activity } from "lucide-react"
+import { localDay } from "@/lib/day"
 import { getMoodTier, getSentimentStyle } from "@/lib/mood"
 import { HelpfulnessVote } from "@/components/ui/HelpfulnessVote"
 import { SupportCard } from "@/components/wellbeing/SupportCard"
@@ -374,7 +375,7 @@ function LowMoodSupport({ onInsertTemplate, onCloseDashboard }: { onInsertTempla
   const [breathing, setBreathing] = React.useState(false)
 
   React.useEffect(() => {
-    fetch("/api/entries/bright-spot")
+    fetch(`/api/entries/bright-spot?date=${localDay()}`)
       .then(res => (res.ok ? res.json() : null))
       .then(data => { if (data?.found) setBrightSpot(data) })
       .catch(() => {})

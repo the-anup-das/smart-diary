@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -424,7 +424,12 @@ def get_intentions(
         return {"intentions": fallbacks[tod], "cached": False, "time_of_day": tod, "error": "The AI model is not available right now."}
 
 @router.get("/api/energy/today")
-def get_energy_today(date: str | None = None, user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+def get_energy_today(
+    date: str | None = None,
+    tz_offset: int | None = Query(default=None, ge=-840, le=840, description="Minutes east of UTC for the viewer"),
+    user_id: str = Depends(verify_session),
+    db: Session = Depends(get_db),
+):
     day = days.resolve_day(date)
 
     entry = db.query(models.JournalEntry).filter(
@@ -462,7 +467,7 @@ def get_energy_today(date: str | None = None, user_id: str = Depends(verify_sess
                 
     # A completed 3-Minute Reset today tops up the battery, the same way completed micro-actions do.
     from .calm import completed_resets_today, CALM_ENERGY_BONUS
-    resets_today = completed_resets_today(user_id, db)
+    resets_today = completed_resets_today(user_id, db, day, tz_offset)
     if resets_today:
         energy_data["battery_level"] = min(100, round(energy_data.get("battery_level", 0) + CALM_ENERGY_BONUS, 1))
     energy_data["calm_resets_today"] = resets_today
