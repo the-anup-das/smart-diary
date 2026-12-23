@@ -27,6 +27,8 @@ Model memory strategy (handled by faster-whisper-server)
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from http_clients import client_staying_at
+from sqlalchemy.orm import Session
+from database import get_db
 from .auth import verify_session
 import openai
 import httpx
@@ -88,10 +90,16 @@ async def _is_model_loaded() -> bool:
         return False
 
 
+def signed_in(user_id: str = Depends(verify_session), db: Session = Depends(get_db)) -> str:
+    """verify_session, and the database connection it used goes back before the slow work starts."""
+    db.close()
+    return user_id
+
+
 # ── endpoints ──────────────────────────────────────────────────────────────────
 
 @router.get("/api/voice/status")
-async def voice_status(user_id: str = Depends(verify_session)):
+async def voice_status(user_id: str = Depends(signed_in)):
     """
     Returns:
         enabled      – True if STT_BASE_URL is set
@@ -140,7 +148,7 @@ async def voice_status(user_id: str = Depends(verify_session)):
 
 
 @router.post("/api/voice/warm")
-async def voice_warm(user_id: str = Depends(verify_session)):
+async def voice_warm(user_id: str = Depends(signed_in)):
     """
     Pre-warm the Whisper model by sending a 1-second silent WAV.
 
@@ -287,7 +295,7 @@ def _clean_transcript(text: str) -> str:
 @router.post("/api/voice/transcribe")
 async def transcribe_audio(
     audio: UploadFile = File(...),
-    user_id: str = Depends(verify_session),
+    user_id: str = Depends(signed_in),
 ):
     """
     Transcribe one audio chunk (~5 s) and return its text.
