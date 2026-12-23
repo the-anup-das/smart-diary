@@ -22,10 +22,12 @@ def _preferences(user_id: str, db: Session) -> dict:
 @router.get("/api/memory/status")
 def memory_status(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
     settings = server_settings.current()
+    memories = memory_service.count_memories(user_id)
     return {
         "embedding_model": settings.embedding_model,
         "embedding_host": shown_host(settings.embedder_endpoint()[0]),
-        "memories": len(memory_service.get_all_memories(user_id, _preferences(user_id, db))),
+        "available": memories is not None,  # whether the store could be asked
+        "memories": memories or 0,
         "analysed_entries": memory_rebuild.analysed_entries(db, user_id).count(),
         "rebuild": memory_rebuild.status(user_id),
     }

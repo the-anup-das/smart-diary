@@ -19,6 +19,7 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 import server_settings
 from addresses import usable_address
@@ -36,8 +37,10 @@ _DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 _memory_clients: dict[str, Memory] = {}
 _warned_external_embedder = False
 _forgotten: set[str] = set()  # people whose account was deleted since the start
+_people: dict[str, "_Person"] = {}
+_sizing = threading.Lock()
+WRONG_SIZE = "the memory was made with another vector size. Correct it under Server, Memory indexing."
 _HISTORY_WAIT_S = 5.0
-_ALL = 100_000  # mem0 lists 20 memories unless it is told how many
 
 _FACT_PROMPT = (
     "Extract important, durable facts about this person's life from their diary entry. "
@@ -97,8 +100,26 @@ def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
     return config, hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class OpenMemory:
+    """A mem0 client, and the embedder it was made for: model, vector size and address. Its memories are of no use with another."""
+    mem0: Memory
+    embedder: tuple
+
+
+def embedder_in_use() -> tuple:
+    settings = server_settings.current()
+    return settings.embedding_model, settings.embedding_dims, settings.embedder_endpoint()[0] or OPENAI_BASE_URL
+
+
 def get_memory(preferences: dict | None = None) -> Memory | None:
     """The Memory client for this person's route, or None if the store is unavailable."""
+    memory = open_memory(preferences)
+    return memory.mem0 if memory else None
+
+
+def open_memory(preferences: dict | None = None) -> OpenMemory | None:
+    """The same, with its embedder. If the settings change later, this client still belongs to the one it was made for."""
     config, key = build_mem0_config(preferences)
     client = _memory_clients.get(key)
     if client is None:
@@ -112,7 +133,8 @@ def get_memory(preferences: dict | None = None) -> Memory | None:
         except Exception as e:  # noqa: BLE001
             print(f"[MemoryService] Failed to initialize mem0: {_without_our_keys(e)}", flush=True)
             return None
-    return client
+    embedder = config["embedder"]["config"]
+    return OpenMemory(client, (embedder["model"], embedder.get("embedding_dims"), embedder["openai_base_url"]))
 
 
 def _without_our_keys(error: Exception | str) -> str:
@@ -171,35 +193,53 @@ _loss_filter = _LossFilter()
 logging.getLogger("mem0.memory.main").addFilter(_loss_filter)
 
 
-def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferences: dict | None = None) -> bool:
+class _Person:
+    """Entries are stored one at a time for each person, so that a rebuild can empty the memory between two of them."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.stored: set | None = None  # during a rebuild: the entries stored since the memory was emptied
+
+
+def _person(user_id: str) -> _Person:
+    return _people.setdefault(user_id, _Person())
+
+
+def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferences: dict | None = None, memory: OpenMemory | None = None) -> bool:
     """
     Ingests a diary entry into the memory store.
     mem0 automatically extracts key life facts and deduplicates.
-    Called after every successful diary analysis.
+    Called after every successful diary analysis, and for every entry by a rebuild, which says into which memory.
     Returns whether all of it was stored. An entry without any lasting facts counts as stored.
     """
-    if user_id in _forgotten:
-        return False
-    stored = _ingest(user_id, entry_text, entry_date, preferences)
-    if user_id in _forgotten:  # the account was deleted while mem0 was at work, perhaps before it stored the facts
-        _delete_from_every_collection(user_id)
-        return False
-    return stored
+    person, entry = _person(user_id), (entry_date, hashlib.sha256(entry_text.strip().encode()).digest())
+    with person.lock:
+        if user_id in _forgotten:
+            return False
+        if person.stored and entry in person.stored:  # an entry analysed during a rebuild comes twice
+            return True
+        stored = _ingest(user_id, entry_text, entry_date, preferences, memory)
+        if user_id in _forgotten:  # the account was deleted while mem0 was at work, perhaps before it stored the facts
+            _delete_from_every_collection(user_id)
+            return False
+        if stored and person.stored is not None:
+            person.stored.add(entry)
+        return stored
 
 
-def _ingest(user_id: str, entry_text: str, entry_date: str, preferences: dict | None) -> bool:
+def _ingest(user_id: str, entry_text: str, entry_date: str, preferences: dict | None, memory: OpenMemory | None) -> bool:
     problem = not_sent(preferences)
     if problem:
         print(f"[MemoryService] Entry not ingested: {problem}", flush=True)
         return False
-    memory = get_memory(preferences)
-    if not memory:
+    mem0 = memory.mem0 if memory else get_memory(preferences)
+    if not mem0:
         return False
     
     try:
         messages = [{"role": "user", "content": entry_text}]
         with _loss_filter.noted() as losses:
-            result = memory.add(messages, user_id=user_id, metadata={"date": entry_date})
+            result = mem0.add(messages, user_id=user_id, metadata={"date": entry_date})
         if losses:
             print(f"[MemoryService] Failed to ingest entry: {_without_our_keys('; '.join(losses))}", flush=True)
             return False
@@ -211,30 +251,48 @@ def _ingest(user_id: str, entry_text: str, entry_date: str, preferences: dict | 
         return False
 
 
-def storing_problem(user_id: str, entry_text: str, preferences: dict | None = None) -> str | None:
-    """Why this entry could not be stored now, for the person to read, or None. It stores nothing.
+def storing_problem(memory: OpenMemory | None, entry_text: str, preferences: dict | None = None) -> str | None:
+    """Why this entry could not be stored in this memory now, for the person to read, or None. It stores nothing.
 
-    It tries what mem0 needs for an entry: the embedder, a search with its vector (which the store refuses if the
-    size is wrong) and a short answer from the model as a JSON object.
+    It tries what mem0 needs for an entry: the embedder, a short answer from the model as a JSON object, and a
+    collection for vectors of the embedder's size.
     """
     problem = not_sent(preferences)
     if problem:
         return problem
-    memory = get_memory(preferences)
+    problem = "the memory store cannot be reached."
     if not memory:
-        return "the memory store cannot be reached."
-    problem = "the embedding model did not answer."
+        return problem
     try:
-        vector = memory.embedding_model.embed(entry_text[:1000], "search")  # one long entry must not stop the others
-        problem = "the memory store does not accept what the embedding model returns."
-        memory.vector_store.search(query=entry_text[:1000], vectors=vector, filters={"user_id": user_id})
+        problem = "the embedding model did not answer."
+        size = len(memory.mem0.embedding_model.embed(entry_text[:1000], "search"))  # one long entry must not stop the others
         problem = "the model did not answer."
-        memory.llm.generate_response(
+        memory.mem0.llm.generate_response(
             messages=[{"role": "user", "content": 'Reply with this JSON object: {"ok": true}'}], response_format={"type": "json_object"})
+        problem = "the memory store cannot be reached."
+        return None if _fits(memory.mem0, size) else WRONG_SIZE
     except Exception as e:  # noqa: BLE001
         print(f"[MemoryService] Cannot store entries: {_without_our_keys(e)}", flush=True)
         return problem
-    return None
+
+
+def _fits(mem0: Memory, size: int) -> bool:
+    """Whether the collection takes vectors of this size. mem0 makes it before it has seen one, so an empty one is made again."""
+    with _sizing:
+        if not _resize(mem0.vector_store, size):
+            return False
+        _resize(mem0.entity_store, size)  # the names in the facts have a collection of their own
+        return True
+
+
+def _resize(store, size: int) -> bool:
+    if store.client.get_collection(store.collection_name).config.params.vectors.size == size:
+        return True
+    if store.client.count(store.collection_name).count:
+        return False
+    store.delete_col()
+    store.create_col(size, store.on_disk)
+    return True
 
 
 def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict | None = None) -> str:
@@ -277,44 +335,74 @@ def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict 
         return ""
 
 
-def _list_memories(memory: Memory, user_id: str) -> list:
-    try:
-        result = memory.get_all(user_id=user_id, limit=_ALL)
-    except (ValueError, TypeError) as api_change:
-        if "filters" not in str(api_change):
-            raise
-        result = memory.get_all(filters={"user_id": user_id}, top_k=_ALL)
-    return result.get("results", [])
-
-
 def get_all_memories(user_id: str, preferences: dict | None = None) -> list:
     """Returns all stored memories for a user (for display in settings)."""
     memory = get_memory(preferences)
     if not memory:
         return []
     try:
-        return _list_memories(memory, user_id)
+        try:
+            result = memory.get_all(user_id=user_id)
+        except (ValueError, TypeError) as api_change:
+            if "filters" not in str(api_change):
+                raise
+            result = memory.get_all(filters={"user_id": user_id})
+        return result.get("results", [])
     except Exception as e:
         print(f"[MemoryService] get_all failed: {_without_our_keys(e)}", flush=True)
         return []
 
 
-def delete_all_memories(user_id: str, preferences: dict | None = None) -> bool:
-    """Deletes all memories for a user (privacy control)."""
-    memory = get_memory(preferences)
-    if not memory:
-        return False
+def count_memories(user_id: str) -> int | None:
+    """How many memories the embedder in use has about someone, or None if the store cannot be reached. It creates nothing."""
+    name = _collection_name(server_settings.current().embedding_model)
     try:
-        left = len(_list_memories(memory, user_id))
-        while left:
-            memory.delete_all(user_id=user_id)  # 100 at most
-            before, left = left, len(_list_memories(memory, user_id))
-            if left >= before:
-                raise RuntimeError(f"{left} memories are still there")
+        with _open_store() as store:
+            return store.count(name, count_filter=_about(user_id)).count if store.collection_exists(name) else 0
+    except Exception as e:  # noqa: BLE001
+        print(f"[MemoryService] The memories could not be counted: {type(e).__name__}", flush=True)
+        return None
+
+
+def delete_all_memories(user_id: str, embedder: tuple | None = None) -> bool:
+    """Deletes what the memory of one embedder, by default the one in use, holds about someone. False if some may be left."""
+    name = _collection_name((embedder or embedder_in_use())[0])
+    try:
+        with _open_store() as store:
+            for collection in (name, f"{name}_entities"):
+                if store.collection_exists(collection):
+                    store.delete(collection, points_selector=qdrant.FilterSelector(filter=_about(user_id)))
         return True
-    except Exception as e:
-        print(f"[MemoryService] delete_all failed: {_without_our_keys(e)}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[MemoryService] Not all memories could be deleted: {type(e).__name__}", flush=True)
         return False
+
+
+class NotEmptied(Exception):
+    """Some of the old memories may be gone, and some may be left."""
+
+
+class EmbedderChanged(Exception):
+    """The memory is no longer the one in use. Nothing was deleted."""
+
+
+@contextmanager
+def emptied(user_id: str, embedder: tuple):
+    """For a rebuild: empties the memory of this embedder, and until the end nobody stores an entry in it twice.
+
+    It waits for an entry that is being stored. One that comes later, or was read from the database before, is known.
+    """
+    person = _person(user_id)
+    with person.lock:
+        if embedder_in_use() != embedder:  # this memory may be needed again, and the other one was not tried
+            raise EmbedderChanged
+        if not delete_all_memories(user_id, embedder):
+            raise NotEmptied
+        person.stored = set()
+    try:
+        yield
+    finally:
+        person.stored = None
 
 
 def forget_person(user_id: str) -> None:
@@ -326,19 +414,15 @@ def forget_person(user_id: str) -> None:
 
 def _delete_from_every_collection(user_id: str) -> None:
     """There is a collection for every embedder that was ever used, and one more for the names in its facts."""
-    person = qdrant.Filter(must=[qdrant.FieldCondition(key="user_id", match=qdrant.MatchValue(value=user_id))])
     failed = []
     try:
-        store = _store()
-        try:
+        with _open_store() as store:
             for name in [collection.name for collection in store.get_collections().collections]:
                 if name == _COLLECTION or name.startswith(f"{_COLLECTION}_"):
                     try:
-                        store.delete(name, points_selector=qdrant.FilterSelector(filter=person))
+                        store.delete(name, points_selector=qdrant.FilterSelector(filter=_about(user_id)))
                     except Exception:  # noqa: BLE001
                         failed.append(name)
-        finally:
-            store.close()
     except Exception:  # noqa: BLE001 - the account is gone either way
         failed = [f"{_COLLECTION}*"]
     if failed:
@@ -346,6 +430,20 @@ def _delete_from_every_collection(user_id: str) -> None:
         print(f"[MemoryService] The account {user_id} was deleted, but its memories are still in Qdrant, in {', '.join(failed)}. To remove them, "
               f"POST to http://{host}:{port}/collections/<name>/points/delete for each of these collections: "
               f'{{"filter": {{"must": [{{"key": "user_id", "match": {{"value": "{user_id}"}}}}]}}}}', flush=True)
+
+
+def _about(user_id: str) -> qdrant.Filter:
+    return qdrant.Filter(must=[qdrant.FieldCondition(key="user_id", match=qdrant.MatchValue(value=user_id))])
+
+
+@contextmanager
+def _open_store():
+    """The store itself, for what needs neither the embedder nor a model."""
+    store = _store()
+    try:
+        yield store
+    finally:
+        store.close()
 
 
 def _store() -> QdrantClient:

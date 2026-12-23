@@ -61,25 +61,26 @@ def add_entry(db, id_, day, analysed=True, deleted=False, user_id=ME, content=No
 
 @pytest.fixture()
 def fakes(monkeypatch):
-    """The memory as three recorded functions. `during` runs while an entry is ingested, and can raise or return False."""
-    fake = SimpleNamespace(calls=[], problem=None, deleted=True, during=lambda text: True, memories=[{"memory": "a"}, {"memory": "b"}, {"memory": "c"}])
+    """The memory as recorded functions. `during` runs while an entry is ingested, and can raise or return False."""
+    fake = SimpleNamespace(calls=[], problem=None, deleted=True, during=lambda text: True, count=3)
 
-    def storing_problem(user_id, text, preferences=None):
-        fake.calls.append(("probe", user_id, text))
+    def storing_problem(memory, text, preferences=None):
+        fake.calls.append(("probe", text))
         return fake.problem
 
-    def delete_all_memories(user_id, preferences=None):
+    def delete_all_memories(user_id, embedder=None):
         fake.calls.append(("delete", user_id))
         return fake.deleted
 
-    def ingest_diary_entry(user_id, text, day, preferences=None):
+    def ingest_diary_entry(user_id, text, day, preferences=None, memory=None):
         fake.calls.append(("ingest", user_id, text, day, preferences["ai_mode"]))
         return fake.during(text)
 
     monkeypatch.setattr(memory_service, "storing_problem", storing_problem)
     monkeypatch.setattr(memory_service, "delete_all_memories", delete_all_memories)
     monkeypatch.setattr(memory_service, "ingest_diary_entry", ingest_diary_entry)
-    monkeypatch.setattr(memory_service, "get_all_memories", lambda user_id, preferences=None: fake.memories)
+    monkeypatch.setattr(memory_service, "open_memory", lambda preferences=None: memory_service.OpenMemory(None, memory_service.embedder_in_use()))
+    monkeypatch.setattr(memory_service, "count_memories", lambda user_id: fake.count)
     fake.ingested = lambda: [call[3] for call in fake.calls if call[0] == "ingest"]
     fake.kinds = lambda: [call[0] for call in fake.calls]
     return fake
@@ -109,7 +110,7 @@ def test_rebuild_ingests_every_analysed_entry_oldest_first(db_session, new_sessi
 def test_rebuild_clears_this_persons_memories_first(db_session, new_session, fakes):
     rebuild(new_session)
     assert fakes.kinds() == ["probe", "delete", "ingest", "ingest"] and fakes.calls[1] == ("delete", ME)
-    assert fakes.calls[0] == ("probe", ME, "Text of early")
+    assert fakes.calls[0] == ("probe", "Text of early")
 
 
 def test_without_analysed_entries_only_the_old_memories_go(db_session, new_session, fakes):
@@ -126,7 +127,7 @@ def test_old_memories_that_stay_without_entries_are_a_failure(db_session, new_se
     db_session.commit()
     fakes.deleted = False
     rebuild(new_session)
-    assert status(ME)["state"] == "failed" and status(ME)["error"] == "your old memories could not be removed."
+    assert status(ME)["state"] == "failed" and status(ME)["error"] == HALFWAY
 
 
 def test_when_all_entries_are_deleted_meanwhile_the_old_memories_go(db_session, new_session, fakes):
@@ -173,11 +174,21 @@ def test_a_memory_that_could_not_be_filled_again_is_not_emptied(db_session, new_
                           "error": "the embedder did not answer. Your memory was left as it is."}
 
 
+HALFWAY = "some of your old memories may already be gone. Start the rebuild again."
+WRONG_SIZE = "the memory was made with another vector size. Correct it under Server, Memory indexing."
+
+
+def test_a_wrong_vector_size_is_said_as_it_is(db_session, new_session, fakes):
+    fakes.problem = WRONG_SIZE
+    rebuild(new_session)
+    assert fakes.kinds() == ["probe"] and status(ME)["error"] == WRONG_SIZE
+
+
 def test_nothing_is_added_to_memories_that_could_not_be_removed(db_session, new_session, fakes):
     fakes.deleted = False
     rebuild(new_session)
     assert fakes.kinds() == ["probe", "delete"]
-    assert status(ME)["state"] == "failed" and status(ME)["error"] == "your old memories could not be removed."
+    assert status(ME)["state"] == "failed" and status(ME)["error"] == HALFWAY
 
 
 def test_an_unexpected_error_ends_the_rebuild_and_is_not_shown(db_session, new_session, fakes, monkeypatch, capsys):
@@ -275,7 +286,14 @@ def client(db_session, new_session, monkeypatch):
 
 def test_status_endpoint_counts(client, fakes):
     assert client.get("/api/memory/status").json() == {
-        "embedding_model": "text-embedding-3-small", "embedding_host": "api.openai.com", "memories": 3, "analysed_entries": 2, "rebuild": IDLE}
+        "embedding_model": "text-embedding-3-small", "embedding_host": "api.openai.com", "memories": 3, "available": True,
+        "analysed_entries": 2, "rebuild": IDLE}
+
+
+def test_the_status_says_when_the_store_cannot_be_reached(client, fakes):
+    fakes.count = None
+    answer = client.get("/api/memory/status").json()
+    assert answer["available"] is False and answer["memories"] == 0 and answer["analysed_entries"] == 2
 
 
 def test_the_status_shows_no_login_of_the_embedder(client, fakes, monkeypatch):

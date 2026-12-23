@@ -1,0 +1,234 @@
+"""A rebuild on the real mem0, while something else happens at the same time. Store, model and embedder are in this process."""
+import threading
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import memory_rebuild
+import memory_service
+import models
+import server_settings
+from tests.in_process_memory import facts, fill, install, size
+
+ME = "user-1"
+CHANGED = "the embedding model was changed. Start again."
+
+
+@pytest.fixture()
+def mem0(monkeypatch):
+    for name in ("OPENAI_BASE_URL", "EMBEDDING_BASE_URL", "EMBEDDING_MODEL", "EMBEDDING_API_KEY", "USE_LOCAL_LLM"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EMBEDDING_DIMS", "3")
+    monkeypatch.setattr(memory_rebuild, "_rebuilds", {})
+    monkeypatch.setattr(memory_service, "_people", {})
+    yield install(monkeypatch)
+    memory_service.reset_clients()
+
+
+@pytest.fixture()
+def diary(tmp_path):
+    """The person's entries, written and analysed as the app does it."""
+    engine = create_engine(f"sqlite:///{(tmp_path / 'diary.db').as_posix()}")
+    models.Base.metadata.create_all(bind=engine)
+    new_session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    with new_session() as db:
+        db.add(models.User(id=ME, email="a@x.io", password="x", preferences={}))
+        db.commit()
+
+    def analyse(day, text):
+        with new_session() as db:
+            entry = models.JournalEntry(user_id=ME, entry_day=day, content=f"<p>{text}</p>")
+            db.add(entry)
+            db.flush()
+            db.add(models.FeedbackReport(journal_entry_id=entry.id))
+            db.commit()
+
+    yield SimpleNamespace(new_session=new_session, analyse=analyse, rebuild=lambda: memory_rebuild.start_rebuild(ME, {}, new_session, runner=lambda work: work()))
+    engine.dispose()
+
+
+def choose_embedder(diary, model):
+    with diary.new_session() as db:
+        server_settings.update(db, set_={"embedding_model": model}, unset=[], secrets={}, user_id=ME)
+    memory_service.reset_clients()
+
+
+def once(action, when=lambda text: True):
+    """Runs `action` the first time the model is asked something that fits."""
+    done = []
+
+    def during(text):
+        if not done and when(text):
+            done.append(True)
+            action()
+    return during
+
+
+def is_probe(text):
+    return "JSON object" in text
+
+
+def test_a_rebuild(mem0, diary):
+    diary.analyse("2026-12-02", "second")
+    diary.analyse("2026-12-01", "first")
+    fill(mem0.store, "diary_memories", 3, ME, "user-2")
+    diary.rebuild()
+    assert facts(mem0.store) == [("Fact: first", "2026-12-01"), ("Fact: second", "2026-12-02")] and len(facts(mem0.store, "user-2")) == 1
+    assert memory_rebuild.status(ME) == {"state": "done", "done": 2, "total": 2, "error": None, "failed_entries": 0}
+
+
+# ── The embedder changes ────────────────────────────────────────────────────
+
+def test_an_embedder_changed_during_the_probe_leaves_both_memories(mem0, diary):
+    diary.analyse("2026-12-01", "first")
+    for collection in ("diary_memories", "diary_memories_nomic"):
+        fill(mem0.store, collection, 3, ME, count=4)
+    mem0.model.during = once(lambda: choose_embedder(diary, "nomic"), is_probe)
+    diary.rebuild()
+    assert len(facts(mem0.store)) == len(facts(mem0.store, ME, "diary_memories_nomic")) == 4
+    assert memory_rebuild.status(ME)["state"] == "failed" and memory_rebuild.status(ME)["error"] == CHANGED
+
+
+def test_an_embedder_changed_while_the_delete_waits_for_an_entry_leaves_both_memories(mem0, diary):
+    diary.analyse("2026-12-01", "first")
+    for collection in ("diary_memories", "diary_memories_nomic"):
+        fill(mem0.store, collection, 3, ME, count=4)
+    person = memory_service._person(ME)
+
+    def an_entry_is_being_stored():
+        person.lock.acquire()
+        threading.Timer(0.3, lambda: (choose_embedder(diary, "nomic"), person.lock.release())).start()
+
+    mem0.model.during = once(an_entry_is_being_stored, is_probe)
+    diary.rebuild()
+    assert len(facts(mem0.store)) == len(facts(mem0.store, ME, "diary_memories_nomic")) == 4
+    assert memory_rebuild.status(ME)["error"] == CHANGED
+
+
+def test_an_embedder_changed_after_the_delete_gets_none_of_it(mem0, diary):
+    diary.analyse("2026-12-01", "first")
+    diary.analyse("2026-12-02", "second")
+    fill(mem0.store, "diary_memories_nomic", 3, ME)
+    mem0.model.during = once(lambda: choose_embedder(diary, "nomic"), lambda text: not is_probe(text))
+    diary.rebuild()
+    assert facts(mem0.store) == [("Fact: first", "2026-12-01")] and facts(mem0.store, ME, "diary_memories_nomic") == [("old fact", None)]
+    assert memory_rebuild.status(ME)["error"] == CHANGED
+
+
+def test_an_embedder_changed_during_the_last_entry_is_said(mem0, diary):
+    diary.analyse("2026-12-01", "first")
+    mem0.model.during = once(lambda: choose_embedder(diary, "nomic"), lambda text: not is_probe(text))
+    diary.rebuild()
+    assert facts(mem0.store) == [("Fact: first", "2026-12-01")] and memory_rebuild.status(ME)["error"] == CHANGED
+
+
+def test_an_entry_goes_into_the_memory_that_was_emptied(mem0, diary, monkeypatch):
+    """Even when the embedder changes between the last look at it and the storing."""
+    diary.analyse("2026-12-01", "first")
+    ingest = memory_service.ingest_diary_entry
+    monkeypatch.setattr(memory_service, "ingest_diary_entry", lambda *args: choose_embedder(diary, "nomic") or ingest(*args))
+    diary.rebuild()
+    assert facts(mem0.store) == [("Fact: first", "2026-12-01")] and facts(mem0.store, ME, "diary_memories_nomic") == []
+
+
+# ── Another entry is stored meanwhile ───────────────────────────────────────
+
+def test_an_entry_analysed_during_the_probe_is_in_the_new_memory(mem0, diary):
+    diary.analyse("2026-12-02", "second")
+
+    def another():
+        diary.analyse("2026-12-01", "new")
+        assert memory_service.ingest_diary_entry(ME, "new", "2026-12-01") is True
+
+    mem0.model.during = once(another, is_probe)
+    diary.rebuild()
+    assert facts(mem0.store) == [("Fact: new", "2026-12-01"), ("Fact: second", "2026-12-02")]
+    assert memory_rebuild.status(ME) == {"state": "done", "done": 2, "total": 2, "error": None, "failed_entries": 0}
+
+
+def test_an_entry_still_being_stored_at_the_delete_is_there_once(mem0, diary):
+    """The delete waits for it, and the rebuild then stores it again."""
+    diary.analyse("2026-12-01", "first")
+    waiting, go_on = threading.Event(), threading.Event()
+
+    def during(text):
+        if "slow" in text.rpartition("## New Messages")[2].partition("##")[0] and not waiting.is_set():
+            waiting.set()
+            assert go_on.wait(10)
+
+    def another():
+        diary.analyse("2026-12-02", "slow")
+        threading.Thread(target=memory_service.ingest_diary_entry, args=(ME, "slow", "2026-12-02")).start()
+        assert waiting.wait(10)
+
+    def on_probe(text):
+        if is_probe(text):
+            another()
+            threading.Timer(0.3, go_on.set).start()
+        else:
+            during(text)
+
+    mem0.model.during = on_probe
+    diary.rebuild()
+    assert facts(mem0.store) == [("Fact: first", "2026-12-01"), ("Fact: slow", "2026-12-02")]
+    assert memory_rebuild.status(ME)["total"] == 2
+
+
+@pytest.mark.parametrize("who_first", ["the analysis", "the rebuild"])
+def test_an_entry_analysed_after_the_delete_is_stored_once(mem0, diary, monkeypatch, who_first):
+    """Its analysis stores it on a thread of its own, and the rebuild has it in its list too."""
+    diary.analyse("2026-12-01", "first")
+    diary.analyse("2026-12-02", "second")
+    again = lambda: memory_service.ingest_diary_entry(ME, "second ", "2026-12-02")
+    ingest = memory_service.ingest_diary_entry
+
+    def in_order(user_id, text, day, *args, **options):
+        if day == "2026-12-02" and who_first == "the analysis":
+            assert ingest(ME, "second ", day) is True
+        answer = ingest(user_id, text, day, *args, **options)
+        if day == "2026-12-02" and who_first == "the rebuild":
+            assert ingest(ME, "second ", day) is True
+        return answer
+
+    mem0.model.answer = None
+    monkeypatch.setattr(memory_service, "ingest_diary_entry", in_order)
+    diary.rebuild()
+    assert len(facts(mem0.store)) == 2 and mem0.model.asked == 3  # the probe and one for each entry
+    assert memory_rebuild.status(ME)["failed_entries"] == 0
+    monkeypatch.setattr(memory_service, "ingest_diary_entry", ingest)
+    assert again() is True and mem0.model.asked == 4  # after the rebuild an entry is stored as always
+
+
+# ── The store ───────────────────────────────────────────────────────────────
+
+def test_a_collection_made_with_the_wrong_size_is_repaired(mem0, diary, monkeypatch, capfd):
+    monkeypatch.delenv("EMBEDDING_DIMS")
+    diary.analyse("2026-12-01", "first")
+    assert memory_service.ingest_diary_entry(ME, "first", "2026-12-01") is False  # the size was not known
+    diary.rebuild()
+    assert facts(mem0.store) == [("Fact: first", "2026-12-01")] and size(mem0.store, "diary_memories") == 3
+    assert memory_rebuild.status(ME)["state"] == "done"
+
+
+def test_a_delete_that_fails_halfway_is_said(mem0, diary, monkeypatch, capfd):
+    diary.analyse("2026-12-01", "first")
+    fill(mem0.store, "diary_memories", 3, ME)
+    fill(mem0.store, "diary_memories_entities", 3, ME)
+    delete = mem0.store.delete
+
+    def fails_on_the_second(collection, **options):
+        if collection.endswith("_entities"):
+            raise ConnectionError("gone")
+        return delete(collection, **options)
+
+    monkeypatch.setattr(mem0.store, "delete", fails_on_the_second)
+    diary.rebuild()
+    assert memory_rebuild.status(ME)["error"] == "some of your old memories may already be gone. Start the rebuild again."
+
+
+def test_without_entries_and_without_a_store_nothing_is_claimed(mem0, diary, monkeypatch, capfd):
+    monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: (_ for _ in ()).throw(ConnectionError("refused")))
+    diary.rebuild()
+    assert memory_rebuild.status(ME)["state"] == "failed" and memory_rebuild.status(ME)["error"] == "the memory store cannot be reached. Your memory was left as it is."

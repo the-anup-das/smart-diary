@@ -10,10 +10,10 @@ from sqlalchemy.orm import Session
 
 import memory_service
 import models
-import server_settings
 
 _rebuilds: dict[str, dict] = {}  # by person: the running or last rebuild
 _starting = threading.Lock()
+_CHANGED = "the embedding model was changed. Start again."
 
 
 class _Stopped(Exception):
@@ -44,9 +44,7 @@ def start_rebuild(user_id: str, preferences: dict, session_factory: Callable[[],
     with _starting:
         if status(user_id)["state"] == "running":
             return False
-        with session_factory() as db:
-            entries = analysed_entries(db, user_id).order_by(models.JournalEntry.entry_day, models.JournalEntry.created_at)
-            entry_ids = [id_ for id_, in entries]
+        entry_ids = _entry_ids(user_id, session_factory)
         _rebuilds[user_id] = progress = _progress("running", len(entry_ids))
     try:
         (runner or _in_background)(lambda: _run(user_id, preferences, entry_ids, session_factory, progress))
@@ -56,13 +54,19 @@ def start_rebuild(user_id: str, preferences: dict, session_factory: Callable[[],
     return True
 
 
+def _entry_ids(user_id: str, session_factory: Callable[[], Session]) -> list[str]:
+    with session_factory() as db:
+        entries = analysed_entries(db, user_id).order_by(models.JournalEntry.entry_day, models.JournalEntry.created_at)
+        return [id_ for id_, in entries]
+
+
 def _in_background(work: Callable[[], None]) -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
 def _run(user_id: str, preferences: dict, entry_ids: list[str], session_factory: Callable[[], Session], progress: dict) -> None:
     try:
-        _ingest_all(user_id, preferences, entry_ids, session_factory, progress)
+        _rebuild(user_id, preferences, entry_ids, session_factory, progress)
         progress["state"] = "done"
     except _AccountGone:
         _rebuilds.pop(user_id, None)
@@ -73,65 +77,73 @@ def _run(user_id: str, preferences: dict, entry_ids: list[str], session_factory:
         progress.update(state="failed", error="something went wrong. The server's log says more.")
 
 
-def _ingest_all(user_id: str, preferences: dict, entry_ids: list[str], session_factory: Callable[[], Session], progress: dict) -> None:
-    embedder = _embedder()
-    emptied = any_stored = False
-    for entry_id in entry_ids:
-        # Read now, because this can take hours: the entry may be gone or changed, and the person may have chosen another model.
-        with session_factory() as db:
-            person = db.get(models.User, user_id)
-            if person is None:
-                raise _AccountGone
-            latest = person.preferences or {}
-            entry = analysed_entries(db, user_id).filter(models.JournalEntry.id == entry_id).with_entities(
-                models.JournalEntry.content, models.JournalEntry.entry_day).first()
-        if latest.get("pause_ai"):
-            raise _Stopped("AI analysis is paused in your settings.")
-
-        text = _plain_text(entry.content) if entry else ""
-        if text:
-            if not emptied:
-                _check_that_entries_can_be_stored(user_id, text, preferences)
-                _empty_memory(user_id, preferences)
-                emptied = True
-            if _ingest(user_id, text, entry.entry_day, latest):
-                any_stored = True
-            else:
-                progress["failed_entries"] += 1
-        progress["done"] += 1
-        if _embedder() != embedder:  # each has a memory of its own, and the new one was not emptied
-            raise _Stopped("the embedding model was changed. Start again.")
-    if not emptied:  # no entries are left, so nothing has to be stored
-        _empty_memory(user_id, preferences)
+def _rebuild(user_id: str, preferences: dict, entry_ids: list[str], session_factory: Callable[[], Session], progress: dict) -> None:
+    embedder = _check_that_it_can_work(user_id, preferences, entry_ids, session_factory)
+    any_stored = False
+    try:
+        with memory_service.emptied(user_id, embedder):
+            entry_ids = _entry_ids(user_id, session_factory)  # again: what was stored until now is gone
+            progress["total"] = len(entry_ids)
+            for entry_id in entry_ids:
+                text, day, latest = _read(user_id, entry_id, session_factory)
+                if text:
+                    if _ingest(user_id, text, day, latest, embedder):
+                        any_stored = True
+                    else:
+                        progress["failed_entries"] += 1
+                progress["done"] += 1
+    except memory_service.EmbedderChanged:
+        raise _Stopped(_CHANGED)
+    except memory_service.NotEmptied:
+        raise _Stopped("some of your old memories may already be gone. Start the rebuild again.")
+    if memory_service.embedder_in_use() != embedder:
+        raise _Stopped(_CHANGED)
     if progress["failed_entries"] and not any_stored:
         raise _Stopped("none of your entries could be stored.")
 
 
-def _embedder() -> tuple:
-    settings = server_settings.current()
-    return settings.embedding_model, settings.embedding_dims, settings.embedder_endpoint()[0]
-
-
-def _plain_text(content: str) -> str:
-    """As the analysis reads an entry."""
-    return re.sub(r"<[^>]*>?", "", content).strip()
-
-
-def _check_that_entries_can_be_stored(user_id: str, first_text: str, preferences: dict) -> None:
-    """Before the old memories go, so that a wrong address cannot empty a memory that works."""
-    problem = memory_service.storing_problem(user_id, first_text, preferences)
+def _check_that_it_can_work(user_id: str, preferences: dict, entry_ids: list[str], session_factory: Callable[[], Session]) -> tuple:
+    """Before anything is deleted, so that a wrong address cannot empty a memory that works. Returns the embedder that was tried."""
+    text = next(filter(None, (_read(user_id, entry_id, session_factory)[0] for entry_id in entry_ids)), None)
+    if text is None:  # nothing has to be stored, so only the store is needed
+        problem = "the memory store cannot be reached." if memory_service.count_memories(user_id) is None else None
+        embedder = memory_service.embedder_in_use()
+    else:
+        memory = memory_service.open_memory(preferences)
+        problem = memory_service.storing_problem(memory, text, preferences)
+        embedder = memory.embedder if memory else None
+    if problem == memory_service.WRONG_SIZE:
+        raise _Stopped(problem)
     if problem:
         raise _Stopped(f"{problem} Your memory was left as it is.")
+    return embedder
 
 
-def _empty_memory(user_id: str, preferences: dict) -> None:
-    if not memory_service.delete_all_memories(user_id, preferences):
-        raise _Stopped("your old memories could not be removed.")
+def _read(user_id: str, entry_id: str, session_factory: Callable[[], Session]) -> tuple[str, str | None, dict]:
+    """An entry's text, its day and the person's preferences as they are now, because a rebuild can take hours. The text is
+    empty if the entry is gone."""
+    with session_factory() as db:
+        person = db.get(models.User, user_id)
+        if person is None:
+            raise _AccountGone
+        latest = person.preferences or {}
+        entry = analysed_entries(db, user_id).filter(models.JournalEntry.id == entry_id).with_entities(
+            models.JournalEntry.content, models.JournalEntry.entry_day).first()
+    if latest.get("pause_ai"):
+        raise _Stopped("AI analysis is paused in your settings.")
+    if not entry:
+        return "", None, latest
+    return re.sub(r"<[^>]*>?", "", entry.content).strip(), entry.entry_day, latest  # as the analysis reads it
 
 
-def _ingest(user_id: str, text: str, day: str, preferences: dict) -> bool:
+def _ingest(user_id: str, text: str, day: str, preferences: dict, embedder: tuple) -> bool:
+    memory = memory_service.open_memory(preferences)  # the person may have chosen another model meanwhile
+    if memory is None:
+        return False
+    if memory.embedder != embedder:
+        raise _Stopped(_CHANGED)
     try:
-        return memory_service.ingest_diary_entry(user_id, text, day, preferences)
+        return memory_service.ingest_diary_entry(user_id, text, day, preferences, memory)
     except Exception as e:  # noqa: BLE001
         print(f"[MemoryService] An entry could not be stored: {type(e).__name__}", flush=True)
         return False

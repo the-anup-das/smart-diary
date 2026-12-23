@@ -18,6 +18,7 @@ from sqlalchemy.pool import StaticPool
 import memory_service
 import models
 import server_settings
+from tests.in_process_memory import facts, fill, install, size
 
 OPENAI = "https://api.openai.com/v1"
 ROUTER = "https://openrouter.ai/api/v1"
@@ -137,85 +138,15 @@ def test_usage_statistics_are_off_unless_the_operator_turns_them_on(chosen, expe
 
 # ── mem0 itself, with its model, embedder and store replaced ────────────────
 
-class Store:
-    """As much of mem0's Qdrant store as is used here, with its limit of 100 a call."""
-
-    def __init__(self):
-        self.rows, self.broken, self.searches = {}, False, 0
-
-    def insert(self, vectors, ids, payloads):
-        if self.broken:
-            raise RuntimeError("wrong vector size")
-        self.rows.update({id_: SimpleNamespace(id=id_, payload=payload, score=0.1) for id_, payload in zip(ids, payloads)})
-
-    def list(self, filters=None, top_k=100):
-        return [[row for row in self.rows.values() if row.payload["user_id"] == filters["user_id"]][:top_k]]
-
-    def search(self, query, vectors, top_k=5, filters=None):
-        if self.broken:
-            raise RuntimeError("wrong vector size")
-        self.searches += 1
-        return []
-
-    def search_batch(self, queries, vectors_list, top_k=1, filters=None):
-        return [[] for _ in queries]
-
-    def get(self, vector_id):
-        return self.rows.get(vector_id)
-
-    def delete(self, vector_id):
-        del self.rows[vector_id]
-
-
-REPLACED = SimpleNamespace(base_url="http://replaced/v1", with_options=lambda http_client: REPLACED)  # the OpenAI client that mem0 makes
-
-
-class Embedder:
-    config = SimpleNamespace(embedding_dims=3)
-    client = REPLACED
-
-    def __init__(self):
-        self.failing, self.seen = (), []
-
-    def embed(self, text, memory_action=None):
-        self.seen.append(text)
-        if any(word in text for word in self.failing):
-            raise RuntimeError("no embedder, key sk-secret")
-        return [0.1, 0.2, 0.3]
-
-    def embed_batch(self, texts, memory_action="add"):
-        return [self.embed(text) for text in texts]
-
-
-class Model:
-    client = REPLACED
-
-    def __init__(self):
-        self.answer = '{"memory": [{"text": "Has a sister"}, {"text": "Fears heights"}]}'
-        self.asked = 0
-
-    def generate_response(self, messages, **kwargs):
-        self.asked += 1
-        self.last = messages
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return self.answer
-
-
 @pytest.fixture()
 def mem0(monkeypatch):
     """A real mem0 client with the app's own configuration. Nothing is contacted."""
-    parts = SimpleNamespace(store=Store(), embedder=Embedder(), model=Model(), files=[])
-    entities = Store()
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
-    monkeypatch.setattr(main.VectorStoreFactory, "create", lambda provider, config: parts.store)
-    monkeypatch.setattr(main.EmbedderFactory, "create", lambda provider, config, store: parts.embedder)
-    monkeypatch.setattr(main.LlmFactory, "create", lambda provider, config: parts.model)
-    monkeypatch.setattr(main.Memory, "entity_store", entities)
+    parts = install(monkeypatch)
+    parts.model.answer = '{"memory": [{"text": "Has a sister"}, {"text": "Fears heights"}]}'
+    parts.files = []
+    monkeypatch.setenv("EMBEDDING_DIMS", "3")
     monkeypatch.setattr(main, "SQLiteManager", lambda path: parts.files.append(path) or SQLiteManager(path))
     yield parts
-    for client in memory_service._memory_clients.values():
-        client.db.close()
     memory_service.reset_clients()
 
 
@@ -225,7 +156,7 @@ def ingest():
 
 def test_an_entry_that_was_stored(mem0):
     assert ingest() is True
-    assert [(row.payload["data"], row.payload["date"]) for row in mem0.store.rows.values()] == [("Has a sister", "2026-12-20"), ("Fears heights", "2026-12-20")]
+    assert facts(mem0.store) == [("Fears heights", "2026-12-20"), ("Has a sister", "2026-12-20")]
 
 
 def test_mem0_keeps_recent_entries_in_this_process_only(mem0):
@@ -241,7 +172,7 @@ def test_mem0_keeps_recent_entries_in_this_process_only(mem0):
 
 def test_an_entry_without_lasting_facts_is_no_failure(mem0):
     mem0.model.answer = '{"memory": []}'
-    assert ingest() is True and mem0.store.rows == {}
+    assert ingest() is True and facts(mem0.store) == []
 
 
 @pytest.mark.parametrize("failure", ["store missing", "embedder", "model", "unreadable answer", "one fact not embedded", "insert"])
@@ -258,7 +189,7 @@ def test_an_entry_that_was_not_stored_is_reported(mem0, monkeypatch, capfd, fail
     elif failure == "one fact not embedded":
         mem0.embedder.failing = ("heights",)
     elif failure == "insert":
-        monkeypatch.setattr(mem0.store, "insert", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("wrong vector size")))
+        monkeypatch.setattr(mem0.store, "upsert", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("wrong vector size")))
     assert ingest() is False
     out, err = capfd.readouterr()
     assert "sk-secret" not in out + err
@@ -273,44 +204,86 @@ def test_a_failure_is_not_counted_against_the_next_entry(mem0, capfd):
     assert ingest() is True
 
 
-def test_all_memories_are_listed_and_deleted_however_many_there_are(mem0):
-    def add(user_id, count):
-        for number in range(count):
-            mem0.store.rows[f"{user_id}-{number}"] = SimpleNamespace(id=f"{user_id}-{number}", payload={"user_id": user_id, "data": "fact"})
-
-    add("user-1", 250)
-    add("user-2", 3)
-    assert len(memory_service.get_all_memories("user-1")) == 250
+def test_all_memories_are_counted_and_deleted_however_many_there_are(mem0):
+    fill(mem0.store, "diary_memories", 3, "user-1", "user-2", count=250)
+    fill(mem0.store, "diary_memories_entities", 3, "user-1", "user-2")
+    fill(mem0.store, "diary_memories_nomic", 3, "user-1")
+    assert memory_service.count_memories("user-1") == 250
     assert memory_service.delete_all_memories("user-1") is True
-    assert memory_service.get_all_memories("user-1") == [] and len(memory_service.get_all_memories("user-2")) == 3
+    assert memory_service.count_memories("user-1") == 0 and memory_service.count_memories("user-2") == 250
+    assert len(facts(mem0.store, "user-1", "diary_memories_entities")) == 0 and len(facts(mem0.store, "user-2", "diary_memories_entities")) == 1
+    assert len(facts(mem0.store, "user-1", "diary_memories_nomic")) == 1  # another embedder's
 
 
-def test_memories_that_stay_are_not_reported_as_deleted(mem0, monkeypatch, capfd):
-    mem0.store.rows["a"] = SimpleNamespace(id="a", payload={"user_id": "user-1", "data": "fact"})
-    monkeypatch.setattr(mem0.store, "delete", lambda vector_id: None)
+def test_counting_creates_nothing(mem0, monkeypatch, capsys):
+    assert memory_service.count_memories("user-1") == 0
+    assert mem0.store.get_collections().collections == []
+
+    def unreachable(**options):
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(memory_service, "QdrantClient", unreachable)
+    assert memory_service.count_memories("user-1") is None
     assert memory_service.delete_all_memories("user-1") is False
 
 
+def problem(text="Dinner with my sister", preferences=None):
+    return memory_service.storing_problem(memory_service.open_memory(preferences), text, preferences)
+
+
 def test_before_a_rebuild_every_part_is_tried(mem0):
-    assert memory_service.storing_problem("user-1", "Dinner " * 1000) is None
-    assert mem0.store.rows == {} and mem0.store.searches == 1
+    assert problem("Dinner " * 1000) is None
+    assert facts(mem0.store) == [] and mem0.model.asked == 1
     assert len(mem0.embedder.seen) == 1 and mem0.embedder.seen[0].startswith("Dinner") and len(mem0.embedder.seen[0]) <= 1000
 
 
-@pytest.mark.parametrize("failure, problem", [
+@pytest.mark.parametrize("failure, expected", [
     ("missing", "the memory store cannot be reached."), ("embedder", "the embedding model did not answer."),
-    ("store", "the memory store does not accept what the embedding model returns."), ("model", "the model did not answer."),
+    ("store", "the memory store cannot be reached."), ("model", "the model did not answer."),
 ])
-def test_what_stands_in_the_way_of_a_rebuild(mem0, monkeypatch, capfd, failure, problem):
-    if failure == "missing":
-        monkeypatch.setattr(memory_service, "get_memory", lambda preferences: None)
+def test_what_stands_in_the_way_of_a_rebuild(mem0, monkeypatch, capfd, failure, expected):
     mem0.embedder.failing = ("Dinner",) if failure == "embedder" else ()
-    mem0.store.broken = failure == "store"
     if failure == "model":
         mem0.model.answer = RuntimeError("401 for key sk-secret")
-    assert memory_service.storing_problem("user-1", "Dinner with my sister") == problem
+    memory = memory_service.open_memory()
+    if failure == "missing":
+        memory = None
+    if failure == "store":
+        monkeypatch.setattr(mem0.store, "get_collection", lambda name: (_ for _ in ()).throw(ConnectionError("gone")))
+    assert memory_service.storing_problem(memory, "Dinner with my sister") == expected
     out, err = capfd.readouterr()
     assert "sk-secret" not in out + err
+
+
+# ── A collection of another vector size ─────────────────────────────────────
+
+def test_an_empty_collection_of_another_size_is_made_again(mem0, monkeypatch):
+    """The first use makes a collection before it is known what the embedder returns, unless its size is set."""
+    monkeypatch.delenv("EMBEDDING_DIMS")
+    memory_service.open_memory().mem0.entity_store
+    assert size(mem0.store, "diary_memories") == size(mem0.store, "diary_memories_entities") == 1536
+    assert problem() is None
+    assert size(mem0.store, "diary_memories") == size(mem0.store, "diary_memories_entities") == 3
+    assert ingest() is True and len(facts(mem0.store)) == 2
+
+
+def test_the_collection_for_names_gets_the_same_size(mem0, monkeypatch):
+    monkeypatch.delenv("EMBEDDING_DIMS")
+    assert problem() is None
+    assert size(mem0.store, "diary_memories_entities") == 3
+
+
+@pytest.mark.parametrize("whose", ["user-1", "user-2"])
+def test_a_collection_of_another_size_that_holds_memories_stays(mem0, whose):
+    fill(mem0.store, "diary_memories", 5, whose)
+    assert problem() == "the memory was made with another vector size. Correct it under Server, Memory indexing."
+    assert size(mem0.store, "diary_memories") == 5 and len(facts(mem0.store, whose)) == 1
+
+
+def test_a_probe_that_fails_makes_nothing_again(mem0, monkeypatch, capfd):
+    monkeypatch.delenv("EMBEDDING_DIMS")
+    mem0.model.answer = RuntimeError("down")
+    assert problem() == "the model did not answer." and size(mem0.store, "diary_memories") == 1536
 
 
 @pytest.mark.parametrize("variable", ["LOCAL_LLM_BASE_URL", "EMBEDDING_BASE_URL"])
@@ -320,8 +293,8 @@ def test_nothing_is_sent_to_an_address_the_app_cannot_use(mem0, monkeypatch, cap
     monkeypatch.setenv(variable, "http://box:8080/v 1")
     local = {"ai_mode": "local"}
     assert memory_service.ingest_diary_entry("user-1", "Dinner with my sister", "2026-12-20", local) is False
-    problem = "the address of the model cannot be used." if variable == "LOCAL_LLM_BASE_URL" else "the address of the embedding model cannot be used."
-    assert memory_service.storing_problem("user-1", "Dinner with my sister", local) == problem
+    expected = "the address of the model cannot be used." if variable == "LOCAL_LLM_BASE_URL" else "the address of the embedding model cannot be used."
+    assert problem("Dinner with my sister", local) == expected
     assert memory_service.search_memories("user-1", "sister", preferences=local) == ""
     assert mem0.embedder.seen == []
 
@@ -334,9 +307,9 @@ def test_nothing_is_sent_while_no_cloud_model_is_configured(mem0, monkeypatch, c
     for preferences in ({"ai_mode": "cloud"}, {"ai_mode": "local"}):  # the embedder is the cloud provider in both
         assert memory_service.search_memories("user-1", "sister", preferences=preferences) == ""
         assert memory_service.ingest_diary_entry("user-1", "Dinner with my sister", "2026-12-20", preferences) is False
-        assert memory_service.storing_problem("user-1", "Dinner with my sister", preferences) == NO_CLOUD
+        assert problem("Dinner with my sister", preferences) == NO_CLOUD
     assert mem0.embedder.seen == [] and mem0.model.asked == 0
-    assert memory_service.get_all_memories("user-1") == [] and memory_service.delete_all_memories("user-1") is True  # these need neither
+    assert memory_service.count_memories("user-1") == 0 and memory_service.delete_all_memories("user-1") is True  # these need neither
 
 
 @pytest.mark.parametrize("address", ["https://api.openai.com/v1", "https://API.openai.com:443/v1"])
