@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Test
-        run: cd backend && uv run --with pytest python -m pytest tests -q
+        run: cd backend && uv run --locked --with pytest python -m pytest tests -q
 
   pipeline:
     runs-on: ubuntu-latest
