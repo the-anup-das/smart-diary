@@ -62,7 +62,7 @@ def test_the_owner_sees_the_adopted_address_in_settings(db_session):
     adopt_legacy_local_prefs(db_session)
     view = server_settings.public_view()
     assert view["settings"]["local_base_url"] == BOX and view["sources"]["local_base_url"] == "saved"
-    assert db_session.get(models.ServerSetting, "local_base_url").updated_by == "user-a"
+    assert db_session.get(models.ServerSetting, "local_base_url").updated_by == "adopted:user-a"
 
 
 def test_the_owners_address_wins_over_the_environment_as_before(db_session, monkeypatch):
@@ -232,6 +232,115 @@ def test_an_unusable_address_does_not_stop_the_start(new_session, address, capsy
     assert server_settings.public_view()["sources"]["local_base_url"] == "default"
     out = capsys.readouterr().out
     assert "secret" not in out and "box" not in out
+
+
+# ── The role moves to someone else ──────────────────────────────────────────
+
+BOSS = "http://boss-desk:1234/v1"
+
+
+@pytest.fixture()
+def wrong_owner(new_session, monkeypatch, capsys):
+    """The first start chose user-a, whose old address everyone uses since. `correct` starts again with OWNER_EMAIL for the boss."""
+    monkeypatch.setenv("LOCAL_LLM_API_KEY", "sk-local")
+
+    def start():
+        server_settings.reset()
+        with new_session() as db:
+            run_startup(db)
+        return capsys.readouterr().out
+
+    def prepare(**preferences):
+        with new_session() as db:
+            add_user(db, "a", role="owner", **OLD_CHOICE)
+            add_user(db, "boss", **preferences)
+        start()
+        assert (server_settings.current().local_base_url, server_settings.current().local_api_key) == (BOX, "sk-local")
+
+    def correct():
+        monkeypatch.setenv("OWNER_EMAIL", "boss@x.io")
+        return start()
+
+    return SimpleNamespace(prepare=prepare, start=start, correct=correct, session=new_session)
+
+
+def lines_about_the_move(out):
+    return [line for line in out.splitlines() if "another owner" in line]
+
+
+def test_a_corrected_owners_own_address_replaces_the_earlier_ones(wrong_owner):
+    wrong_owner.prepare(ai_mode="local", local_llm_base_url=BOSS, local_llm_model="bm")
+    out = wrong_owner.correct()
+    settings = server_settings.current()
+    assert (settings.local_base_url, settings.local_model, settings.local_api_key) == (BOSS, "bm", "sk-local")
+    with wrong_owner.session() as db:
+        assert [secret.host for secret in db.query(models.ServerSecret)] == ["http://boss-desk:1234"]
+    assert len(lines_about_the_move(out)) == 1 and "The new owner's own is used" in out and "Settings, Server" in out
+    assert "box" not in out and "boss" not in out and "It replaces the server's earlier one" not in out
+    assert not lines_about_the_move(wrong_owner.start()) and server_settings.current().local_base_url == BOSS
+
+
+@pytest.mark.parametrize("environment, address, model", [({}, DEFAULT, "smart-diary-slm"), ({"LOCAL_LLM_BASE_URL": NAS, "LOCAL_LLM_MODEL": "env-model"}, NAS, "env-model")])
+@pytest.mark.parametrize("preferences, says", [
+    ({}, ""), ({"ai_mode": "local"}, ""),
+    ({"ai_mode": "cloud", "local_llm_base_url": BOSS}, "own local AI address is not used"),
+    ({"ai_mode": "local", "local_llm_base_url": "http://boss-desk:12E4/v1"}, "must be an address"),
+])
+def test_without_an_address_that_the_new_owner_uses_the_environment_decides_again(wrong_owner, monkeypatch, environment, address, model, preferences, says):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    wrong_owner.prepare(**preferences)
+    out = wrong_owner.correct()
+    assert (server_settings.current().local_base_url, server_settings.current().local_model) == (address, model)
+    assert {server_settings.public_view()["sources"][key] for key in ("local_base_url", "local_model")} == {"environment" if environment else "default"}
+    with wrong_owner.session() as db:
+        assert db.query(models.ServerSecret).count() == 0
+    [line] = lines_about_the_move(out)
+    assert "environment file" in line and says in line and "Settings, Server" in line and out.count("own local AI address is not used") <= 1
+    assert not lines_about_the_move(wrong_owner.start())
+
+
+@pytest.mark.parametrize("address", [BOX, "http://chosen:8080/v1"])
+def test_an_address_that_was_saved_by_hand_since_stays(wrong_owner, address):
+    wrong_owner.prepare(ai_mode="local", local_llm_base_url=BOSS, local_llm_model="bm")
+    with wrong_owner.session() as db:
+        server_settings.update(db, set_={"local_base_url": address}, unset=[], secrets={}, user_id="user-a")
+    out = wrong_owner.correct()
+    assert (server_settings.current().local_base_url, server_settings.current().local_model) == (address, "slm") and not lines_about_the_move(out)
+
+
+def test_a_key_that_was_saved_by_hand_stays_for_its_host(wrong_owner):
+    wrong_owner.prepare(ai_mode="local", local_llm_base_url=BOSS)
+    with wrong_owner.session() as db:
+        server_settings.update(db, set_={}, unset=[], secrets={"local_api_key": "sk-typed"}, user_id="user-a")
+    wrong_owner.correct()
+    assert server_settings.current().local_base_url == BOSS and server_settings.current().local_api_key is None
+    assert server_settings.key_for("local_api_key", BOX) == "sk-typed"
+
+
+def test_an_address_that_was_removed_since_is_not_decided_again(wrong_owner):
+    wrong_owner.prepare(ai_mode="local", local_llm_base_url=BOSS)
+    with wrong_owner.session() as db:
+        server_settings.update(db, set_={}, unset=["local_base_url", "local_model"], secrets={}, user_id="user-a")
+    assert not lines_about_the_move(wrong_owner.correct()) and server_settings.current().local_base_url == DEFAULT
+
+
+def test_the_address_stays_while_the_owner_does(wrong_owner, monkeypatch):
+    wrong_owner.prepare(ai_mode="local", local_llm_base_url=BOSS)
+    monkeypatch.setenv("OWNER_EMAIL", "a@x.io")
+    assert not lines_about_the_move(wrong_owner.start()) and server_settings.current().local_base_url == BOX
+
+
+def test_the_role_and_the_address_move_together(wrong_owner, monkeypatch):
+    """A start that stops in between is made up for by the next one."""
+    wrong_owner.prepare(ai_mode="local", local_llm_base_url=BOSS)
+    with monkeypatch.context() as stopping:
+        stopping.setattr(startup, "_replace_personal_choices", lambda db, taken_back: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            wrong_owner.correct()
+    assert server_settings.current().local_base_url == DEFAULT
+    wrong_owner.start()
+    assert server_settings.current().local_base_url == BOSS
 
 
 # ── The whole start ─────────────────────────────────────────────────────────

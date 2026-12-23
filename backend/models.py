@@ -48,7 +48,7 @@ class ServerSetting(Base):
     key = Column(String, primary_key=True)
     value = Column(JSON, nullable=False)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    updated_by = Column(String, nullable=True)  # the id of the account that saved it, which may be gone
+    updated_by = Column(String, nullable=True)  # the account that saved it, which may be gone, or see startup.py
 
 class ServerSecret(Base):
     """An API key, encrypted, with the only host it may be sent to."""
