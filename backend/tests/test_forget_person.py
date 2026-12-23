@@ -163,6 +163,15 @@ def test_what_mem0_kept_in_this_process_goes_too(store, monkeypatch):
     assert memory_service._memory_clients == {}
 
 
+def test_without_a_store_nothing_is_asked(client, db_session, monkeypatch, capsys):
+    monkeypatch.setenv("QDRANT_HOST", "")
+    monkeypatch.setattr(memory_service, "_forgotten", set())
+    monkeypatch.setattr(memory_service, "_store", lambda: pytest.fail("there is none"))
+    assert client.delete("/api/users/me").status_code == 200
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and ME in out and "switched off" in out
+
+
 def test_the_store_is_the_one_in_the_environment(monkeypatch):
     seen = []
     monkeypatch.setenv("QDRANT_HOST", "store")

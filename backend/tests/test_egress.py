@@ -241,6 +241,15 @@ def test_stores_on_another_network(last_flow, monkeypatch):
     assert last_flow() == {"id": "diary_storage", "label": "Storing your diary and account", "host": "db.example.com", "leaves": True, "note": None}
 
 
+@pytest.mark.parametrize("host", ["", "  "])
+def test_without_a_memory_store_no_memory_flow_is_listed(monkeypatch, host):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    monkeypatch.setenv("QDRANT_HOST", host)
+    monkeypatch.setattr(egress.telemetry, "MEM0_TELEMETRY", True)  # sent only by a memory client
+    assert [f["id"] for f in egress_report({"ai_mode": "cloud"}, STT)["flows"]] == ["reflection", "voice"]
+    assert egress_report(LOCAL, STT)["all_local"] is True
+
+
 # ── The endpoint ────────────────────────────────────────────────────────────
 
 def test_the_endpoint_reports_for_the_person_who_is_signed_in(db_session, monkeypatch):

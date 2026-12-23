@@ -35,6 +35,8 @@ def memory_status(user_id: str = Depends(verify_session), db: Session = Depends(
 
 @router.post("/api/memory/rebuild", status_code=202, dependencies=[Depends(rate_limit("memory_rebuild", 2, 3600))])
 def rebuild_memory(user_id: str = Depends(verify_session), db: Session = Depends(get_db)):
+    if memory_service.is_off():
+        raise HTTPException(503, "Long-term memory is switched off on this server.")
     if not memory_rebuild.start_rebuild(user_id, _preferences(user_id, db), SessionLocal):
         raise HTTPException(409, "A rebuild is already running.")
     return {"started": True, "total": memory_rebuild.status(user_id)["total"]}

@@ -314,6 +314,19 @@ def test_the_endpoint_refuses_a_second_rebuild(client, fakes, monkeypatch):
     assert answer.status_code == 409 and answer.json() == {"detail": "A rebuild is already running."}
 
 
+OFF = "Long-term memory is switched off on this server."
+
+
+@pytest.mark.parametrize("host", ["", "  "])
+def test_a_server_without_a_store_says_so_and_refuses_a_rebuild(client, monkeypatch, host):
+    monkeypatch.setenv("QDRANT_HOST", host)
+    answer = client.get("/api/memory/status").json()
+    assert answer["available"] is False and answer["memories"] == 0 and answer["analysed_entries"] == 2
+    answer = client.post("/api/memory/rebuild")
+    assert answer.status_code == 503 and answer.json() == {"detail": OFF}
+    assert client.get("/api/memory/status").json()["rebuild"] == IDLE
+
+
 def test_two_rebuilds_an_hour(client, fakes, monkeypatch):
     monkeypatch.setattr(rate_limit, "RATE_LIMIT_DISABLED", False)
     monkeypatch.setattr(rate_limit, "_hits", type(rate_limit._hits)(rate_limit._hits.default_factory))

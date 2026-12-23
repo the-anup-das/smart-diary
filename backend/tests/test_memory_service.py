@@ -336,3 +336,22 @@ def test_another_server_without_a_key_and_a_key_for_the_embedder_alone(mem0, mon
     for name, value in variables.items():
         monkeypatch.setenv(name, value)
     assert memory_service.ingest_diary_entry("user-1", "Dinner", "2026-12-20", {"ai_mode": "local"}) is True
+
+
+@pytest.mark.parametrize("host", ["", "  "])
+def test_an_empty_store_address_switches_the_memory_off(mem0, monkeypatch, capfd, host):
+    monkeypatch.setenv("QDRANT_HOST", host)
+    monkeypatch.setenv("QDRANT_PORT", host)
+    monkeypatch.setattr(memory_service.Memory, "from_config", lambda config: pytest.fail("no client is built"))
+    monkeypatch.setattr(memory_service, "QdrantClient", lambda **options: pytest.fail("no store is asked"))
+    assert memory_service.get_memory() is None and memory_service.open_memory() is None
+    assert memory_service.search_memories("user-1", "sister") == "" and ingest() is False
+    assert memory_service.count_memories("user-1") is None
+    assert problem() == "long-term memory is switched off on this server."
+    assert mem0.embedder.seen == [] and mem0.model.asked == 0
+    assert capfd.readouterr().out == ""  # it was chosen, so it is no news on every request
+
+
+def test_without_the_variable_the_store_is_called_qdrant(monkeypatch):
+    monkeypatch.delenv("QDRANT_HOST", raising=False)
+    assert memory_service.build_mem0_config({})[0]["vector_store"]["config"]["host"] == "qdrant" and not memory_service.is_off()

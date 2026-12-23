@@ -64,7 +64,7 @@ def egress_report(preferences: dict, stt_base_url: str | None) -> dict:
 def _other_flows() -> list[dict]:
     """What only leaves when the environment file says so."""
     flows = []
-    if telemetry.MEM0_TELEMETRY:
+    if telemetry.MEM0_TELEMETRY and not memory_service.is_off():
         flows.append(_flow("memory_usage_data", "Usage statistics of the memory library (mem0)", shown_host(telemetry.HOST),
                            "Turn it off with MEM0_TELEMETRY=false."))
     if langsmith.utils.tracing_is_enabled():  # LangGraph, which runs the decision analysis, then sends what it was given
@@ -75,10 +75,9 @@ def _other_flows() -> list[dict]:
         flows.append(_flow("password_reset_mail", "Password reset emails", os.environ["SMTP_HOST"],
                            "Your email address and a reset link, only when a reset is requested."))
     # The stores normally run beside the app, so they are only worth a line when they do not.
-    stores = [
-        _flow("memory_storage", "Storing long-term memory", os.getenv("QDRANT_HOST", "qdrant")),
-        _flow("diary_storage", "Storing your diary and account", database.engine.url.host or "localhost"),
-    ]
+    stores = [_flow("diary_storage", "Storing your diary and account", database.engine.url.host or "localhost")]
+    if not memory_service.is_off():
+        stores.insert(0, _flow("memory_storage", "Storing long-term memory", os.getenv("QDRANT_HOST", "qdrant").strip()))
     return flows + [flow for flow in stores if flow["leaves"]]
 
 

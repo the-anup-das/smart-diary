@@ -60,8 +60,13 @@ def _collection_name(embedding_model: str) -> str:
     return f"{_COLLECTION}_{slug}"
 
 
+def is_off() -> bool:
+    """An empty QDRANT_HOST switches the memory off, for installs without a store. Without the variable it is on."""
+    return not _store_address()[0]
+
+
 def _store_address() -> tuple[str, int]:
-    return os.getenv("QDRANT_HOST", "qdrant"), int(os.getenv("QDRANT_PORT", "6333"))
+    return os.getenv("QDRANT_HOST", "qdrant").strip(), int(os.getenv("QDRANT_PORT", "").strip() or 6333)
 
 
 def build_mem0_config(preferences: dict | None = None) -> tuple[dict, str]:
@@ -120,6 +125,8 @@ def get_memory(preferences: dict | None = None) -> Memory | None:
 
 def open_memory(preferences: dict | None = None) -> OpenMemory | None:
     """The same, with its embedder. If the settings change later, this client still belongs to the one it was made for."""
+    if is_off():
+        return None
     config, key = build_mem0_config(preferences)
     client = _memory_clients.get(key)
     if client is None:
@@ -153,6 +160,8 @@ def not_sent(preferences: dict | None = None, searching: bool = False) -> str | 
     Storing an entry sends it to the embedder and to the model, which looks for facts. Searching sends to the embedder
     only, but mem0 needs a usable address for both before it does anything.
     """
+    if is_off():
+        return "long-term memory is switched off on this server."
     address, key = server_settings.current().embedder_endpoint()
     route = resolve_route(preferences)
     if address and not usable_address(address):
@@ -228,6 +237,8 @@ def ingest_diary_entry(user_id: str, entry_text: str, entry_date: str, preferenc
 
 
 def _ingest(user_id: str, entry_text: str, entry_date: str, preferences: dict | None, memory: OpenMemory | None) -> bool:
+    if is_off():
+        return False
     problem = not_sent(preferences)
     if problem:
         print(f"[MemoryService] Entry not ingested: {problem}", flush=True)
@@ -300,6 +311,8 @@ def search_memories(user_id: str, query: str, limit: int = 8, preferences: dict 
     Searches the memory store for facts relevant to a decision topic.
     Returns a formatted string ready to inject into the agent prompt.
     """
+    if is_off():
+        return ""
     problem = not_sent(preferences, searching=True)
     if problem:
         print(f"[MemoryService] Memories not searched: {problem}", flush=True)
@@ -355,6 +368,8 @@ def get_all_memories(user_id: str, preferences: dict | None = None) -> list:
 
 def count_memories(user_id: str) -> int | None:
     """How many memories the embedder in use has about someone, or None if the store cannot be reached. It creates nothing."""
+    if is_off():
+        return None
     name = _collection_name(server_settings.current().embedding_model)
     try:
         with _open_store() as store:
@@ -414,6 +429,10 @@ def forget_person(user_id: str) -> None:
 
 def _delete_from_every_collection(user_id: str) -> None:
     """There is a collection for every embedder that was ever used, and one more for the names in its facts."""
+    if is_off():
+        print(f"[MemoryService] The account {user_id} was deleted. Long-term memory is switched off, so no store was asked: if one was "
+              "used before, it still holds what it knew about this account.", flush=True)
+        return
     failed = []
     try:
         with _open_store() as store:

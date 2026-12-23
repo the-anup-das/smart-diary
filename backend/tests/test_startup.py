@@ -300,6 +300,7 @@ def test_the_log_says_what_to_do_when_nobody_chose_a_local_server(db_session, ca
     ({"EMBEDDING_API_KEY": "sk-embed"}, True),  # a key for the embedder alone, and no cloud model
     ({"OPENAI_API_KEY": "sk-1", "EMBEDDING_BASE_URL": "http://embed:8081/v1"}, False),
     ({"OPENAI_API_KEY": "sk-1", "LOCAL_LLM_BASE_URL": "http://box:808O/v1"}, False),  # mem0 needs an address for the model too
+    ({"OPENAI_API_KEY": "sk-1", "QDRANT_HOST": ""}, False),  # the memory is off
     ({}, False),
 ])
 def test_the_log_says_when_memory_still_uses_the_cloud(db_session, capsys, monkeypatch, environment, uses_the_cloud):
