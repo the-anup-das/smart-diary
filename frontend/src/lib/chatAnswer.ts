@@ -4,8 +4,7 @@ export type Source = { id: string; date: string; displayDate: string; snippet: s
 export type AnswerStart = { conversation_id: string; sources: Source[] }
 
 const NO_ANSWER = "No answer. Your question is still here; try again."
-// A little longer than the proxy in next.config.ts waits. When that gives up in the middle of an answer, it does not
-// close the connection to the browser.
+// A little longer than app/api/chat/route.ts waits for the backend. For a connection that broke without a word.
 const SILENT_FOR_MS = 16 * 60_000
 
 /**
