@@ -18,7 +18,7 @@ services:
       retries: 5
 
   backend:
-    image: ghcr.io/the-anup-das/smart-diary-backend:latest
+    image: ghcr.io/the-anup-das/smart-diary-backend:${VERSION:-latest}
     container_name: diary-backend
     restart: unless-stopped
     extra_hosts:
@@ -36,6 +36,8 @@ services:
       - LOCAL_LLM_API_KEY=${LOCAL_LLM_API_KEY:-}
       - LOCAL_LLM_FALLBACK=${LOCAL_LLM_FALLBACK:-true}
       - LOCAL_LLM_TIMEOUT=${LOCAL_LLM_TIMEOUT:-180}
+      # Empty: no long-term memory, because this setup has no Qdrant. If you run one, enter its host name here.
+      - QDRANT_HOST=${QDRANT_HOST:-}
       # Usage statistics of the memory library (mem0) go to its makers only when this is true.
       - MEM0_TELEMETRY=${MEM0_TELEMETRY:-false}
       - ALLOW_STALE_SCHEMA=${ALLOW_STALE_SCHEMA:-false}
@@ -50,7 +52,7 @@ services:
       - "8000:8000"
 
   frontend:
-    image: ghcr.io/the-anup-das/smart-diary-frontend:latest
+    image: ghcr.io/the-anup-das/smart-diary-frontend:${VERSION:-latest}
     container_name: diary-frontend
     restart: unless-stopped
     environment:

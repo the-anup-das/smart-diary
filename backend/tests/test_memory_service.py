@@ -120,8 +120,8 @@ def test_local_mode_says_once_how_to_keep_the_memory_local_too(built, monkeypatc
     built({"ai_mode": "local"})
     built({"ai_mode": "local", "local_llm_fallback": False})
     out = capsys.readouterr().out
-    assert out.count("docker compose --profile local-embed up -d") == 1
-    assert "http://embed-server:8081/v1 under Settings, Server" in out and "EMBEDDING_BASE_URL" in out
+    assert out.count("under Settings, Server") == 1 and "EMBEDDING_BASE_URL" in out
+    assert "docker compose" not in out  # not every setup has the embedder that comes with Notebook
 
 
 def test_a_failure_does_not_log_the_key(save, monkeypatch, capsys):

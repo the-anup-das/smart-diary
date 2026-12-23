@@ -36,7 +36,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
       # Local AI: used until the owner saves other values in Settings. Start the model with
-      # `docker compose --profile local-ai up -d` (CPU) once the GGUF is in /AppData/notebook/models.
+      # `docker compose --env-file notebook.env --profile local-ai up -d` (CPU) once the GGUF is in /AppData/notebook/models.
       - USE_LOCAL_LLM=${USE_LOCAL_LLM:-false}
       - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://llm-server:8080/v1}
       - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-smart-diary-slm}
@@ -62,7 +62,7 @@ services:
 
   # Local model on the NAS CPU: llama.cpp's OpenAI-compatible server on the fine-tuned GGUF.
   # Copy the GGUF to /AppData/notebook/models and set LOCAL_LLM_GGUF to its file name.
-  #   docker compose --profile local-ai up -d
+  #   docker compose --env-file notebook.env --profile local-ai up -d
   llm-server:
     image: ghcr.io/ggml-org/llama.cpp:server
     container_name: notebook-llm
@@ -84,7 +84,7 @@ services:
       retries: 5
 
   # Local embedding model for the long-term memory, CPU. Without it, memories are indexed by the cloud provider.
-  #   docker compose --profile local-embed up -d
+  #   docker compose --env-file notebook.env --profile local-embed up -d
   # Put the GGUF into /AppData/notebook/models. With another file than the default, set EMBED_GGUF to its name.
   # --pooling goes with the model: last for Qwen3-Embedding, mean or cls for others. The whole entry must fit into
   # EMBED_CTX tokens, and into one batch for most models; longer entries are not stored.
